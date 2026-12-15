@@ -1,0 +1,18 @@
+[package]
+name = "irori-agent"
+version = "0.1.0"
+edition = "2021"
+description = "The agent loop behind irori's AI panel: one process per turn, JSON Lines on stdin/stdout"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+gotoku = { git = "https://github.com/SeitaHigashi/gotoku" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+

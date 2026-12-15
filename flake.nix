@@ -1,0 +1,39 @@
+{
+  description = "irori-agent: an AI agent panel for irori (OpenAI-compatible, local LLM first)";
+
+  inputs.irori.url = "github:SeitaHigashi/irori";
+  inputs.nixpkgs.follows = "irori/nixpkgs";
+
+  outputs = { self, irori, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+      forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      cli = pkgs: pkgs.rustPlatform.buildRustPackage {
+        pname = "irori-agent";
+        version = (builtins.fromTOML (builtins.readFile ./agent/Cargo.toml)).package.version;
+        src = ./agent;
+        # gotoku is a git dependency pinned by rev in Cargo.lock
+        cargoLock = { lockFile = ./agent/Cargo.lock; allowBuiltinFetchGit = true; };
+        meta.mainProgram = "irori-agent";
+      };
+    in {
+      # home-manager (with irori.homeManagerModules.default):
+      #   programs.irori.plugins = [ irori-agent.packages.${pkgs.system}.default ];
+      # The panel runs bin/irori-agent from the plugin folder; grim, secret-tool (libsecret),
+      # wl-clipboard and hyprctl come from the desktop (irori needs them already).
+      packages = forAll (pkgs: rec {
+        cli-bin = cli pkgs;
+        default = irori.lib.mkPlugin {
+          inherit pkgs;
+          id = "ai";
+          src = pkgs.runCommandLocal "irori-ai-src" { } ''
+            mkdir -p $out/bin
+            cp ${./plugin.json} $out/plugin.json
+            for f in State Panel Settings Widget; do cp ${self}/$f.qml $out/$f.qml; done
+            ln -s ${cli-bin}/bin/irori-agent $out/bin/irori-agent
+          '';
+        };
+      });
+      checks = forAll (pkgs: { cli = self.packages.${pkgs.system}.cli-bin; });
+    };
+}

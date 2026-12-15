@@ -1,0 +1,55 @@
+# irori-agent
+
+An AI agent panel for [irori](https://github.com/SeitaHigashi/irori). It talks to any OpenAI-compatible
+server (a local llama.cpp / llama-swap first), looks at the screen when it decides it needs to, reads
+windows, the clipboard and the web, and remembers facts between conversations.
+
+Two parts in one repository:
+
+| Part | What |
+|---|---|
+| `plugin.json`, `*.qml` | the irori plugin (id `ai`): the Chat panel, a right-island element, settings |
+| `agent/` | `irori-agent`, a Rust CLI started once per turn; the loop and tools come from [gotoku](https://github.com/SeitaHigashi/gotoku) |
+
+## How a turn runs
+
+The panel starts `irori-agent turn` and writes the request (question, conversation id, settings, key) as
+one JSON line on stdin. The agent streams JSON Lines events back on stdout:
+
+| Event | Meaning |
+|---|---|
+| `start` | conversation id |
+| `text` / `reasoning` | streamed answer / thinking |
+| `tool` / `result` | a tool call and its outcome (one row in the chat) |
+| `capture` | "take a screenshot" (`what`: window / screen); the panel steps aside, runs grim, answers `{"id", "path"}` |
+| `approve` | a state-changing tool waits for the user's OK; the panel answers `{"id", "ok"}` |
+| `usage`, `end`, `error` | tokens, end of turn, failure |
+
+Nothing runs between turns. Closing the panel does not stop a turn; Esc in the panel kills it.
+Conversations and memories are in `$XDG_STATE_HOME/irori/ai/agent.db` (images are never stored).
+
+Other subcommands: `list`, `show <id>`, `delete <id>`, `prune <days>`, `models` (all take `--config '{...}'`).
+
+## Install (Nix, home-manager)
+
+```nix
+programs.irori.plugins = [ inputs.irori-agent.packages.${pkgs.system}.default ];
+```
+
+Then turn it on in irori's Settings › Plugins. Without Nix: `cargo build --release` in `agent/`, put the
+binary on `PATH` (or at `bin/irori-agent` in the plugin folder) and copy the QML files and
+`plugin.json` to `~/.config/irori/plugins/ai/`.
+
+Keys: an API key is optional (local servers need none). Save it from the panel's settings (Secret
+Service, per base URL), or `secret-tool store --label="irori AI" service irori-ai url <base URL>`;
+`~/.config/irori/ai-key` is read where there is no Secret Service.
+
+Bind a key in Hyprland: `qs ipc call plugins toggle ai/Chat`.
+
+## Develop
+
+```sh
+cd agent && cargo test
+```
+
+License: MIT.

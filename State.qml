@@ -1,0 +1,304 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+// The AI panel's state, shared by the element and the panel. A send starts one irori-agent
+// process for the turn (JSON Lines both ways): it streams text, reasoning and tool rows, asks
+// for screenshots (`capture`, taken here so the panel can step out of the picture) and for
+// approvals. Closing the panel does not stop a turn; Esc in the panel does (the process is killed).
+// Power: nothing runs between turns. The key is read from the Secret Service per send.
+QtObject {
+  id: s
+  required property var api
+
+  // Settings (Settings page in the panel; settings.json under pluginSettings.ai)
+  readonly property string baseUrl: api.settings.baseUrl ?? "https://llm.tail5426c0.ts.net/v1"
+  readonly property string model: api.settings.model ?? "chat"
+  readonly property string visionModel: api.settings.visionModel ?? "vision"
+  readonly property bool look: api.settings.look ?? true            // the AI may take screenshots
+  readonly property int imageEdge: api.settings.imageEdge ?? 1280     // long edge of a screenshot, px
+  readonly property string system: api.settings.system ?? ""
+  readonly property int historyDays: api.settings.historyDays ?? 30   // 0: keep forever
+  readonly property string effort: api.settings.effort ?? "low"
+
+  readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"
+  // the plugin's own build (Nix puts it in bin/), else irori-agent from PATH
+  function agentCmd(args) {
+    return ["sh", "-c", 'b="$1/bin/irori-agent"; [ -x "$b" ] || b=irori-agent; shift; exec "$b" "$@"', "sh", api.dir].concat(args);
+  }
+
+  // Conversation as the panel draws it: {kind: user|assistant|reasoning|tool|error|note, text, name, args, ok, result, id}
+  property var items: []
+  property string conversation: ""
+  property bool busy: false
+  property bool unread: false
+  property int tokens: 0
+  property var attachments: []       // [{path, label}] taken with Ctrl+1 / Ctrl+2, sent with the next question
+  property var approval: null        // {id, name, args} while a tool waits for the user's OK
+  property bool panelOpen: false     // set by the panel
+  property var history: []           // [{id, title, updated_at}]
+  property string status: ""         // settings page: connection check result
+
+  property int streamAt: -1          // index of the assistant item being streamed into
+  property int thinkAt: -1           // index of the reasoning item being streamed into
+  property var pending: null         // the request waiting for the key lookup
+  property string errText: ""
+
+  function push(item) { items = items.concat([item]); return items.length - 1; }
+  function patch(i, f) {
+    if (i < 0 || i >= items.length) return;
+    const c = items.slice();
+    c[i] = Object.assign({}, c[i], f);
+    items = c;
+  }
+
+  function newConversation() {
+    if (busy) return;
+    conversation = ""; items = []; tokens = 0; attachments = []; unread = false;
+  }
+
+  function send(text) {
+    text = (text || "").trim();
+    if (busy || (!text && attachments.length === 0)) return false;
+    push({ kind: "user", text: text, images: attachments.length });
+    pending = { conversation: conversation, text: text,
+      attachments: attachments.map(a => ({ path: a.path, mime: "image/jpeg" })) };
+    attachments = [];
+    busy = true; streamAt = -1; thinkAt = -1; errText = "";
+    keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", baseUrl];
+    keyLookup.running = true;
+    return true;
+  }
+
+  function config(key, brave) {
+    return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
+      system: system, reasoning_effort: effort, look: look, brave_key: brave || null };
+  }
+
+  // 1. key for this base URL (Secret Service; ~/.config/irori/ai-key as a fallback on machines without one)
+  property Process keyLookup: Process {
+    property string out: ""
+    stdout: StdioCollector { onStreamFinished: keyLookup.out = text.trim() }
+    onExited: {
+      if (keyLookup.out) { s.startTurn(keyLookup.out); return; }
+      keyFile.reload();
+      s.startTurn(keyFile.text().trim());
+    }
+  }
+  property FileView keyFile: FileView {
+    path: Quickshell.env("HOME") + "/.config/irori/ai-key"
+    blockLoading: true
+    printErrors: false
+  }
+
+  // 2. the turn
+  function startTurn(key) {
+    if (!pending) { busy = false; return; }
+    const req = Object.assign({}, pending, { config: config(key, "") });
+    pending = null;
+    agent.request = JSON.stringify(req);
+    agent.command = agentCmd(["turn"]);
+    agent.running = true;
+  }
+
+  property Process agent: Process {
+    property string request: ""
+    stdinEnabled: true
+    onStarted: write(request + "\n")
+    stdout: SplitParser { onRead: line => s.onEvent(line) }
+    stderr: StdioCollector { onStreamFinished: if (text.trim()) s.errText = text.trim().split("\n").pop() }
+    onExited: (code, status) => {
+      if (s.busy && code !== 0 && s.errText) s.push({ kind: "error", text: s.errText });
+      s.busy = false; s.approval = null;
+      if (!s.panelOpen) s.unread = true;
+    }
+  }
+
+  function answer(obj) { if (agent.running) agent.write(JSON.stringify(obj) + "\n"); }
+
+  function onEvent(line) {
+    let e = null;
+    try { e = JSON.parse(line); } catch (x) { return; }
+    switch (e.ev) {
+    case "start": conversation = e.conversation; break;
+    case "reasoning":
+      if (thinkAt < 0) thinkAt = push({ kind: "reasoning", text: "" });
+      patch(thinkAt, { text: items[thinkAt].text + e.d });
+      break;
+    case "text":
+      if (streamAt < 0) streamAt = push({ kind: "assistant", text: "" });
+      patch(streamAt, { text: items[streamAt].text + e.d });
+      break;
+    case "tool":
+      streamAt = -1; thinkAt = -1;
+      if (e.name !== "done") push({ kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args) });
+      break;
+    case "result": {
+      const i = items.findIndex(it => it.kind === "tool" && it.id === e.id);
+      patch(i, { ok: e.ok, result: e.result });
+      break;
+    }
+    case "usage": tokens += e.total; break;
+    case "capture": capture(e.what, path => answer({ id: e.id, path: path, window: lastWindow }),
+                            err => answer({ id: e.id, error: err })); break;
+    case "approve":
+      approval = { id: e.id, name: e.name, args: JSON.stringify(e.args) };
+      if (!panelOpen) api.openPanel("Chat");
+      break;
+    case "error": push({ kind: "error", text: e.message }); errText = ""; break;
+    case "end":
+      if (e.reason === "max_steps") push({ kind: "note", text: "15 ステップで止めました" });
+      break;
+    }
+  }
+
+  function approve(ok) {
+    if (!approval) return;
+    answer({ id: approval.id, ok: ok });
+    approval = null;
+  }
+
+  function stop() {
+    if (!busy) return;
+    keyLookup.running = false;
+    pending = null;
+    agent.running = false;
+    push({ kind: "note", text: "止めました" });
+    busy = false; approval = null;
+  }
+
+  // ---- screenshots ----
+  // what: "window" (focused window) or "screen" (focused monitor). The panel steps aside while it is open.
+  property var lastWindow: null
+  property var shotDone: null
+  property var shotFail: null
+  property string shotWhat: ""
+  property bool reopen: false
+  function capture(what, done, fail) {
+    if (shot.running || shotInfo.running) { fail("busy"); return; }
+    shotWhat = what; shotDone = done; shotFail = fail;
+    reopen = panelOpen;
+    if (panelOpen) api.closePanel();
+    shotInfo.command = ["sh", "-c", "hyprctl -j activewindow; printf '\\n@@\\n'; hyprctl -j monitors"];
+    shotDelay.restart();
+  }
+  property Timer shotDelay: Timer { interval: 300; onTriggered: shotInfo.running = true }   // let the panel fade out
+  property Process shotInfo: Process {
+    stdout: StdioCollector { onStreamFinished: s.shoot(text) }
+  }
+  function shoot(text) {
+    let win = null, mons = [];
+    const parts = text.split("\n@@\n");   // activewindow object, then the monitors array
+    try { win = JSON.parse(parts[0]); } catch (x) {}
+    try { mons = JSON.parse(parts[1]); } catch (x) {}
+    const mon = mons.find(m => m.focused) || mons[0];
+    if (!mon) { finishShot(null, "no monitor"); return; }
+    const out = runDir + "/shot-" + Date.now() + ".jpg";
+    let args;
+    if (shotWhat === "window" && win?.at && win?.size) {
+      lastWindow = { class: win.class, title: win.title };
+      const sc = Math.min(1, imageEdge / Math.max(win.size[0], win.size[1]));
+      args = ["-g", win.at[0] + "," + win.at[1] + " " + win.size[0] + "x" + win.size[1], "-s", String(sc)];
+    } else {
+      lastWindow = null;
+      const w = mon.width / (mon.scale || 1), h = mon.height / (mon.scale || 1);
+      args = ["-o", mon.name, "-s", String(Math.min(1, imageEdge / Math.max(w, h)))];
+    }
+    shot.out = out;
+    shot.command = ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && shift && exec grim -t jpeg -q 80 "$@"', "sh", runDir].concat(args).concat([out]);
+    shot.running = true;
+  }
+  property Process shot: Process {
+    property string out: ""
+    stderr: StdioCollector { id: shotErr }
+    onExited: code => s.finishShot(code === 0 ? shot.out : null, shotErr.text.trim() || "grim failed")
+  }
+  function finishShot(path, err) {
+    if (reopen) api.openPanel("Chat");
+    reopen = false;
+    const d = shotDone, f = shotFail;
+    shotDone = null; shotFail = null;
+    if (path) d(path); else f(err);
+  }
+  // Ctrl+1 / Ctrl+2 in the panel: attach to the next question
+  function attach(what) {
+    capture(what, path => { attachments = attachments.concat([{ path: path, label: what === "window" ? (lastWindow?.title ?? "window") : "screen" }]); },
+            err => push({ kind: "error", text: "スクショに失敗: " + err }));
+  }
+  function detach(i) { const a = attachments.slice(); a.splice(i, 1); attachments = a; }
+
+  // ---- history ----
+  function loadHistory() {
+    if (historyDays > 0) histProc.command = agentCmd(["prune", String(historyDays)]);
+    else histProc.command = agentCmd(["list"]);
+    histProc.then = historyDays > 0 ? "list" : "";
+    histProc.running = true;
+  }
+  function open(id) {
+    if (busy) return;
+    showProc.command = agentCmd(["show", id]);
+    showProc.running = true;
+  }
+  function remove(id) {
+    histProc.command = agentCmd(["delete", id]);
+    histProc.then = "list";
+    histProc.running = true;
+    if (id === conversation) newConversation();
+  }
+  property Process histProc: Process {
+    property string then: ""
+    stdout: StdioCollector {
+      onStreamFinished: {
+        let j = null;
+        try { j = JSON.parse(text); } catch (x) {}
+        if (j?.conversations) s.history = j.conversations;
+        if (histProc.then === "list") { histProc.then = ""; histProc.command = s.agentCmd(["list"]); histProc.running = true; }
+      }
+    }
+  }
+  property Process showProc: Process {
+    stdout: StdioCollector {
+      onStreamFinished: {
+        let j = null;
+        try { j = JSON.parse(text); } catch (x) {}
+        if (!j?.items) return;
+        s.conversation = j.conversation;
+        s.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done"));
+        s.tokens = 0;
+      }
+    }
+  }
+
+  // ---- settings page ----
+  function check() {
+    status = "確かめています…";
+    checkProc.command = agentCmd(["models", "--config", JSON.stringify({ base_url: baseUrl })]);
+    checkProc.running = true;
+  }
+  property Process checkProc: Process {
+    stdout: StdioCollector {
+      onStreamFinished: {
+        let j = null;
+        try { j = JSON.parse(text); } catch (x) {}
+        s.status = j?.models ? "繋がりました · " + j.models.length + " モデル" : "繋がりません";
+      }
+    }
+  }
+  // The key goes over stdin, never on a command line.
+  function saveKey(key) {
+    keySave.key = key;
+    keySave.command = ["secret-tool", "store", "--label=irori AI", "service", "irori-ai", "url", baseUrl];
+    keySave.running = true;
+  }
+  property Process keySave: Process {
+    property string key: ""
+    stdinEnabled: true
+    onStarted: { write(key); key = ""; stdinEnabled = false; }
+    onExited: code => s.status = code === 0 ? "キーを保存しました" : "キーを保存できません（Secret Service がない？ ~/.config/irori/ai-key を使ってください）"
+  }
+
+  function copyLast() {
+    const a = items.slice().reverse().find(it => it.kind === "assistant");
+    if (a) Quickshell.execDetached(["wl-copy", "--", a.text]);
+  }
+}

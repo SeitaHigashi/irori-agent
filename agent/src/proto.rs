@@ -1,0 +1,113 @@
+//! The JSON Lines protocol with irori's State.qml.
+//!
+//! stdout: one event per line, `{"ev": ...}`. stdin: the request on the first line, then answers
+//! to `approve` and `capture` events, `{"id": "<event id>", ...}`. Closing stdin or killing the
+//! process (Esc in the panel) stops the turn.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::oneshot;
+
+type Out = Box<dyn AsyncWrite + Send + Unpin>;
+
+/// Shared by the hooks and the tools: writes events, waits for answers.
+#[derive(Clone)]
+pub struct Io {
+    out: Arc<tokio::sync::Mutex<Out>>,
+    waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+    next: Arc<Mutex<u64>>,
+}
+
+impl Io {
+    pub fn new(out: impl AsyncWrite + Send + Unpin + 'static) -> Self {
+        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default() }
+    }
+
+    /// Writes one event line. A closed stdout (the panel went away) is ignored: the turn still finishes and is saved.
+    pub async fn emit(&self, ev: Value) {
+        let mut line = ev.to_string();
+        line.push('\n');
+        let mut o = self.out.lock().await;
+        let _ = o.write_all(line.as_bytes()).await;
+        let _ = o.flush().await;
+    }
+
+    /// Sends `ev` with a fresh `id` and waits for the answer with the same id.
+    pub async fn ask(&self, mut ev: Value) -> Result<Value> {
+        let id = {
+            let mut n = self.next.lock().unwrap();
+            *n += 1;
+            format!("q{n}")
+        };
+        let (tx, rx) = oneshot::channel();
+        self.waiting.lock().unwrap().insert(id.clone(), tx);
+        ev["id"] = id.clone().into();
+        self.emit(ev).await;
+        rx.await.map_err(|_| anyhow!("the panel closed before answering"))
+    }
+
+    /// Routes answer lines from `input` to `ask` until EOF. Dropping the senders at EOF fails
+    /// every pending `ask`.
+    pub async fn read_answers(&self, mut input: impl AsyncBufRead + Unpin) {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match input.read_line(&mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
+            let Some(id) = v["id"].as_str() else { continue };
+            if let Some(tx) = self.waiting.lock().unwrap().remove(id) {
+                let _ = tx.send(v);
+            }
+        }
+        self.waiting.lock().unwrap().clear();
+    }
+
+    pub async fn error(&self, message: &str) {
+        self.emit(json!({"ev": "error", "message": message})).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ask_waits_for_matching_answer() {
+        let (w, mut r) = tokio::io::duplex(4096);
+        let io = Io::new(w);
+        let (mut feed, inp) = tokio::io::duplex(4096);
+        let reader = io.clone();
+        let rt = tokio::spawn(async move { reader.read_answers(tokio::io::BufReader::new(inp)).await });
+        let asker = io.clone();
+        let q = tokio::spawn(async move { asker.ask(json!({"ev": "approve", "name": "x"})).await });
+        // read the event the panel sees
+        let mut buf = vec![0u8; 256];
+        let n = tokio::io::AsyncReadExt::read(&mut r, &mut buf).await.unwrap();
+        let ev: Value = serde_json::from_slice(&buf[..n]).unwrap();
+        assert_eq!(ev["ev"], "approve");
+        assert_eq!(ev["id"], "q1");
+        feed.write_all(b"not json\n{\"id\":\"zz\"}\n{\"id\":\"q1\",\"ok\":true}\n").await.unwrap();
+        assert_eq!(q.await.unwrap().unwrap()["ok"], true);
+        drop(feed);
+        rt.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn eof_fails_pending_questions() {
+        let io = Io::new(tokio::io::sink());
+        let asker = io.clone();
+        let q = tokio::spawn(async move { asker.ask(json!({"ev": "capture"})).await });
+        while io.waiting.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        io.read_answers(tokio::io::BufReader::new(tokio::io::empty())).await;
+        assert!(q.await.unwrap().is_err());
+    }
+}

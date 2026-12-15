@@ -1,0 +1,181 @@
+//! Conversations in agent.db (the memories live in the same file, in gotoku's table).
+//!
+//! Images are never stored: a message with image parts is saved with its text and a
+//! "[スクショ]" placeholder per image, so the history stays small and the next turn does not
+//! resend old pictures.
+
+use anyhow::Result;
+use gotoku::{Content, Message, Part};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+
+pub const IMAGE_PLACEHOLDER: &str = "[スクショ]";
+
+pub struct Store {
+    conn: Connection,
+}
+
+/// The message with each image replaced by a text placeholder.
+pub fn strip_images(m: &Message) -> Message {
+    let mut m = m.clone();
+    if let Some(Content::Parts(parts)) = &m.content {
+        let text = parts
+            .iter()
+            .map(|p| match p {
+                Part::Text { text } => text.clone(),
+                Part::ImageUrl { .. } => IMAGE_PLACEHOLDER.into(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        m.content = Some(Content::Text(text));
+    }
+    m
+}
+
+impl Store {
+    pub fn open(path: &str) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS conversations (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS messages (
+                 conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                 seq INTEGER NOT NULL,
+                 json TEXT NOT NULL,
+                 reasoning TEXT,
+                 at INTEGER NOT NULL,
+                 PRIMARY KEY (conversation, seq)
+             );
+             PRAGMA foreign_keys = ON;",
+        )?;
+        Ok(Self { conn })
+    }
+
+    /// Creates the conversation if it is new; the title is the first question, cut short.
+    pub fn ensure(&self, id: &str, first_text: &str, now_ms: i64) -> Result<()> {
+        let title = gotoku::text::truncate(first_text.lines().next().unwrap_or("").trim(), 40);
+        self.conn.execute("INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![id, title, now_ms])?;
+        Ok(())
+    }
+
+    pub fn append(&self, id: &str, msgs: &[Message], now_ms: i64) -> Result<()> {
+        let next: i64 = self.conn.query_row("SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE conversation = ?1", params![id], |r| r.get(0))?;
+        for (i, m) in msgs.iter().enumerate() {
+            let m2 = strip_images(m);
+            self.conn.execute(
+                "INSERT INTO messages (conversation, seq, json, reasoning, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, next + i as i64, serde_json::to_string(&m2)?, m.reasoning, now_ms],
+            )?;
+        }
+        self.conn.execute("UPDATE conversations SET updated_at = ?2 WHERE id = ?1", params![id, now_ms])?;
+        Ok(())
+    }
+
+    /// The last `limit` messages, oldest first, starting at a user message so tool results never lose their call.
+    pub fn history(&self, id: &str, limit: usize) -> Result<Vec<Message>> {
+        let mut st = self.conn.prepare("SELECT json, reasoning FROM messages WHERE conversation = ?1 ORDER BY seq DESC LIMIT ?2")?;
+        let rows = st.query_map(params![id, limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?;
+        let mut v: Vec<Message> = Vec::new();
+        for row in rows {
+            let (j, reasoning) = row?;
+            let mut m: Message = serde_json::from_str(&j)?;
+            m.reasoning = reasoning;
+            v.push(m);
+        }
+        v.reverse();
+        let start = v.iter().position(|m| m.role == "user").unwrap_or(v.len());
+        Ok(v.split_off(start))
+    }
+
+    /// Newest first: `{id, title, updated_at}`.
+    pub fn list(&self) -> Result<Vec<Value>> {
+        let mut st = self.conn.prepare("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC")?;
+        let rows = st.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "updated_at": r.get::<_, i64>(2)?})))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete(&self, id: &str) -> Result<bool> {
+        self.conn.execute("DELETE FROM messages WHERE conversation = ?1", params![id])?;
+        Ok(self.conn.execute("DELETE FROM conversations WHERE id = ?1", params![id])? > 0)
+    }
+
+    /// Deletes conversations not touched since `before_ms`; returns how many.
+    pub fn prune(&self, before_ms: i64) -> Result<usize> {
+        self.conn.execute("DELETE FROM messages WHERE conversation IN (SELECT id FROM conversations WHERE updated_at < ?1)", params![before_ms])?;
+        Ok(self.conn.execute("DELETE FROM conversations WHERE updated_at < ?1", params![before_ms])?)
+    }
+}
+
+/// A conversation as the panel draws it: user / assistant text, and one row per tool call.
+pub fn display(msgs: &[Message]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for m in msgs {
+        match m.role.as_str() {
+            "user" if m.text().starts_with("[images returned by") => {}
+            "user" => out.push(json!({"kind": "user", "text": m.text()})),
+            "assistant" => {
+                if let Some(r) = m.reasoning.as_deref().filter(|r| !r.is_empty()) {
+                    out.push(json!({"kind": "reasoning", "text": r}));
+                }
+                for c in m.tool_calls.iter().flatten() {
+                    out.push(json!({"kind": "tool", "id": c.id, "name": c.function.name, "args": c.function.arguments}));
+                }
+                let t = m.text();
+                if !t.trim().is_empty() {
+                    out.push(json!({"kind": "assistant", "text": t}));
+                }
+            }
+            "tool" => {
+                let id = m.tool_call_id.clone().unwrap_or_default();
+                let v: Value = serde_json::from_str(&m.text()).unwrap_or(Value::Null);
+                let ok = v.get("error").is_none();
+                if let Some(row) = out.iter_mut().rev().find(|r| r["kind"] == "tool" && r["id"] == id.as_str()) {
+                    row["ok"] = ok.into();
+                    row["result"] = gotoku::text::truncate(&m.text(), 600).into();
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gotoku::testing::{call, reply};
+
+    #[test]
+    fn saves_without_images_and_loads_from_a_user_message() {
+        let s = Store::open(":memory:").unwrap();
+        s.ensure("c1", "このエラーどう直す？\n詳しく", 1).unwrap();
+        let q = Message::with_parts("user", vec![Part::Text { text: "このエラーどう直す？".into() }, Part::image("image/jpeg", b"x")]);
+        let mut a = Message::new("assistant", "Field に multiline がない");
+        a.reasoning = Some("考えた".into());
+        s.append("c1", &[q, reply(vec![call("look_screen", json!({}))]), Message::tool_result("call_look_screen", "{\"ok\":true}".into()), a], 2).unwrap();
+        let h = s.history("c1", 50).unwrap();
+        assert_eq!(h.len(), 4);
+        assert_eq!(h[0].text(), "このエラーどう直す？\n[スクショ]");
+        assert_eq!(h[3].reasoning.as_deref(), Some("考えた"));
+        // a cut that would start at a tool result moves to the next user message
+        assert!(s.history("c1", 2).unwrap().is_empty());
+        assert_eq!(s.list().unwrap()[0]["title"], "このエラーどう直す？");
+
+        let d = display(&h);
+        assert_eq!(d[0]["kind"], "user");
+        assert_eq!(d[1]["kind"], "tool");
+        assert_eq!(d[1]["ok"], true);
+        assert_eq!(d[2]["kind"], "reasoning");
+        assert_eq!(d[3]["text"], "Field に multiline がない");
+
+        assert_eq!(s.prune(2).unwrap(), 0);
+        assert_eq!(s.prune(3).unwrap(), 1);
+        assert!(s.list().unwrap().is_empty());
+        assert!(!s.delete("c1").unwrap());
+    }
+}
