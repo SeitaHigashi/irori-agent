@@ -14,6 +14,10 @@
         src = ./agent;
         # gotoku is a git dependency pinned by rev in Cargo.lock
         cargoLock = { lockFile = ./agent/Cargo.lock; allowBuiltinFetchGit = true; };
+        # rusqlite asks for its bundled SQLite, but a nixpkgs that sets LIBSQLITE3_SYS_USE_PKG_CONFIG
+        # links the system one instead (seita-thinkpad: "cannot find -lsqlite3"): provide it either way.
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.sqlite ];
         meta.mainProgram = "irori-agent";
       };
     in {
