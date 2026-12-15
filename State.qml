@@ -13,7 +13,7 @@ QtObject {
 
   // Settings (Settings page in the panel; settings.json under pluginSettings.ai)
   readonly property string baseUrl: api.settings.baseUrl ?? "https://llm.tail5426c0.ts.net/v1"
-  readonly property string model: api.settings.model ?? "chat"
+  readonly property string model: api.settings.model ?? "vision"
   readonly property string visionModel: api.settings.visionModel ?? "vision"
   readonly property bool look: api.settings.look ?? true            // the AI may take screenshots
   readonly property int imageEdge: api.settings.imageEdge ?? 1280     // long edge of a screenshot, px

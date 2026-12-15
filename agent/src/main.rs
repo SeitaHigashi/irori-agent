@@ -52,7 +52,7 @@ struct Config {
     tz_offset_h: i32,
     /// Directory of agent.db; default $XDG_STATE_HOME/irori/ai.
     state_dir: String,
-    /// Messages of earlier turns sent along.
+    /// Messages of earlier turns sent along (kept small: the vision model has an 8K context).
     history: usize,
 }
 
@@ -60,7 +60,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             base_url: "https://llm.tail5426c0.ts.net/v1".into(),
-            model: "chat".into(),
+            model: "vision".into(),
             vision_model: "vision".into(),
             api_key: None,
             system: String::new(),
@@ -70,7 +70,7 @@ impl Default for Config {
             brave_key: None,
             tz_offset_h: 9,
             state_dir: String::new(),
-            history: 30,
+            history: 12,
         }
     }
 }
