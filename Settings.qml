@@ -130,6 +130,16 @@ Column {
       onPicked: v => root.api.set("imageEdge", v) }
   }
 
+  Section { text: "表示" }
+  Row {
+    width: root.width; height: 44; spacing: 10
+    Label { title: "文字サイズ"; note: "チャットの文字。irori の文字サイズの段から選ぶ"; anchors.verticalCenter: parent.verticalCenter }
+    Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.textSize ?? "textSm"
+      options: [{ l: "標準 " + root.t.textSm, v: "textSm" }, { l: "中 " + root.t.textMd, v: "textMd" },
+                { l: "大 " + root.t.textLg, v: "textLg" }, { l: "特大 " + root.t.textXl, v: "textXl" }]
+      onPicked: v => root.api.set("textSize", v) }
+  }
+
   Section { text: "会話" }
   FieldRow { title: "追加の指示"; note: "システムプロンプトに足す"; mono: false; value: root.st?.system ?? ""; onSaved: v => root.api.set("system", v) }
   Row {

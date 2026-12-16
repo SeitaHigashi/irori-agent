@@ -20,6 +20,7 @@ QtObject {
   readonly property string system: api.settings.system ?? ""
   readonly property int historyDays: api.settings.historyDays ?? 30   // 0: keep forever
   readonly property string effort: api.settings.effort ?? "low"
+  readonly property string textSize: api.settings.textSize ?? "textSm"  // chat text: an irori type-scale step
 
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"
   // the plugin's own build (Nix puts it in bin/), else irori-agent from PATH

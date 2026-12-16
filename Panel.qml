@@ -15,6 +15,12 @@ Column {
   readonly property color card: t.card ?? "white"
   readonly property color warn: t.danger ?? "#B03A2E"
   property string view: "chat"     // chat | history | settings
+  // Chat text size: one of irori's type-scale steps (Settings > 表示 > 文字サイズ); notes and tool
+  // details go one step smaller.
+  readonly property var smaller: ({ textSm: "textXs", textMd: "textSm", textLg: "textMd", textXl: "textLg" })
+  readonly property string sizeKey: smaller[st?.textSize] ? st.textSize : "textSm"
+  readonly property int body: t[sizeKey] ?? t.textSm
+  readonly property int small: t[smaller[sizeKey]] ?? t.textXs
   width: 440
   spacing: 10
 
@@ -144,7 +150,7 @@ Column {
         border.color: root.ink(0.06)
         Text { id: ut; x: 12; y: 8; width: parent.width - 24; wrapMode: Text.Wrap
           text: uc.it.text + (uc.it.images ? "\n[スクショ ×" + uc.it.images + "]" : "")
-          font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg }
+          font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg }
       }
     }
   }
@@ -157,7 +163,7 @@ Column {
       wrapMode: Text.Wrap
       textFormat: Text.MarkdownText
       text: it.text
-      font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
+      font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
       onLinkActivated: link => Qt.openUrlExternally(link)
     }
   }
@@ -171,10 +177,10 @@ Column {
       id: th
       Text {
         text: (th.open ? "▾ " : "▸ ") + "考えた過程" + (th.it.text ? "" : "…")
-        font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim
+        font.family: root.t.font; font.pixelSize: root.small; color: root.t.fgDim
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: th.open = !th.open }
       }
-      Small { visible: th.open; text: th.it.text; font.pixelSize: root.t.textXs }
+      Small { visible: th.open; text: th.it.text; font.pixelSize: root.small }
     }
   }
   Component {
@@ -189,25 +195,25 @@ Column {
       width: parent?.width ?? 0
       Row {
         spacing: 8
-        height: 24
+        height: Math.max(24, root.body * 2)
         Text {
           anchors.verticalCenter: parent.verticalCenter
           text: tc.it.ok === undefined ? "…" : tc.it.ok ? "✓" : "✕"
           color: tc.it.ok === false ? root.warn : root.t.accent
-          font.pixelSize: root.t.textSm
+          font.pixelSize: root.body
         }
         Text {
           anchors.verticalCenter: parent.verticalCenter
           width: tc.width - 30 - nm.implicitWidth
           elide: Text.ElideRight
           text: tc.names[tc.it.name] ?? tc.it.name
-          font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fgDim
+          font.family: root.t.font; font.pixelSize: root.body; color: root.t.fgDim
         }
         Text { id: nm; anchors.verticalCenter: parent.verticalCenter; text: tc.it.name
-          font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fgDim }
-        MouseArea { width: tc.width; height: 24; x: -parent.x; cursorShape: Qt.PointingHandCursor; onClicked: tc.open = !tc.open }   // allow-raw: row toggle
+          font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
+        MouseArea { width: tc.width; height: parent.height; x: -parent.x; cursorShape: Qt.PointingHandCursor; onClicked: tc.open = !tc.open }   // allow-raw: row toggle
       }
-      Small { visible: tc.open; font.family: root.t.mono; font.pixelSize: root.t.textXs
+      Small { visible: tc.open; font.family: root.t.mono; font.pixelSize: root.small
         text: (tc.it.args ?? "") + (tc.it.result ? "\n→ " + tc.it.result : "") }
     }
   }
@@ -218,7 +224,7 @@ Column {
       width: parent?.width ?? 0
       wrapMode: Text.Wrap
       text: it.text
-      font.family: root.t.font; font.pixelSize: root.t.textXs
+      font.family: root.t.font; font.pixelSize: root.small
       color: it.kind === "error" ? root.warn : root.t.fgDim
     }
   }
@@ -281,7 +287,7 @@ Column {
         id: input
         x: 12; y: 8; width: parent.width - 24
         wrapMode: TextEdit.Wrap
-        font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
+        font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
         selectByMouse: true
         Text { visible: !input.text && !input.preeditText; text: (root.st?.items.length ?? 0) ? "続けて質問…" : "質問を入力"
           font: input.font; color: root.t.fgDim }
