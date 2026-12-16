@@ -126,7 +126,7 @@ Column {
             id: content
             width: parent.width
             sourceComponent: row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
-              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tool" ? toolC : noteC
+              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tool" ? toolC : row.it.kind === "plan" ? planC : noteC
             property var it: row.it
           }
         }
@@ -218,6 +218,39 @@ Column {
     }
   }
   Component {
+    id: planC
+    Rectangle {
+      id: pc
+      readonly property var it: parent?.it ?? ({})
+      width: parent?.width ?? 0
+      height: pcol.implicitHeight + 16
+      radius: 10
+      color: root.ink(0.035)
+      border.color: root.ink(0.06)
+      Column {
+        id: pcol
+        x: 12; y: 8; width: parent.width - 24
+        spacing: 2
+        Text { text: "計画"; font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.fgDim }
+        Repeater {
+          model: pc.it.steps ?? []
+          delegate: Row {
+            id: ps
+            required property var modelData
+            readonly property string stage: modelData.status ?? "todo"
+            spacing: 8
+            Text { width: root.body; text: ps.stage === "done" ? "✓" : ps.stage === "doing" ? "◐" : "○"
+              font.family: root.t.mono; font.pixelSize: root.body; color: ps.stage === "doing" ? root.t.accent : root.t.fgDim }
+            Text { width: pcol.width - root.body - 8; wrapMode: Text.Wrap; text: ps.modelData.text ?? ""
+              font.family: root.t.font; font.pixelSize: root.body; font.strikeout: ps.stage === "done"
+              font.weight: ps.stage === "doing" ? Font.Medium : Font.Normal
+              color: ps.stage === "doing" ? root.t.accent : ps.stage === "done" ? root.t.fgDim : root.t.fg }
+          }
+        }
+      }
+    }
+  }
+  Component {
     id: noteC
     Text {
       readonly property var it: parent?.it ?? ({})
@@ -269,6 +302,35 @@ Column {
           font.pixelSize: root.t.textSm; color: root.t.fgDim
           MouseArea { anchors.fill: parent; anchors.margins: -4; onClicked: root.st.detach(parent.parent.index) } }
       }
+    }
+  }
+  // status line: only while a turn runs; the Panel exists only while open, so these timers stop when it closes
+  Rectangle {
+    id: statusLine
+    visible: root.view === "chat" && (root.st?.busy ?? false)
+    width: parent.width
+    height: Math.max(28, root.small * 2.4)
+    radius: 8
+    color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.08)
+    property int frame: 0
+    property int secs: 0
+    readonly property var frames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    Timer { running: statusLine.visible; repeat: true; interval: 90; onTriggered: statusLine.frame = (statusLine.frame + 1) % 10 }
+    Timer { running: statusLine.visible; repeat: true; interval: 1000; triggeredOnStart: true
+      onTriggered: statusLine.secs = Math.max(0, Math.round((Date.now() - (root.st?.startedAt ?? Date.now())) / 1000)) }
+    Row {
+      x: 10; width: parent.width - 20
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: 8
+      Text { id: spin; text: statusLine.frames[statusLine.frame]; font.family: root.t.mono; font.pixelSize: root.body; color: root.t.accent }
+      Text { width: parent.width - spin.implicitWidth - meta.implicitWidth - 16; elide: Text.ElideRight
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.st?.activity || "考えています"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
+      Text { id: meta; anchors.verticalCenter: parent.verticalCenter
+        readonly property int tk: root.st?.turnTokens ?? 0
+        text: statusLine.secs + " 秒" + ((root.st?.stepN ?? 0) ? " · " + root.st.stepN + "/" + root.st.stepMax : "")
+              + (tk ? " · " + (tk >= 1000 ? (tk / 1000).toFixed(1) + "k" : tk) : "")
+        font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
     }
   }
   Row {

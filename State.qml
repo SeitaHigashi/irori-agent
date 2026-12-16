@@ -21,6 +21,9 @@ QtObject {
   readonly property int historyDays: api.settings.historyDays ?? 30   // 0: keep forever
   readonly property string effort: api.settings.effort ?? "low"
   readonly property string textSize: api.settings.textSize ?? "textSm"  // chat text: an irori type-scale step
+  // How reply text appears: "char" one character at a time (catches up in ~1.5 s; servers such as
+  // OpenRouter send a reply in one piece), "line" whole lines, "raw" as it arrives.
+  readonly property string textMode: api.settings.textMode ?? "char"
 
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"
   // the plugin's own build (Nix puts it in bin/), else irori-agent from PATH
@@ -28,7 +31,7 @@ QtObject {
     return ["sh", "-c", 'b="$1/bin/irori-agent"; [ -x "$b" ] || b=irori-agent; shift; exec "$b" "$@"', "sh", api.dir].concat(args);
   }
 
-  // Conversation as the panel draws it: {kind: user|assistant|reasoning|tool|error|note, text, name, args, ok, result, id}
+  // Conversation as the panel draws it: {kind: user|assistant|reasoning|tool|plan|error|note, text, name, args, ok, result, id, steps}
   property var items: []
   property string conversation: ""
   property bool busy: false
@@ -39,6 +42,66 @@ QtObject {
   property bool panelOpen: false     // set by the panel
   property var history: []           // [{id, title, updated_at}]
   property string status: ""         // settings page: connection check result
+
+  // Status line while a turn runs (Panel draws it): what the agent is doing, round n of max
+  property string activity: ""
+  property int stepN: 0
+  property int stepMax: 0
+  property real startedAt: 0
+  property int turnTokens: 0
+  property int planAt: -1            // the plan card of this question
+
+  // Reply text received (revealFull) and how much of it items[revealAt] shows; see textMode
+  property int revealAt: -1
+  property string revealFull: ""
+  readonly property bool revealing: revealAt >= 0 && revealAt < items.length && items[revealAt].text.length < revealFull.length
+  property Timer typer: Timer {
+    interval: 16; repeat: true
+    running: s.panelOpen && s.textMode === "char" && s.revealing   // only while someone can see it
+    onTriggered: s.typeTick()
+  }
+  function typeTick() {
+    const cur = items[revealAt].text.length, left = revealFull.length - cur;
+    if (left <= 0) return;
+    let n = cur + Math.max(1, Math.ceil(left / 90));   // >= 60 chars/s; any backlog clears in ~1.5 s
+    const c = revealFull.charCodeAt(n);
+    if (c >= 0xDC00 && c <= 0xDFFF) n++;              // never split a surrogate pair
+    patch(revealAt, { text: revealFull.slice(0, n) });
+  }
+  function flushReveal() {
+    if (revealAt >= 0 && revealAt < items.length && items[revealAt].text !== revealFull) patch(revealAt, { text: revealFull });
+  }
+  onPanelOpenChanged: if (!panelOpen) flushReveal()
+  function addText(d) {
+    if (streamAt < 0) {
+      flushReveal();
+      streamAt = push({ kind: "assistant", text: "" });
+      revealAt = streamAt; revealFull = "";
+    }
+    revealFull += d;
+    if (!panelOpen || textMode === "raw") patch(streamAt, { text: revealFull });
+    else if (textMode === "line") {
+      const k = revealFull.lastIndexOf("\n");
+      if (k >= 0 && k + 1 > items[streamAt].text.length) patch(streamAt, { text: revealFull.slice(0, k + 1) });
+    }
+  }
+  // a reply is over (a tool, thinking, the next round or the end): line mode shows its last line
+  function endOfReply() { if (textMode !== "char") flushReveal(); }
+
+  function describe(name, a) {
+    a = a || {};
+    switch (name) {
+    case "look_screen": return a.what === "screen" ? "画面全体を見ています" : "ウィンドウを見ています";
+    case "active_window": case "list_windows": return "ウィンドウを調べています";
+    case "read_clipboard": return "クリップボードを読んでいます";
+    case "now_playing": return "再生中の曲を見ています";
+    case "web_search": return "Web を検索: " + (a.query ?? "");
+    case "web_fetch": return "ページを読んでいます: " + String(a.url ?? "").replace(/^https?:\/\//, "").split("/")[0];
+    case "search_memory": return "記憶を探しています";
+    case "save_memory": case "update_memory": case "delete_memory": return "記憶しています";
+    default: return name + " を実行しています";
+    }
+  }
 
   property int streamAt: -1          // index of the assistant item being streamed into
   property int thinkAt: -1           // index of the reasoning item being streamed into
@@ -56,6 +119,7 @@ QtObject {
   function newConversation() {
     if (busy) return;
     conversation = ""; items = []; tokens = 0; attachments = []; unread = false;
+    revealAt = -1; revealFull = ""; planAt = -1;
   }
 
   function send(text) {
@@ -65,7 +129,9 @@ QtObject {
     pending = { conversation: conversation, text: text,
       attachments: attachments.map(a => ({ path: a.path, mime: "image/jpeg" })) };
     attachments = [];
-    busy = true; streamAt = -1; thinkAt = -1; errText = "";
+    flushReveal();
+    busy = true; streamAt = -1; thinkAt = -1; errText = ""; planAt = -1;
+    activity = "考えています"; stepN = 0; stepMax = 0; startedAt = Date.now(); turnTokens = 0;
     keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", baseUrl];
     keyLookup.running = true;
     return true;
@@ -110,7 +176,7 @@ QtObject {
     stderr: StdioCollector { onStreamFinished: if (text.trim()) s.errText = text.trim().split("\n").pop() }
     onExited: (code, status) => {
       if (s.busy && code !== 0 && s.errText) s.push({ kind: "error", text: s.errText });
-      s.busy = false; s.approval = null;
+      s.busy = false; s.approval = null; s.activity = "";
       if (!s.panelOpen) s.unread = true;
     }
   }
@@ -122,38 +188,59 @@ QtObject {
     try { e = JSON.parse(line); } catch (x) { return; }
     switch (e.ev) {
     case "start": conversation = e.conversation; break;
+    case "step": stepN = e.n; stepMax = e.max; endOfReply(); activity = "考えています"; break;
     case "reasoning":   // thinking, and plain text outside reply
+      if (streamAt >= 0) endOfReply();
       streamAt = -1;
+      activity = "考えています";
       if (thinkAt < 0) thinkAt = push({ kind: "reasoning", text: "" });
       patch(thinkAt, { text: items[thinkAt].text + e.d });
       break;
     case "text":        // the reply tool's text, streamed
       thinkAt = -1;
-      if (streamAt < 0) streamAt = push({ kind: "assistant", text: "" });
-      patch(streamAt, { text: items[streamAt].text + e.d });
+      activity = "書いています";
+      addText(e.d);
       break;
     case "tool":
+      endOfReply();
       streamAt = -1; thinkAt = -1;
+      activity = describe(e.name, e.args);
       if (e.name !== "done") push({ kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args) });
       break;
     case "result": {
+      activity = "考えています";
       const i = items.findIndex(it => it.kind === "tool" && it.id === e.id);
       patch(i, { ok: e.ok, result: e.result });
       break;
     }
-    case "usage": tokens += e.total; break;
-    case "capture": capture(e.what, path => answer({ id: e.id, path: path, window: lastWindow }),
-                            err => answer({ id: e.id, error: err })); break;
+    case "plan":        // one card per question, rewritten by each plan call
+      endOfReply();
+      streamAt = -1; thinkAt = -1;
+      if (planAt < 0) planAt = push({ kind: "plan", steps: e.steps ?? [] });
+      else patch(planAt, { steps: e.steps ?? [] });
+      break;
+    case "usage": tokens += e.total; turnTokens += e.total; break;
+    case "capture":
+      activity = e.what === "screen" ? "画面全体を見ています" : "ウィンドウを見ています";
+      capture(e.what, path => answer({ id: e.id, path: path, window: lastWindow }),
+              err => answer({ id: e.id, error: err })); break;
     case "approve":
+      activity = "承認を待っています";
       approval = { id: e.id, name: e.name, args: JSON.stringify(e.args) };
       if (!panelOpen) api.openPanel("Chat");
       break;
     case "error": push({ kind: "error", text: e.message }); errText = ""; break;
-    case "end":
-      if (e.reason === "max_steps") push({ kind: "note", text: "15 ステップで止めました" });
+    case "end": {
+      endOfReply();
+      if (e.reason === "max_steps") push({ kind: "note", text: e.steps + " ステップで止めました" });
+      const secs = Math.round((Date.now() - startedAt) / 1000);
+      const tk = turnTokens >= 1000 ? (turnTokens / 1000).toFixed(1) + "k" : String(turnTokens);
+      push({ kind: "note", text: secs + " 秒 · " + e.steps + " ステップ" + (turnTokens ? " · " + tk + " トークン" : "") });
       break;
     }
+    }
   }
+
 
   function approve(ok) {
     if (!approval) return;
@@ -166,8 +253,9 @@ QtObject {
     keyLookup.running = false;
     pending = null;
     agent.running = false;
+    flushReveal();
     push({ kind: "note", text: "止めました" });
-    busy = false; approval = null;
+    busy = false; approval = null; activity = "";
   }
 
   // ---- screenshots ----
@@ -265,6 +353,7 @@ QtObject {
         let j = null;
         try { j = JSON.parse(text); } catch (x) {}
         if (!j?.items) return;
+        s.flushReveal(); s.revealAt = -1; s.revealFull = ""; s.planAt = -1;
         s.conversation = j.conversation;
         s.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done"));
         s.tokens = 0;
@@ -301,6 +390,7 @@ QtObject {
   }
 
   function copyLast() {
+    flushReveal();
     const a = items.slice().reverse().find(it => it.kind === "assistant");
     if (a) Quickshell.execDetached(["wl-copy", "--", a.text]);
   }

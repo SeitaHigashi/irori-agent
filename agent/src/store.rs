@@ -145,6 +145,16 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                             }
                         }
                         "done" => {}
+                        // one card per question: a later plan rewrites the earlier one
+                        "plan" => {
+                            let v: Value = serde_json::from_str(&c.function.arguments).unwrap_or(Value::Null);
+                            let card = json!({"kind": "plan", "steps": v["steps"]});
+                            let since = out.iter().rposition(|r| r["kind"] == "user").map_or(0, |i| i + 1);
+                            match out[since..].iter().position(|r| r["kind"] == "plan") {
+                                Some(i) => out[since + i] = card,
+                                None => out.push(card),
+                            }
+                        }
                         _ => out.push(json!({"kind": "tool", "id": c.id, "name": c.function.name, "args": c.function.arguments})),
                     }
                 }
@@ -174,14 +184,18 @@ mod tests {
         let s = Store::open(":memory:").unwrap();
         s.ensure("c1", "このエラーどう直す？\n詳しく", 1).unwrap();
         let q = Message::with_parts("user", vec![Part::Text { text: "このエラーどう直す？".into() }, Part::image("image/jpeg", b"x")]);
-        let mut a = reply(vec![call("reply", json!({"text": "Field に multiline がない"})), call("done", json!({}))]);
+        let mut a = reply(vec![
+            call("plan", json!({"steps": [{"text": "読む", "status": "done"}, {"text": "答える", "status": "doing"}]})),
+            call("reply", json!({"text": "Field に multiline がない"})),
+            call("done", json!({})),
+        ]);
         a.reasoning = Some("考えた".into());
         let ok = || "{\"ok\":true}".to_string();
         s.append(
             "c1",
             &[
                 q,
-                reply(vec![call("look_screen", json!({}))]),
+                reply(vec![call("plan", json!({"steps": [{"text": "読む", "status": "doing"}]})), call("look_screen", json!({}))]),
                 Message::tool_result("call_look_screen", ok()),
                 Message::new("assistant", "独り言"),
                 Message::new("user", gotoku::agent::NUDGE),
@@ -202,6 +216,9 @@ mod tests {
 
         let d = display(&h);
         assert_eq!(d[0]["kind"], "user");
+        assert_eq!(d[1]["kind"], "plan");
+        assert_eq!(d[1]["steps"][1]["status"], "doing");
+        let d: Vec<_> = d.into_iter().filter(|r| r["kind"] != "plan").collect();
         assert_eq!(d[1]["kind"], "tool");
         assert_eq!(d[1]["ok"], true);
         assert_eq!(d[2]["text"], "独り言");

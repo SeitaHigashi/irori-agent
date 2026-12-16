@@ -139,6 +139,13 @@ Column {
                 { l: "大 " + root.t.textLg, v: "textLg" }, { l: "特大 " + root.t.textXl, v: "textXl" }]
       onPicked: v => root.api.set("textSize", v) }
   }
+  Row {
+    width: root.width; height: 44; spacing: 10
+    Label { title: "文字の出し方"; note: "返事の文字。まとめて届くサーバーでも書いているように見せる"; anchors.verticalCenter: parent.verticalCenter }
+    Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.textMode ?? "char"
+      options: [{ l: "1 文字ずつ", v: "char" }, { l: "1 行ずつ", v: "line" }, { l: "届いたまま", v: "raw" }]
+      onPicked: v => root.api.set("textMode", v) }
+  }
 
   Section { text: "会話" }
   FieldRow { title: "追加の指示"; note: "システムプロンプトに足す"; mono: false; value: root.st?.system ?? ""; onSaved: v => root.api.set("system", v) }
