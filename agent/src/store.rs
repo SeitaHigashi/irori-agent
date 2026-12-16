@@ -17,19 +17,21 @@ pub struct Store {
 
 /// The message with each image replaced by a text placeholder.
 pub fn strip_images(m: &Message) -> Message {
-    let mut m = m.clone();
-    if let Some(Content::Parts(parts)) = &m.content {
-        let text = parts
-            .iter()
-            .map(|p| match p {
-                Part::Text { text } => text.clone(),
-                Part::ImageUrl { .. } => IMAGE_PLACEHOLDER.into(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        m.content = Some(Content::Text(text));
-    }
-    m
+    // copy every field but the content, so an image's base64 is never copied just to be dropped
+    let content = match &m.content {
+        Some(Content::Parts(parts)) => Some(Content::Text(
+            parts
+                .iter()
+                .map(|p| match p {
+                    Part::Text { text } => text.as_str(),
+                    Part::ImageUrl { .. } => IMAGE_PLACEHOLDER,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )),
+        other => other.clone(),
+    };
+    Message { role: m.role.clone(), content, tool_calls: m.tool_calls.clone(), tool_call_id: m.tool_call_id.clone(), reasoning: m.reasoning.clone() }
 }
 
 impl Store {
