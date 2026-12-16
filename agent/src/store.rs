@@ -116,18 +116,30 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
     let mut out = Vec::new();
     for m in msgs {
         match m.role.as_str() {
-            "user" if m.text().starts_with("[images returned by") => {}
+            "user" if m.text().starts_with("[images returned by") || m.text() == gotoku::agent::NUDGE => {}
             "user" => out.push(json!({"kind": "user", "text": m.text()})),
             "assistant" => {
                 if let Some(r) = m.reasoning.as_deref().filter(|r| !r.is_empty()) {
                     out.push(json!({"kind": "reasoning", "text": r}));
                 }
-                for c in m.tool_calls.iter().flatten() {
-                    out.push(json!({"kind": "tool", "id": c.id, "name": c.function.name, "args": c.function.arguments}));
-                }
+                // plain text is not shown as a reply (the model speaks through `reply`): it was thinking
                 let t = m.text();
                 if !t.trim().is_empty() {
-                    out.push(json!({"kind": "assistant", "text": t}));
+                    out.push(json!({"kind": "reasoning", "text": t}));
+                }
+                for c in m.tool_calls.iter().flatten() {
+                    match c.function.name.as_str() {
+                        "reply" => {
+                            let v: Value = serde_json::from_str(&c.function.arguments).unwrap_or(Value::Null);
+                            let text = v["text"].as_str().unwrap_or_default();
+                            match out.last_mut().filter(|r| r["kind"] == "assistant") {
+                                Some(r) => r["text"] = format!("{}\n\n{text}", r["text"].as_str().unwrap_or_default()).into(),
+                                None => out.push(json!({"kind": "assistant", "text": text})),
+                            }
+                        }
+                        "done" => {}
+                        _ => out.push(json!({"kind": "tool", "id": c.id, "name": c.function.name, "args": c.function.arguments})),
+                    }
                 }
             }
             "tool" => {
@@ -155,23 +167,42 @@ mod tests {
         let s = Store::open(":memory:").unwrap();
         s.ensure("c1", "このエラーどう直す？\n詳しく", 1).unwrap();
         let q = Message::with_parts("user", vec![Part::Text { text: "このエラーどう直す？".into() }, Part::image("image/jpeg", b"x")]);
-        let mut a = Message::new("assistant", "Field に multiline がない");
+        let mut a = reply(vec![call("reply", json!({"text": "Field に multiline がない"})), call("done", json!({}))]);
         a.reasoning = Some("考えた".into());
-        s.append("c1", &[q, reply(vec![call("look_screen", json!({}))]), Message::tool_result("call_look_screen", "{\"ok\":true}".into()), a], 2).unwrap();
+        let ok = || "{\"ok\":true}".to_string();
+        s.append(
+            "c1",
+            &[
+                q,
+                reply(vec![call("look_screen", json!({}))]),
+                Message::tool_result("call_look_screen", ok()),
+                Message::new("assistant", "独り言"),
+                Message::new("user", gotoku::agent::NUDGE),
+                a,
+                Message::tool_result("call_reply", ok()),
+                Message::tool_result("call_done", ok()),
+            ],
+            2,
+        )
+        .unwrap();
         let h = s.history("c1", 50).unwrap();
-        assert_eq!(h.len(), 4);
+        assert_eq!(h.len(), 8);
         assert_eq!(h[0].text(), "このエラーどう直す？\n[スクショ]");
-        assert_eq!(h[3].reasoning.as_deref(), Some("考えた"));
+        assert_eq!(h[5].reasoning.as_deref(), Some("考えた"));
         // a cut that would start at a tool result moves to the next user message
-        assert!(s.history("c1", 2).unwrap().is_empty());
+        assert!(s.history("c1", 3).unwrap().is_empty());
         assert_eq!(s.list().unwrap()[0]["title"], "このエラーどう直す？");
 
         let d = display(&h);
         assert_eq!(d[0]["kind"], "user");
         assert_eq!(d[1]["kind"], "tool");
         assert_eq!(d[1]["ok"], true);
+        assert_eq!(d[2]["text"], "独り言");
         assert_eq!(d[2]["kind"], "reasoning");
-        assert_eq!(d[3]["text"], "Field に multiline がない");
+        assert_eq!(d[3]["kind"], "reasoning");
+        assert_eq!(d[4]["kind"], "assistant");
+        assert_eq!(d[4]["text"], "Field に multiline がない");
+        assert_eq!(d.len(), 5);
 
         assert_eq!(s.prune(2).unwrap(), 0);
         assert_eq!(s.prune(3).unwrap(), 1);

@@ -19,11 +19,14 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 | Event | Meaning |
 |---|---|
 | `start` | conversation id |
-| `text` / `reasoning` | streamed answer / thinking |
+| `text` / `reasoning` | the `reply` tool's text as it streams / thinking (and any plain text outside `reply`) |
 | `tool` / `result` | a tool call and its outcome (one row in the chat) |
 | `capture` | "take a screenshot" (`what`: window / screen); the panel steps aside, runs grim, answers `{"id", "path"}` |
 | `approve` | a state-changing tool waits for the user's OK; the panel answers `{"id", "ok"}` |
 | `usage`, `end`, `error` | tokens, end of turn, failure |
+
+The model speaks to the user only through the `reply` tool, as often as it likes; plain text does not end
+the turn (gotoku's `nudge`), only `done` does, and `done` is refused until a reply has been given.
 
 Nothing runs between turns. Closing the panel does not stop a turn; Esc in the panel kills it.
 Conversations and memories are in `$XDG_STATE_HOME/irori/ai/agent.db` (images are never stored).

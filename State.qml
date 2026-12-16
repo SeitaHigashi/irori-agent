@@ -121,11 +121,13 @@ QtObject {
     try { e = JSON.parse(line); } catch (x) { return; }
     switch (e.ev) {
     case "start": conversation = e.conversation; break;
-    case "reasoning":
+    case "reasoning":   // thinking, and plain text outside reply
+      streamAt = -1;
       if (thinkAt < 0) thinkAt = push({ kind: "reasoning", text: "" });
       patch(thinkAt, { text: items[thinkAt].text + e.d });
       break;
-    case "text":
+    case "text":        // the reply tool's text, streamed
+      thinkAt = -1;
       if (streamAt < 0) streamAt = push({ kind: "assistant", text: "" });
       patch(streamAt, { text: items[streamAt].text + e.d });
       break;
