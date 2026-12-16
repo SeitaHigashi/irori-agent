@@ -23,7 +23,7 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 | `tool` / `result` | a tool call and its outcome (one row in the chat) |
 | `capture` | "take a screenshot" (`what`: window / screen); the panel steps aside, runs grim, answers `{"id", "path"}` |
 | `approve` | a state-changing tool waits for the user's OK; the panel answers `{"id", "ok"}` |
-| `usage`, `end`, `error` | tokens; end of turn (reason, steps, and the loop guards: `repairs`, `blocked`, `masked`); failure |
+| `usage`, `end`, `error` | tokens; end of turn (reason, steps, `context` window used, and the loop guards: `repairs`, `blocked`, `masked`); failure |
 
 The model speaks to the user only through the `reply` tool, as often as it likes; plain text does not end
 the turn (gotoku's `nudge`), only `done` does, and `done` is refused until a reply has been given.
