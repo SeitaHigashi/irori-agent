@@ -116,8 +116,13 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
     let mut out = Vec::new();
     for m in msgs {
         match m.role.as_str() {
-            "user" if m.text().starts_with("[images returned by") || m.text() == gotoku::agent::NUDGE => {}
-            "user" => out.push(json!({"kind": "user", "text": m.text()})),
+            // the loop's own notes and tool images are not the user's words
+            "user" if m.text().starts_with("[images returned by") || m.text().starts_with("(system)") => {}
+            "user" => {
+                let t = m.text();
+                let t = t.split("\n\n(system)").next().unwrap_or_default();
+                out.push(json!({"kind": "user", "text": t}));
+            }
             "assistant" => {
                 if let Some(r) = m.reasoning.as_deref().filter(|r| !r.is_empty()) {
                     out.push(json!({"kind": "reasoning", "text": r}));

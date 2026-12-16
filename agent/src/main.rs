@@ -54,6 +54,8 @@ struct Config {
     state_dir: String,
     /// Messages of earlier turns sent along (kept small: the vision model has an 8K context).
     history: usize,
+    /// The model's context window in tokens; old tool results are masked past it minus headroom.
+    context_tokens: usize,
 }
 
 impl Default for Config {
@@ -71,6 +73,7 @@ impl Default for Config {
             tz_offset_h: 9,
             state_dir: String::new(),
             history: 12,
+            context_tokens: 8192, // Bonsai 2.5 on llama-swap
         }
     }
 }
@@ -344,7 +347,13 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
 
     let mut panel = Panel::new(io.clone());
     let mut turn = Turn { looks: 0, images: !req.attachments.is_empty() };
-    let lc = LoopConfig { max_steps: cfg.max_steps.clamp(1, 30), done_tool: true, nudge: Some(NUDGE.into()) };
+    let lc = LoopConfig {
+        max_steps: cfg.max_steps.clamp(1, 30),
+        nudge: Some(NUDGE.into()),
+        // leave room for the reply (and its thinking) after the prompt
+        context_budget: (cfg.context_tokens > 0).then(|| cfg.context_tokens.saturating_sub(2048).max(1024)),
+        ..Default::default()
+    };
     let result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await;
     // save what happened even when the LLM failed midway
     store.append(&conv, &msgs[first_new..], now_ms())?;
@@ -354,7 +363,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         EndReason::NoToolCall => "no_tool_call",
         EndReason::MaxSteps => "max_steps",
     };
-    io.emit(json!({"ev": "end", "reason": end, "steps": out.steps, "conversation": conv,
+    io.emit(json!({"ev": "end", "reason": end, "steps": out.steps, "repairs": out.repairs, "blocked": out.blocked, "masked": out.masked, "conversation": conv,
                    "usage": {"prompt": out.usage.prompt_tokens, "completion": out.usage.completion_tokens, "total": out.usage.total_tokens}}))
         .await;
     Ok(())
