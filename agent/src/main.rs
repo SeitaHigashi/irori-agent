@@ -111,6 +111,9 @@ const SYSTEM: &str = "あなたは Hyprland + irori のデスクトップにい�
 - 2 手以上かかる頼みは、最初に plan で手順を見せ、進むたびに状態を更新する。簡単な質問には使わない。\n\
 - 必ず reply で返答してから done を呼ぶ。done を呼ぶまでターンは続く。";
 
+/// Sent when the turn ran out of rounds before any reply.
+const WRAP_UP: &str = "(system) このターンの手数を使い切りました。これ以上は調べられません。ここまでに分かったことと、分からなかったことを reply でユーザーに伝え、done を呼んでください。";
+
 fn system_prompt(cfg: &Config, now_ms: i64, memories: usize) -> String {
     let now = gotoku::text::fmt_local(now_ms, cfg.tz_offset_h);
     let mut s = format!("{SYSTEM}\n\n現在時刻: {now}（UTC{:+}）。記憶: {memories} 件（search_memory で探せる）。", cfg.tz_offset_h);
@@ -407,7 +410,29 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         context_budget: ctx_tokens.map(|n| n.saturating_sub(2048).max(1024)),
         ..Default::default()
     };
-    let result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await;
+    let mut result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await;
+    // Out of rounds without a word to the user (seen with orfree/hybrid: 15 web fetches, no answer):
+    // one last round where reply is the only tool, so the user gets what was found so far.
+    if let Ok(out) = &result {
+        if out.end == EndReason::MaxSteps && !panel.said {
+            msgs.push(Message::new("user", WRAP_UP));
+            panel.max_steps += 2;
+            let mut last = Toolbox::<Turn>::new();
+            last.add(ReplyTool);
+            let wrap = LoopConfig { max_steps: 2, nudge: Some(NUDGE.into()), coach: false, ..Default::default() };
+            match run(&llm, &mut msgs, &last, &mut turn, &mut panel, &wrap).await {
+                Ok(w) => {
+                    let mut o = out.clone();
+                    o.steps += w.steps;
+                    o.usage.prompt_tokens += w.usage.prompt_tokens;
+                    o.usage.completion_tokens += w.usage.completion_tokens;
+                    o.usage.total_tokens += w.usage.total_tokens;
+                    result = Ok(o);
+                }
+                Err(e) => result = Err(e),
+            }
+        }
+    }
     // save what happened even when the LLM failed midway
     store.append(&conv, &msgs[first_new..], now_ms())?;
     let out = result?;

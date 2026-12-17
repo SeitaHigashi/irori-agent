@@ -232,10 +232,10 @@ QtObject {
     case "error": push({ kind: "error", text: e.message }); errText = ""; break;
     case "end": {
       endOfReply();
-      if (e.reason === "max_steps") push({ kind: "note", text: e.steps + " ステップで止めました" });
+      if (e.reason === "max_steps") push({ kind: "note", text: "手数の上限で止めました" });
       const secs = Math.round((Date.now() - startedAt) / 1000);
       const tk = turnTokens >= 1000 ? (turnTokens / 1000).toFixed(1) + "k" : String(turnTokens);
-      push({ kind: "note", text: secs + " 秒 · " + e.steps + " ステップ" + (turnTokens ? " · " + tk + " トークン" : "") });
+      push({ kind: "note", text: secs + " 秒 · " + e.steps + " ステップ" + (turnTokens ? " · 計 " + tk + " トークン（各ステップの合計）" : "") });
       break;
     }
     }

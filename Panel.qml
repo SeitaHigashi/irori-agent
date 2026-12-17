@@ -162,7 +162,8 @@ Column {
       rightPadding: 16
       wrapMode: Text.Wrap
       textFormat: Text.MarkdownText
-      text: it.text
+      // a single newline is a line break here, not a space (models write "five lines" with plain newlines)
+      text: (it.text ?? "").replace(/([^\n])\n(?!\n)/g, "$1  \n")
       font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
       onLinkActivated: link => Qt.openUrlExternally(link)
     }
@@ -328,8 +329,8 @@ Column {
         text: root.st?.activity || "考えています"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
       Text { id: meta; anchors.verticalCenter: parent.verticalCenter
         readonly property int tk: root.st?.turnTokens ?? 0
-        text: statusLine.secs + " 秒" + ((root.st?.stepN ?? 0) ? " · " + root.st.stepN + "/" + root.st.stepMax : "")
-              + (tk ? " · " + (tk >= 1000 ? (tk / 1000).toFixed(1) + "k" : tk) : "")
+        text: statusLine.secs + " 秒" + ((root.st?.stepN ?? 0) ? " · " + root.st.stepN + "/" + Math.max(root.st.stepN, root.st.stepMax) : "")
+              + (tk ? " · 計 " + (tk >= 1000 ? (tk / 1000).toFixed(1) + "k" : tk) : "")
         font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
     }
   }
