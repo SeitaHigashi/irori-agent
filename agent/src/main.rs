@@ -251,7 +251,7 @@ impl Hooks for Panel {
         self.started = 0;
         self.steps += 1;
         // the next round, unless this one is ending the turn
-        if !r.message.tool_calls.iter().flatten().any(|c| c.function.name == "done") {
+        if self.steps < self.max_steps && !r.message.tool_calls.iter().flatten().any(|c| c.function.name == "done") {
             self.step();
         }
         if let Some(u) = &r.usage {
@@ -416,10 +416,12 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     if let Ok(out) = &result {
         if out.end == EndReason::MaxSteps && !panel.said {
             msgs.push(Message::new("user", WRAP_UP));
-            panel.max_steps += 2;
+            panel.max_steps += 1;
+            panel.step();
             let mut last = Toolbox::<Turn>::new();
             last.add(ReplyTool);
-            let wrap = LoopConfig { max_steps: 2, nudge: Some(NUDGE.into()), coach: false, ..Default::default() };
+            // one round: the reply is the answer, no second round just to call done
+            let wrap = LoopConfig { max_steps: 1, coach: false, ..Default::default() };
             match run(&llm, &mut msgs, &last, &mut turn, &mut panel, &wrap).await {
                 Ok(w) => {
                     let mut o = out.clone();

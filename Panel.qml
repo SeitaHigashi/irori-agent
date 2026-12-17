@@ -368,7 +368,7 @@ Column {
     visible: root.view === "chat"
     width: parent.width
     Small { width: parent.width - kh.implicitWidth; elide: Text.ElideRight; wrapMode: Text.NoWrap
-      text: ((root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " トークン · " : "") + (root.st?.baseUrl ?? "").replace(/^https?:\/\//, "") }
+      text: ((root.st?.tokens ?? 0) ? "計 " + root.st.tokens.toLocaleString() + " トークン · " : "") + (root.st?.baseUrl ?? "").replace(/^https?:\/\//, "") }
     Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc で止める" : "Enter 送信 · Esc 閉じる" }
   }
 
