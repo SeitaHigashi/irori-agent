@@ -130,6 +130,15 @@ Column {
       onPicked: v => root.api.set("imageEdge", v) }
   }
 
+  Section { text: "ツール" }
+  Row {
+    width: root.width; height: 44; spacing: 10
+    Label { title: "irori のツールに使う量"; note: "超えると質問に合うものだけ渡し、残りは tool_search で探す（トークン）"; anchors.verticalCenter: parent.verticalCenter }
+    Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.toolBudget ?? 1500
+      options: [{ l: "500", v: 500 }, { l: "1500", v: 1500 }, { l: "4000", v: 4000 }, { l: "全部", v: 1000000 }]
+      onPicked: v => root.api.set("toolBudget", v) }
+  }
+
   Section { text: "表示" }
   Row {
     width: root.width; height: 44; spacing: 10
