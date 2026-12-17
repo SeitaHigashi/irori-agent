@@ -93,9 +93,10 @@ QtObject {
     a = a || {};
     switch (name) {
     case "look_screen": return a.what === "screen" ? "画面全体を見ています" : "ウィンドウを見ています";
-    case "active_window": case "list_windows": return "ウィンドウを調べています";
-    case "read_clipboard": return "クリップボードを読んでいます";
-    case "now_playing": return "再生中の曲を見ています";
+    case "irori__windows": case "active_window": case "list_windows": return "ウィンドウを調べています";
+    case "irori__clipboard_read": case "read_clipboard": return "クリップボードを読んでいます";
+    case "irori__now_playing": case "now_playing": return "再生中の曲を見ています";
+    case "irori__status": return "デスクトップの状態を見ています";
     case "web_search": return "Web を検索: " + (a.query ?? "");
     case "web_fetch": return "ページを読んでいます: " + String(a.url ?? "").replace(/^https?:\/\//, "").split("/")[0];
     case "search_memory": return "記憶を探しています";
