@@ -190,7 +190,9 @@ Column {
       id: tc
       readonly property var it: parent?.it ?? ({})
       property bool open: false
-      readonly property var names: ({ look_screen: "画面を見た", active_window: "アクティブな窓を見た", list_windows: "窓の一覧を読んだ",
+      readonly property var names: ({ look_screen: "画面を見た", irori__windows: "窓の一覧を読んだ", irori__clipboard_read: "クリップボードを読んだ",
+        irori__now_playing: "再生中の曲を見た", irori__status: "デスクトップの状態を見た", irori__volume_set: "音量を変えた",
+        active_window: "アクティブな窓を見た", list_windows: "窓の一覧を読んだ",
         read_clipboard: "クリップボードを読んだ", now_playing: "再生中の曲を見た", web_search: "Web で調べた", web_fetch: "Web ページを読んだ",
         save_memory: "記憶した", update_memory: "記憶を直した", delete_memory: "記憶を消した", search_memory: "記憶を探した" })
       width: parent?.width ?? 0
