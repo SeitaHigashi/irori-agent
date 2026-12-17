@@ -22,11 +22,23 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 | `text` / `reasoning` | the `reply` tool's text as it streams / thinking (and any plain text outside `reply`) |
 | `tool` / `result` | a tool call and its outcome (one row in the chat) |
 | `capture` | "take a screenshot" (`what`: window / screen); the panel steps aside, runs grim, answers `{"id", "path"}` |
+| `tools` | "list irori's AI tools"; the panel answers `{"id", "tools": [...]}` from `api.tools.list()` (MCP-shaped definitions) |
+| `call_tool` | "run this irori tool" (`name`, `args`, `confirmed`); the panel answers `{"id", ok, text?, data?, error?}` from `api.tools.call()` |
 | `approve` | a state-changing tool waits for the user's OK; the panel answers `{"id", "ok"}` |
 | `usage`, `end`, `error` | tokens; end of turn (reason, steps, `context` window used, and the loop guards: `repairs`, `blocked`, `masked`); failure |
 
 The model speaks to the user only through the `reply` tool, as often as it likes; plain text does not end
 the turn (gotoku's `nudge`), only `done` does, and `done` is refused until a reply has been given.
+
+## irori's tools
+
+irori (with its AI tool registry) lists the tools it and its plugins define; the agent picks what the model sees
+with gotoku's `toolsearch`. While all definitions fit the *tool budget* (Settings, default 1500 tokens) each one is a
+function of its own (`irori__volume_set`: `.` becomes `__` for OpenAI-compatible APIs). Past it the model gets the
+`always` tools and the five best matches for the question, plus `tool_search` and `call_tool` for the rest. A tool
+irori would ask about (policy `ask`) is approved in this panel and then run with `confirmed`, so the user answers once;
+policy `auto` runs directly and `off` tools are not listed. With an irori that has no registry the list is empty and
+the agent runs with its own tools only.
 
 Nothing runs between turns. Closing the panel does not stop a turn; Esc in the panel kills it.
 Conversations and memories are in `$XDG_STATE_HOME/irori/ai/agent.db` (images are never stored).

@@ -23,6 +23,7 @@ QtObject {
   readonly property string textSize: api.settings.textSize ?? "textSm"  // chat text: an irori type-scale step
   // How reply text appears: "char" one character at a time (catches up in ~1.5 s; servers such as
   // OpenRouter send a reply in one piece), "line" whole lines, "raw" as it arrives.
+  readonly property int toolBudget: api.settings.toolBudget ?? 1500   // tokens for irori's tool definitions
   readonly property string textMode: api.settings.textMode ?? "char"
 
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"
@@ -99,7 +100,7 @@ QtObject {
     case "web_fetch": return "ページを読んでいます: " + String(a.url ?? "").replace(/^https?:\/\//, "").split("/")[0];
     case "search_memory": return "記憶を探しています";
     case "save_memory": case "update_memory": case "delete_memory": return "記憶しています";
-    default: return name + " を実行しています";
+    default: return name.replace("__", ".") + " を実行しています";
     }
   }
 
@@ -139,7 +140,7 @@ QtObject {
 
   function config(key, brave) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
-      system: system, reasoning_effort: effort, look: look, brave_key: brave || null };
+      system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget };
   }
 
   // 1. key for this base URL (Secret Service; ~/.config/irori/ai-key as a fallback on machines without one)
@@ -224,6 +225,13 @@ QtObject {
       activity = e.what === "screen" ? "画面全体を見ています" : "ウィンドウを見ています";
       capture(e.what, path => answer({ id: e.id, path: path, window: lastWindow }),
               err => answer({ id: e.id, error: err })); break;
+    case "tools":       // irori's AI tool definitions (api.tools); the agent picks which ones the model sees
+      answer({ id: e.id, tools: api.tools ? api.tools.list({}) : [] }); break;
+    case "call_tool":   // the agent asked the user in the panel already when irori would have asked (confirmed)
+      activity = e.name.replace("__", ".") + " を実行しています";
+      api.tools.call(e.name, e.args ?? {}, { confirmed: e.confirmed === true, caller: "AI" },
+                     r => answer(Object.assign({ id: e.id }, r)));
+      break;
     case "approve":
       activity = "承認を待っています";
       approval = { id: e.id, name: e.name, args: JSON.stringify(e.args) };

@@ -8,6 +8,7 @@
 mod desktop;
 mod proto;
 mod store;
+mod tools;
 
 use std::sync::{Arc, Mutex};
 
@@ -57,6 +58,8 @@ struct Config {
     /// The model's context window in tokens; old tool results are masked past it minus headroom.
     /// 0 (default): ask the server (llama-swap / llama.cpp props, or /models).
     context_tokens: usize,
+    /// Token budget for irori's tool definitions: all of them while they fit, else the best matches + tool_search.
+    tool_budget: usize,
 }
 
 impl Default for Config {
@@ -75,6 +78,7 @@ impl Default for Config {
             state_dir: String::new(),
             history: 12,
             context_tokens: 0,
+            tool_budget: 1500,
         }
     }
 }
@@ -357,7 +361,16 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     let user = if parts.len() == 1 { Message::new("user", req.text.clone()) } else { Message::with_parts("user", parts) };
 
-    let mut msgs = vec![Message::new("system", system_prompt(cfg, now, memories))];
+    // irori's tools (the panel lists them); which of them the model sees is chosen for this question
+    let irori = tools::select(io, tools::fetch(io).await, &req.text, cfg.tool_budget);
+    let mut sys = system_prompt(cfg, now, memories);
+    if !irori.tools.is_empty() {
+        sys.push_str("\n\nirori__ で始まるツールはデスクトップ（音量・明るさ・通知など）を操作する。頼まれたときだけ使う。");
+        if irori.hidden > 0 {
+            sys.push_str(&format!("ほかに {} 個のツールがあり、一覧にないものは tool_search で探して call_tool で呼ぶ。", irori.hidden));
+        }
+    }
+    let mut msgs = vec![Message::new("system", sys)];
     msgs.extend(store.history(&conv, cfg.history)?);
     let first_new = msgs.len();
     msgs.push(user);
@@ -389,6 +402,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let mut tools = Toolbox::<Turn>::new();
     tools.add(ReplyTool).add(PlanTool);
     tools.extend(desktop::tools(io.clone(), cfg.look));
+    tools.extend(irori.tools);
     tools.extend(gotoku::web::tools(Arc::new(Web::new(cfg.brave_key.clone().filter(|k| !k.is_empty()), "irori-agent/0.1")?)));
     tools.extend(gotoku::memory::tools(MemoryScope {
         store: mem,
