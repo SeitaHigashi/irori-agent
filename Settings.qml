@@ -22,6 +22,22 @@ Column {
     Text { visible: !!parent.note; width: parent.width; wrapMode: Text.Wrap; text: parent.note
       font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
   }
+  component Small2: Text {
+    width: root.width; wrapMode: Text.Wrap; bottomPadding: 4
+    font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim
+  }
+  component Btn: Rectangle {
+    id: bt
+    property string text
+    property bool primary: false
+    signal clicked()
+    width: 70; height: 26; radius: 7
+    opacity: enabled ? 1 : 0.45
+    color: primary && enabled ? root.t.accent : bma.containsMouse && enabled ? root.ink(0.1) : root.ink(0.06)
+    Text { anchors.centerIn: parent; text: bt.text; font.family: root.t.font; font.pixelSize: root.t.textXs
+      color: bt.primary && bt.enabled ? (root.t.onAccent ?? "white") : root.t.fg }
+    MouseArea { id: bma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (bt.enabled) bt.clicked() }
+  }
   component FieldRow: Row {
     id: fr
     property string title
@@ -82,31 +98,56 @@ Column {
     color: root.t.fgDim
   }
 
-  Section { text: "接続先" }
-  FieldRow { title: "ベース URL"; note: "OpenAI 互換"; value: root.st?.baseUrl ?? ""; onSaved: v => root.api.set("baseUrl", v.trim()) }
+  Section { text: "プロファイル" }
+  Small2 { text: "接続先とモデルの組。パネル下のチップか Ctrl+P で切り替える" }
+  Repeater {
+    model: root.st?.profiles ?? []
+    Rectangle {
+      id: pr
+      required property var modelData
+      readonly property bool sel: modelData.name === root.st.editing.name
+      readonly property bool cur: modelData.name === root.st.profileName
+      width: root.width; height: 34; radius: 8
+      color: sel ? (root.t.card ?? "white") : pra.containsMouse ? root.ink(0.04) : "transparent"
+      border.color: sel ? root.ink(0.12) : "transparent"
+      Rectangle { x: 10; anchors.verticalCenter: parent.verticalCenter; width: 6; height: 6; radius: 3
+        visible: pr.cur; color: root.t.accent }
+      Text { x: 24; anchors.verticalCenter: parent.verticalCenter; width: 180; elide: Text.ElideRight; text: pr.modelData.name
+        font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: pr.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
+      Text { x: 210; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 220; elide: Text.ElideRight
+        text: (pr.modelData.model ?? "") + " · " + String(pr.modelData.baseUrl ?? "").replace(/^https?:\/\//, "")
+        font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
+      MouseArea { id: pra; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+        onClicked: root.st.editName = pr.modelData.name }
+    }
+  }
+  Row {
+    width: root.width; height: 34; spacing: 6
+    Btn { text: "＋ 追加"; onClicked: root.st.addProfile() }
+    Btn { text: "複製"; onClicked: root.st.duplicateProfile() }
+    Btn { text: "削除"; enabled: (root.st?.profiles.length ?? 0) > 1; onClicked: root.st.removeProfile() }
+    Item { width: root.width - 3 * 70 - 18 - 90; height: 1 }
+    Btn { width: 90; text: root.st?.editing.name === root.st?.profileName ? "使用中" : "これを使う"; primary: true
+      enabled: root.st?.editing.name !== root.st?.profileName; onClicked: root.st.useProfile(root.st.editing.name) }
+  }
+  FieldRow { title: "名前"; mono: false; value: root.st?.editing.name ?? ""; onSaved: v => root.st.setProfileField("name", v) }
+  FieldRow { title: "ベース URL"; note: "OpenAI 互換"; value: root.st?.editing.baseUrl ?? ""; onSaved: v => root.st.setProfileField("baseUrl", v.trim()) }
   FieldRow { title: "API キー"; note: "任意。キーリングに保存（この URL 用）"; secret: true; onSaved: v => root.st.saveKey(v) }
   Row {
     width: root.width; height: 40; spacing: 10
     Label { title: "状態"; anchors.verticalCenter: parent.verticalCenter }
     Text { anchors.verticalCenter: parent.verticalCenter; width: root.width - 260; elide: Text.ElideRight
       text: root.st?.status || "押したときだけ /models を確かめる"; font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
-    Rectangle {
-      anchors.verticalCenter: parent.verticalCenter
-      width: 70; height: 26; radius: 7; color: root.ink(0.06)
-      Text { anchors.centerIn: parent; text: "確かめる"; font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
-      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.st.check() }
-    }
+    Btn { anchors.verticalCenter: parent.verticalCenter; text: "確かめる"; onClicked: root.st.check() }
   }
-
-  Section { text: "モデル" }
-  FieldRow { title: "ふだんのモデル"; note: "文字だけの会話"; value: root.st?.model ?? ""; onSaved: v => root.api.set("model", v.trim()) }
-  FieldRow { title: "画像があるときのモデル"; note: "空なら同じモデル。切替は最初の返答が遅れる"; value: root.st?.visionModel ?? ""; onSaved: v => root.api.set("visionModel", v.trim()) }
+  FieldRow { title: "ふだんのモデル"; note: "文字だけの会話"; value: root.st?.editing.model ?? ""; onSaved: v => root.st.setProfileField("model", v.trim()) }
+  FieldRow { title: "画像があるときのモデル"; note: "空なら同じモデル。切替は最初の返答が遅れる"; value: root.st?.editing.visionModel ?? ""; onSaved: v => root.st.setProfileField("visionModel", v.trim()) }
   Row {
     width: root.width; height: 44; spacing: 10
     Label { title: "考える深さ"; note: "reasoning_effort"; anchors.verticalCenter: parent.verticalCenter }
-    Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.effort ?? "low"
+    Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.editing.effort ?? "low"
       options: [{ l: "送らない", v: "" }, { l: "low", v: "low" }, { l: "medium", v: "medium" }, { l: "high", v: "high" }]
-      onPicked: v => root.api.set("effort", v) }
+      onPicked: v => root.st.setProfileField("effort", v) }
   }
 
   Section { text: "画面" }
