@@ -64,6 +64,10 @@ Then turn it on in irori's Settings › Plugins. Without Nix: `cargo build --rel
 binary on `PATH` (or at `bin/irori-agent` in the plugin folder) and copy the QML files and
 `plugin.json` to `~/.config/irori/plugins/ai/`.
 
+Profiles: a profile is a named endpoint + models + reasoning effort (settings `profiles`, the active one's
+name in `profile`). Switch with the chip under the input or Ctrl+P in the panel; edit them in the panel's settings.
+Without `profiles`, the older flat keys (`baseUrl`, `model`, `visionModel`, `effort`) act as one profile.
+
 Keys: an API key is optional (local servers need none). Save it from the panel's settings (Secret
 Service, per base URL), or `secret-tool store --label="irori AI" service irori-ai url <base URL>`;
 `~/.config/irori/ai-key` is read where there is no Secret Service.

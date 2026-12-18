@@ -3,7 +3,8 @@ import QtQuick
 
 // The AI panel: chat, history and settings in one column (design: docs in the irori AI design doc).
 // Keys (input focused): Enter send, Shift+Enter newline, Esc stop / close, Ctrl+N new, Ctrl+O history,
-// Ctrl+1 / Ctrl+2 attach the screen / the focused window, Ctrl+Y copy the last answer.
+// Ctrl+1 / Ctrl+2 attach the screen / the focused window, Ctrl+Y copy the last answer,
+// Ctrl+P next profile (the chip at the bottom opens the list).
 // While a tool waits for approval: Enter runs it, Esc declines.
 // It exists only while open; the conversation lives in State.
 Column {
@@ -15,6 +16,7 @@ Column {
   readonly property color card: t.card ?? "white"
   readonly property color warn: t.danger ?? "#B03A2E"
   property string view: "chat"     // chat | history | settings
+  property bool profMenu: false    // the profile list above the bottom row
   // Chat text size: one of irori's type-scale steps (Settings > 表示 > 文字サイズ); notes and tool
   // details go one step smaller.
   readonly property var smaller: ({ textSm: "textXs", textMd: "textSm", textLg: "textMd", textXl: "textLg" })
@@ -156,16 +158,26 @@ Column {
   }
   Component {
     id: asstC
-    Text {
+    Column {
+      id: ac
       readonly property var it: parent?.it ?? ({})
       width: parent?.width ?? 0
-      rightPadding: 16
-      wrapMode: Text.Wrap
-      textFormat: Text.MarkdownText
-      // a single newline is a line break here, not a space (models write "five lines" with plain newlines)
-      text: (it.text ?? "").replace(/([^\n])\n(?!\n)/g, "$1  \n")
-      font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
-      onLinkActivated: link => Qt.openUrlExternally(link)
+      spacing: 2
+      Text {
+        width: ac.width
+        rightPadding: 16
+        wrapMode: Text.Wrap
+        textFormat: Text.MarkdownText
+        // a single newline is a line break here, not a space (models write "five lines" with plain newlines)
+        text: (ac.it.text ?? "").replace(/([^\n])\n(?!\n)/g, "$1  \n")
+        font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
+        onLinkActivated: link => Qt.openUrlExternally(link)
+      }
+      Text {   // which model and profile answered (only for replies made since profiles exist)
+        visible: !!ac.it.via
+        text: ac.it.via ?? ""
+        font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fgDim
+      }
     }
   }
   Component {
@@ -366,11 +378,54 @@ Column {
       onClicked: root.st.busy ? root.st.stop() : root.sendInput()
     }
   }
+  Rectangle {   // profile list (the chip below toggles it)
+    visible: root.view === "chat" && root.profMenu
+    width: 260; height: pl.implicitHeight + 8; radius: 10
+    color: root.card; border.color: root.ink(0.1)
+    Column {
+      id: pl
+      x: 4; y: 4; width: parent.width - 8
+      Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "プロファイル（Ctrl+P で次へ）"; font.pixelSize: root.t.textXs }
+      Repeater {
+        model: root.st?.profiles ?? []
+        Rectangle {
+          id: po
+          required property var modelData
+          readonly property bool cur: modelData.name === root.st.profileName
+          width: pl.width; height: 28; radius: 7
+          color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : pma.containsMouse ? root.ink(0.05) : "transparent"
+          Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
+            text: (po.cur ? "✓ " : "") + po.modelData.name + "  ·  " + (po.modelData.model ?? "")
+            font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: po.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
+          MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+            onClicked: { root.st.useProfile(po.modelData.name); root.profMenu = false; input.forceActiveFocus(); } }
+        }
+      }
+      Rectangle {
+        width: pl.width; height: 28; radius: 7
+        color: sma.containsMouse ? root.ink(0.05) : "transparent"
+        Small { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; text: "設定を開く…" }
+        MouseArea { id: sma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+          onClicked: { root.profMenu = false; root.view = "settings"; } }
+      }
+    }
+  }
   Row {
     visible: root.view === "chat"
     width: parent.width
-    Small { width: parent.width - kh.implicitWidth; elide: Text.ElideRight; wrapMode: Text.NoWrap
-      text: ((root.st?.tokens ?? 0) ? "計 " + root.st.tokens.toLocaleString() + " トークン · " : "") + (root.st?.baseUrl ?? "").replace(/^https?:\/\//, "") }
+    spacing: 8
+    Rectangle {   // the active profile; click for the list
+      id: chip
+      width: ct.implicitWidth + 16; height: 22; radius: 7
+      color: cma.containsMouse || root.profMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
+      Text { id: ct; anchors.centerIn: parent; text: "● " + (root.st?.profileName ?? "") + (root.profMenu ? " ▾" : " ▴")
+        font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
+      MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+        onClicked: root.profMenu = !root.profMenu }
+    }
+    Small { width: parent.width - kh.implicitWidth - chip.width - 16; elide: Text.ElideRight; wrapMode: Text.NoWrap
+      anchors.verticalCenter: parent.verticalCenter
+      text: ((root.st?.tokens ?? 0) ? "計 " + root.st.tokens.toLocaleString() + " トークン · " : "") + (root.st?.model ?? "") }
     Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc で止める" : "Enter 送信 · Esc 閉じる" }
   }
 
@@ -380,6 +435,7 @@ Column {
   function key(e) {
     const ctrl = e.modifiers & Qt.ControlModifier;
     if (st.approval && (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && !input.text) { st.approve(true); e.accepted = true; return; }
+    if (e.key === Qt.Key_Escape && profMenu) { profMenu = false; e.accepted = true; return; }
     if (e.key === Qt.Key_Escape) {
       e.accepted = true;
       if (st.approval) st.approve(false);
@@ -395,6 +451,7 @@ Column {
     case Qt.Key_1: st.attach("screen"); e.accepted = true; break;
     case Qt.Key_2: st.attach("window"); e.accepted = true; break;
     case Qt.Key_Y: st.copyLast(); e.accepted = true; break;
+    case Qt.Key_P: st.nextProfile(); e.accepted = true; break;
     }
   }
 

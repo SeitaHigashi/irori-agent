@@ -12,14 +12,66 @@ QtObject {
   required property var api
 
   // Settings (Settings page in the panel; settings.json under pluginSettings.ai)
-  readonly property string baseUrl: api.settings.baseUrl ?? "https://llm.tail5426c0.ts.net/v1"
-  readonly property string model: api.settings.model ?? "vision"
-  readonly property string visionModel: api.settings.visionModel ?? "vision"
+  // Profiles: named sets of endpoint + models + effort (`profiles`, active one by name in `profile`).
+  // Without `profiles` the old flat keys form one profile, "既定", so nothing changes until one is added.
+  readonly property var profiles: (api.settings.profiles?.length ? api.settings.profiles : null) ?? [{
+    name: "既定",
+    baseUrl: api.settings.baseUrl ?? "https://llm.tail5426c0.ts.net/v1",
+    model: api.settings.model ?? "vision",
+    visionModel: api.settings.visionModel ?? "vision",
+    effort: api.settings.effort ?? "low" }]
+  readonly property var profile: profiles.find(p => p.name === api.settings.profile) ?? profiles[0]
+  readonly property string profileName: profile.name
+  readonly property string baseUrl: profile.baseUrl ?? ""
+  readonly property string model: profile.model ?? ""
+  readonly property string visionModel: profile.visionModel ?? ""
+  readonly property string effort: profile.effort ?? "low"
+  property string editName: ""       // settings page: the profile being edited (empty: the active one)
+  readonly property var editing: profiles.find(p => p.name === editName) ?? profile
+
+  function useProfile(name) { if (profiles.some(p => p.name === name)) api.set("profile", name); }
+  function nextProfile() {
+    const i = profiles.findIndex(p => p.name === profileName);
+    useProfile(profiles[(i + 1) % profiles.length].name);
+  }
+  function writeProfiles(list) { api.set("profiles", list); }
+  // one field of the profile being edited; a rename keeps it active / selected
+  function setProfileField(key, value) {
+    const old = editing.name;
+    if (key === "name") {
+      value = value.trim();
+      if (!value || profiles.some(p => p.name === value)) return;
+    }
+    writeProfiles(profiles.map(p => p.name === old ? Object.assign({}, p, { [key]: value }) : p));
+    if (key === "name") {
+      if (old === profileName) api.set("profile", value);
+      editName = value;
+    }
+  }
+  function freeName(base) {
+    let n = base, i = 2;
+    while (profiles.some(p => p.name === n)) n = base + " " + i++;
+    return n;
+  }
+  function addProfile() {
+    const p = { name: freeName("新しいプロファイル"), baseUrl: "", model: "", visionModel: "", effort: "low" };
+    writeProfiles(profiles.concat([p])); editName = p.name;
+  }
+  function duplicateProfile() {
+    const p = Object.assign({}, editing, { name: freeName(editing.name + " のコピー") });
+    writeProfiles(profiles.concat([p])); editName = p.name;
+  }
+  function removeProfile() {
+    if (profiles.length < 2) return;
+    const gone = editing.name, rest = profiles.filter(p => p.name !== gone);
+    writeProfiles(rest);
+    if (gone === profileName) api.set("profile", rest[0].name);
+    editName = "";
+  }
   readonly property bool look: api.settings.look ?? true            // the AI may take screenshots
   readonly property int imageEdge: api.settings.imageEdge ?? 1280     // long edge of a screenshot, px
   readonly property string system: api.settings.system ?? ""
   readonly property int historyDays: api.settings.historyDays ?? 30   // 0: keep forever
-  readonly property string effort: api.settings.effort ?? "low"
   readonly property string textSize: api.settings.textSize ?? "textSm"  // chat text: an irori type-scale step
   // How reply text appears: "char" one character at a time (catches up in ~1.5 s; servers such as
   // OpenRouter send a reply in one piece), "line" whole lines, "raw" as it arrives.
@@ -52,6 +104,7 @@ QtObject {
   property real startedAt: 0
   property int turnTokens: 0
   property int planAt: -1            // the plan card of this question
+  property string turnVia: ""        // "model · profile" of the running turn, shown under its replies
 
   // Reply text received (revealFull) and how much of it items[revealAt] shows; see textMode
   property int revealAt: -1
@@ -77,7 +130,7 @@ QtObject {
   function addText(d) {
     if (streamAt < 0) {
       flushReveal();
-      streamAt = push({ kind: "assistant", text: "" });
+      streamAt = push({ kind: "assistant", text: "", via: turnVia });
       revealAt = streamAt; revealFull = "";
     }
     revealFull += d;
@@ -134,6 +187,7 @@ QtObject {
     attachments = [];
     flushReveal();
     busy = true; streamAt = -1; thinkAt = -1; errText = ""; planAt = -1;
+    turnVia = model + " · " + profileName;
     activity = "考えています"; stepN = 0; stepMax = 0; startedAt = Date.now(); turnTokens = 0;
     keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", baseUrl];
     keyLookup.running = true;
@@ -374,7 +428,7 @@ QtObject {
   // ---- settings page ----
   function check() {
     status = "確かめています…";
-    checkProc.command = agentCmd(["models", "--config", JSON.stringify({ base_url: baseUrl })]);
+    checkProc.command = agentCmd(["models", "--config", JSON.stringify({ base_url: editing.baseUrl })]);
     checkProc.running = true;
   }
   property Process checkProc: Process {
@@ -389,7 +443,7 @@ QtObject {
   // The key goes over stdin, never on a command line.
   function saveKey(key) {
     keySave.key = key;
-    keySave.command = ["secret-tool", "store", "--label=irori AI", "service", "irori-ai", "url", baseUrl];
+    keySave.command = ["secret-tool", "store", "--label=irori AI", "service", "irori-ai", "url", editing.baseUrl];
     keySave.running = true;
   }
   property Process keySave: Process {
