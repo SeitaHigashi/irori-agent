@@ -40,6 +40,15 @@ irori would ask about (policy `ask`) is approved in this panel and then run with
 policy `auto` runs directly and `off` tools are not listed. With an irori that has no registry the list is empty and
 the agent runs with its own tools only.
 
+### Code mode
+
+With *tool mode* "code" (or "auto" once the definitions pass the tool budget) the model gets one `run_code`
+tool instead: it writes JavaScript in which every tool is a function (`irori.volume_set({level: 40})`,
+`agent.web_fetch({url})`, `tools.search("words")`), so one round trip can look up, filter and act. It runs in
+an embedded QuickJS with no file, network or process access (10 s of JS time, 32 MB, 20 tool calls, 4,000
+chars of output); `ask` tools still stop for the panel's OK. Tools are grouped by source (`agent/src/sources.rs`:
+irori-agent's own, irori's registry); a new source such as an MCP server only implements `ToolSource`.
+
 Nothing runs between turns. Closing the panel does not stop a turn; Esc in the panel kills it.
 Conversations and memories are in `$XDG_STATE_HOME/irori/ai/agent.db` (images are never stored).
 

@@ -133,6 +133,13 @@ Column {
   Section { text: "ツール" }
   Row {
     width: root.width; height: 44; spacing: 10
+    Label { title: "ツールの呼び方"; note: "自動は下の量を超えたらコードで呼ぶ"; anchors.verticalCenter: parent.verticalCenter }
+    Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.toolMode ?? "auto"
+      options: [{ l: "個別", v: "each" }, { l: "コード", v: "code" }, { l: "自動", v: "auto" }]
+      onPicked: v => root.api.set("toolMode", v) }
+  }
+  Row {
+    width: root.width; height: 44; spacing: 10
     Label { title: "irori のツールに使う量"; note: "超えると質問に合うものだけ渡し、残りは tool_search で探す（トークン）"; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.toolBudget ?? 1500
       options: [{ l: "500", v: 500 }, { l: "1500", v: 1500 }, { l: "4000", v: 4000 }, { l: "全部", v: 1000000 }]

@@ -5,8 +5,10 @@
 //! screenshots are asked of the panel over the same pipes (see `proto`). Other subcommands
 //! serve the history: `list`, `show <id>`, `delete <id>`, `prune <days>`, and `models`.
 
+mod code;
 mod desktop;
 mod proto;
+mod sources;
 mod store;
 mod tools;
 
@@ -60,6 +62,9 @@ struct Config {
     context_tokens: usize,
     /// Token budget for irori's tool definitions: all of them while they fit, else the best matches + tool_search.
     tool_budget: usize,
+    /// How tools are called: "each" (one function per tool), "code" (run_code), "auto" (each while the
+    /// definitions fit tool_budget, else code).
+    tool_mode: String,
 }
 
 impl Default for Config {
@@ -79,6 +84,7 @@ impl Default for Config {
             history: 12,
             context_tokens: 0,
             tool_budget: 1500,
+            tool_mode: "auto".into(),
         }
     }
 }
@@ -361,14 +367,54 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     let user = if parts.len() == 1 { Message::new("user", req.text.clone()) } else { Message::with_parts("user", parts) };
 
-    // irori's tools (the panel lists them); which of them the model sees is chosen for this question
-    let irori = tools::select(io, tools::fetch(io).await, &req.text, cfg.tool_budget);
+    // irori's tools (the panel lists them); how the model reaches them depends on tool_mode
+    let defs = tools::fetch(io).await;
+    let own = {
+        let mut v = gotoku::web::tools(Arc::new(Web::new(cfg.brave_key.clone().filter(|k| !k.is_empty()), "irori-agent/0.1")?));
+        v.extend(gotoku::memory::tools(MemoryScope {
+            store: mem,
+            visible: scope.clone(),
+            save_to: "desktop".into(),
+            by: "user".into(),
+            tz_offset_h: cfg.tz_offset_h,
+            now_ms: now,
+        }));
+        v
+    };
+    let fits = defs.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget;
+    let code_mode = match cfg.tool_mode.as_str() {
+        "code" => true,
+        "each" => false,
+        _ => !fits,
+    };
     let mut sys = system_prompt(cfg, now, memories);
-    if !irori.tools.is_empty() {
-        sys.push_str("\n\nirori__ で始まるツールはデスクトップ（音量・明るさ・通知など）を操作する。頼まれたときだけ使う。");
-        if irori.hidden > 0 {
-            sys.push_str(&format!("ほかに {} 個のツールがあり、一覧にないものは tool_search で探して call_tool で呼ぶ。", irori.hidden));
+    let mut tools = Toolbox::<Turn>::new();
+    tools.add(ReplyTool).add(PlanTool);
+    tools.extend(desktop::tools(io.clone(), cfg.look));
+    if code_mode {
+        let mut catalog = sources::Catalog::default();
+        catalog.add(Arc::new(sources::AgentSource::new(own)));
+        catalog.add(Arc::new(sources::IroriSource { io: io.clone(), defs }));
+        let all = catalog.defs();
+        let full = all.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget.max(300);
+        let list = if full { code::signatures(&all) } else { all.iter().filter_map(|d| d["name"].as_str()).collect::<Vec<_>>().join(", ") };
+        sys.push_str(&format!(
+            "\n\nツールは run_code の JavaScript から関数として呼ぶ（look_screen・reply・plan・done だけは直接）。\
+             1 回の run_code で調べる・絞る・操作するをまとめ、結果は必要な分だけ return する。\
+             irori.* はデスクトップ（音量・明るさ・通知など）を操作するので頼まれたときだけ使う。{}\n{list}",
+            if full { "使える関数:" } else { "使える関数の名前（引数は tools.search(\"言葉\") で調べる）:" }
+        ));
+        tools.add(code::RunCode::new(io.clone(), catalog));
+    } else {
+        let irori = tools::select(io, defs, &req.text, cfg.tool_budget);
+        if !irori.tools.is_empty() {
+            sys.push_str("\n\nirori__ で始まるツールはデスクトップ（音量・明るさ・通知など）を操作する。頼まれたときだけ使う。");
+            if irori.hidden > 0 {
+                sys.push_str(&format!("ほかに {} 個のツールがあり、一覧にないものは tool_search で探して call_tool で呼ぶ。", irori.hidden));
+            }
         }
+        tools.extend(irori.tools);
+        tools.extend(own);
     }
     let mut msgs = vec![Message::new("system", sys)];
     msgs.extend(store.history(&conv, cfg.history)?);
@@ -398,20 +444,6 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         t.into_iter().chain(v).min()
     };
     let llm = Models { text, vision };
-
-    let mut tools = Toolbox::<Turn>::new();
-    tools.add(ReplyTool).add(PlanTool);
-    tools.extend(desktop::tools(io.clone(), cfg.look));
-    tools.extend(irori.tools);
-    tools.extend(gotoku::web::tools(Arc::new(Web::new(cfg.brave_key.clone().filter(|k| !k.is_empty()), "irori-agent/0.1")?)));
-    tools.extend(gotoku::memory::tools(MemoryScope {
-        store: mem,
-        visible: scope.clone(),
-        save_to: "desktop".into(),
-        by: "user".into(),
-        tz_offset_h: cfg.tz_offset_h,
-        now_ms: now,
-    }));
 
     let max_steps = cfg.max_steps.clamp(1, 30);
     let mut panel = Panel::new(io.clone(), max_steps);
