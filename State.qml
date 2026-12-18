@@ -24,6 +24,7 @@ QtObject {
   // How reply text appears: "char" one character at a time (catches up in ~1.5 s; servers such as
   // OpenRouter send a reply in one piece), "line" whole lines, "raw" as it arrives.
   readonly property int toolBudget: api.settings.toolBudget ?? 1500   // tokens for irori's tool definitions
+  readonly property string toolMode: api.settings.toolMode ?? "auto"  // each | code | auto (code mode past the budget)
   readonly property string textMode: api.settings.textMode ?? "char"
 
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"
@@ -141,7 +142,7 @@ QtObject {
 
   function config(key, brave) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
-      system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget };
+      system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode };
   }
 
   // 1. key for this base URL (Secret Service; ~/.config/irori/ai-key as a fallback on machines without one)

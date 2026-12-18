@@ -16,6 +16,7 @@ use gotoku::toolsearch;
 use serde_json::{json, Value};
 
 use crate::proto::Io;
+use crate::sources::needs_ok;
 use crate::Turn;
 
 /// Definitions shown in full for a question when the whole registry does not fit the budget.
@@ -63,13 +64,8 @@ pub fn select(io: &Io, defs: Vec<Value>, query: &str, budget: usize) -> Selectio
     Selection { tools, hidden }
 }
 
-/// True when the user must say yes in the panel before the call: anything but policy `auto`.
-fn needs_ok(def: &Value) -> bool {
-    def["policy"].as_str() != Some("auto")
-}
-
 /// Runs a tool through irori and turns its `{ok, text?, data?, error?}` into a tool result.
-async fn call_irori(io: &Io, name: &str, args: Value) -> Result<Output> {
+pub async fn call_irori(io: &Io, name: &str, args: Value) -> Result<Output> {
     let a = io.ask(json!({"ev": "call_tool", "name": name, "args": args, "confirmed": true})).await?;
     if let Some(e) = a["error"].as_str().filter(|e| !e.is_empty()) {
         bail!("{e}");
