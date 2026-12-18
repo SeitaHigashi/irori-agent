@@ -59,8 +59,9 @@ impl Tool<Turn> for RunCode {
         function(
             "run_code",
             "Run JavaScript (the body of an async function) that calls tools as functions, e.g. \
-             `const w = irori.windows({}); return w.data.filter(x => x.workspace == 2)`. Tool functions take one object \
-             of arguments and return the tool's result object; a failed call throws. `tools.search(\"words\")` finds tools \
+             `const w = irori.windows({}); console.log(Object.keys(w)); return w`. Tool functions take one object \
+             of arguments and return the tool's data (an irori tool's `data`, else its `text`); a failed call throws. \
+             Check a result's shape with console.log before relying on it. `tools.search(\"words\")` finds tools \
              and their arguments, `tools.list()` lists all names. Use `return` for the result; console.log output is \
              returned too. No files, network or imports: only tool calls.",
             json!({"code": {"type": "string"}}),
@@ -105,7 +106,11 @@ impl RunCode {
         let Some((def, src)) = self.catalog.find(name) else {
             return json!({"error": format!("no tool named {name}; use tools.search()")});
         };
-        self.io.emit(json!({"ev": "tool", "id": id, "name": name, "args": args, "in": "run_code"})).await;
+        if let Some(bad) = unknown_arg(&def, &args) {
+            return json!({"error": format!("{name} has no argument \"{bad}\"; it takes {}", def["inputSchema"]["properties"])});
+        }
+        let shown = crate::tools::api_name(name); // the panel's labels use the API names
+        self.io.emit(json!({"ev": "tool", "id": id, "name": shown, "args": args, "in": "run_code"})).await;
         if needs_ok(&def) {
             let ok = match self.io.ask(json!({"ev": "approve", "call": id, "name": name, "args": args})).await {
                 Ok(a) => a["ok"].as_bool().unwrap_or(false),
@@ -113,7 +118,7 @@ impl RunCode {
             };
             if !ok {
                 let v = json!({"error": format!("the user did not allow {name}")});
-                self.io.emit(json!({"ev": "result", "id": id, "name": name, "ok": false, "result": v.to_string(), "images": 0})).await;
+                self.io.emit(json!({"ev": "result", "id": id, "name": shown, "ok": false, "result": v.to_string(), "images": 0})).await;
                 return v;
             }
         }
@@ -122,11 +127,17 @@ impl RunCode {
             Err(e) => json!({"error": e.to_string()}),
         };
         self.io
-            .emit(json!({"ev": "result", "id": id, "name": name, "ok": v.get("error").is_none(),
+            .emit(json!({"ev": "result", "id": id, "name": shown, "ok": v.get("error").is_none(),
                          "result": gotoku::text::truncate(&v.to_string(), 600), "images": 0}))
             .await;
         v
     }
+}
+
+/// An argument the definition does not declare (ignored silently otherwise; the model should learn it).
+fn unknown_arg(def: &Value, args: &Value) -> Option<String> {
+    let props = def["inputSchema"]["properties"].as_object()?;
+    args.as_object()?.keys().find(|k| !props.contains_key(*k)).cloned()
 }
 
 /// Short signatures of the tools for the system prompt, one line each:
@@ -165,6 +176,8 @@ console.error = console.warn = console.info = console.log;
 function __tool(name, args) {
   const r = JSON.parse(__call(name, JSON.stringify(args === undefined ? {} : args)));
   if (r && r.error !== undefined) throw new Error(name + ": " + r.error);
+  if (r && r.data !== undefined) return r.data;
+  if (r && r.text !== undefined) return r.text;
   return r;
 }
 function __def(name) {
@@ -172,6 +185,11 @@ function __def(name) {
   let o = globalThis;
   for (const p of parts.slice(0, -1)) o = (o[p] ??= {});
   o[parts[parts.length - 1]] = (a) => __tool(name, a);
+}
+function __explain(e) {
+  if (!(e instanceof Error)) return String(e);
+  const at = String(e.stack || "").split("\n").map(l => l.match(/eval_script:(\d+)(?::(\d+))?/)).filter(m => m).pop();
+  return e.name + ": " + e.message + (at ? " (line " + Math.max(1, at[1] - 1) + " of your code)" : "");
 }
 globalThis.tools = { list: () => JSON.parse(__list()), search: (q) => JSON.parse(__search(String(q))) };
 "#,
@@ -203,9 +221,9 @@ fn execute(code: &str, defs: &[Value], tx: mpsc::UnboundedSender<Req>, pause: Ar
     let names: Vec<Value> = defs.iter().map(|d| d["name"].clone()).collect();
     let all = defs.to_vec();
     let body = format!(
-        "{}\nglobalThis.__state = 0;\n(async () => {{\n{code}\n}})().then(v => {{ __state = 1; globalThis.__value = v; }}, e => {{ __state = 2; globalThis.__value = String(e && e.message || e); }});",
-        prelude(defs)
+        "globalThis.__state = 0; (async () => {{ {code}\n}})().then(v => {{ __state = 1; globalThis.__value = v; }}, e => {{ __state = 2; globalThis.__value = __explain(e); }});",
     );
+    let pre = prelude(defs);
     let setup = ctx.with(|ctx: Ctx| -> rquickjs::Result<()> {
         let g = ctx.globals();
         let tx = tx.clone();
@@ -239,7 +257,8 @@ fn execute(code: &str, defs: &[Value], tx: mpsc::UnboundedSender<Req>, pause: Ar
     if let Err(e) = setup {
         return json!({"error": format!("setup failed: {e}")});
     }
-    let ran = ctx.with(|ctx: Ctx| match ctx.eval::<(), _>(body.as_str()) {
+    // the prelude first, so the program's line numbers are its own
+    let ran = ctx.with(|ctx: Ctx| match ctx.eval::<(), _>(pre.as_str()).and_then(|_| ctx.eval::<(), _>(body.as_str())) {
         Ok(()) => Ok(()),
         Err(e) => Err(exception(&ctx, e)),
     });
@@ -343,11 +362,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn calls_tools_and_returns() {
         let (rc, _out) = setup();
-        let v = run(&rc, "const w = irori.windows(); console.log(w.data.length); return w.data.filter(x => x.ws == 2).map(x => x.title)").await;
+        let v = run(&rc, "const w = irori.windows(); console.log(w.length); return w.filter(x => x.ws == 2).map(x => x.title)").await;
         assert_eq!(v["result"], json!(["b"]));
         assert_eq!(v["log"], "2");
-        let v = run(&rc, "const w = await irori.windows({}); return w.ok").await;
-        assert_eq!(v["result"], true);
+        let v = run(&rc, "const w = await irori.windows({}); return w.length").await;
+        assert_eq!(v["result"], 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -358,6 +377,15 @@ mod tests {
         assert!(run(&rc, "syntax error here(").await["error"].is_string());
         let v = run(&rc, "try { irori.nothing_here() } catch (e) { return 'caught' }").await;
         assert!(v["error"].is_string() || v["result"] == "caught");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn errors_say_where_and_why() {
+        let (rc, _out) = setup();
+        let e = run(&rc, "const w = irori.windows();\nreturn w.nope.map(x => x)").await["error"].as_str().unwrap().to_string();
+        assert!(e.contains("TypeError") && e.contains("line 2"), "{e}");
+        let e = run(&rc, "return irori.windows({workspace: 2})").await["error"].as_str().unwrap().to_string();
+        assert!(e.contains("no argument \"workspace\""), "{e}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
