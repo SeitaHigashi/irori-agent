@@ -189,7 +189,7 @@ QtObject {
     busy = true; streamAt = -1; thinkAt = -1; errText = ""; planAt = -1;
     turnVia = model + " · " + profileName;
     activity = "Thinking"; stepN = 0; stepMax = 0; startedAt = Date.now(); turnTokens = 0;
-    keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", baseUrl];
+    keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(baseUrl)];
     keyLookup.running = true;
     return true;
   }
@@ -216,8 +216,12 @@ QtObject {
   }
 
   // 2. the turn
+  // The keyring entry is per base URL; a trailing slash or spaces must not make a different entry.
+  function keyUrl(u) { return String(u ?? "").trim().replace(/\/+$/, ""); }
+  property bool turnHasKey: false
   function startTurn(key) {
     if (!pending) { busy = false; return; }
+    turnHasKey = !!key;
     const req = Object.assign({}, pending, { config: config(key, "") });
     pending = null;
     agent.request = JSON.stringify(req);
@@ -232,7 +236,7 @@ QtObject {
     stdout: SplitParser { onRead: line => s.onEvent(line) }
     stderr: StdioCollector { onStreamFinished: if (text.trim()) s.errText = text.trim().split("\n").pop() }
     onExited: (code, status) => {
-      if (s.busy && code !== 0 && s.errText) s.push({ kind: "error", text: s.errText });
+      if (s.busy && code !== 0 && s.errText) s.push({ kind: "error", text: s.errText + s.authHint(s.errText) });
       s.busy = false; s.approval = null; s.activity = "";
       if (!s.panelOpen) s.unread = true;
     }
@@ -293,7 +297,7 @@ QtObject {
       approval = { id: e.id, name: e.name, args: JSON.stringify(e.args) };
       if (!panelOpen) api.openPanel("Chat");
       break;
-    case "error": push({ kind: "error", text: e.message }); errText = ""; break;
+    case "error": push({ kind: "error", text: e.message + authHint(e.message) }); errText = ""; break;
     case "end": {
       endOfReply();
       if (e.reason === "max_steps") push({ kind: "note", text: "Stopped at the step limit" });
@@ -426,6 +430,11 @@ QtObject {
   }
 
   // ---- settings page ----
+  function authHint(msg) {
+    if (!/\b401\b|unauthori[sz]ed/i.test(msg)) return "";
+    return turnHasKey ? "\nThe server refused the API key saved for " + keyUrl(baseUrl) + "."
+                      : "\nNo API key is saved for " + keyUrl(baseUrl) + ". Save one in Settings (with this profile selected).";
+  }
   function check() {
     status = "Checking…";
     checkProc.command = agentCmd(["models", "--config", JSON.stringify({ base_url: editing.baseUrl })]);
@@ -442,15 +451,18 @@ QtObject {
   }
   // The key goes over stdin, never on a command line.
   function saveKey(key) {
-    keySave.key = key;
-    keySave.command = ["secret-tool", "store", "--label=irori AI", "service", "irori-ai", "url", editing.baseUrl];
+    const url = keyUrl(editing.baseUrl);
+    if (!url) { status = "Set the base URL first, then save the key"; return; }
+    keySave.key = key.trim(); keySave.url = url;
+    keySave.command = ["secret-tool", "store", "--label=irori AI", "service", "irori-ai", "url", url];
     keySave.running = true;
   }
   property Process keySave: Process {
     property string key: ""
+    property string url: ""
     stdinEnabled: true
     onStarted: { write(key); key = ""; stdinEnabled = false; }
-    onExited: code => s.status = code === 0 ? "Key saved" : "Could not save the key (no Secret Service? Use ~/.config/irori/ai-key)"
+    onExited: code => s.status = code === 0 ? "Key saved for " + keySave.url : "Could not save the key (no Secret Service? Use ~/.config/irori/ai-key)"
   }
 
   function copyLast() {
