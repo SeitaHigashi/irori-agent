@@ -435,20 +435,44 @@ QtObject {
     return turnHasKey ? "\nThe server refused the API key saved for " + keyUrl(baseUrl) + "."
                       : "\nNo API key is saved for " + keyUrl(baseUrl) + ". Save one in Settings (with this profile selected).";
   }
+  // Check = GET /models with the key saved for the edited profile's URL (servers such as OpenRouter
+  // answer 401 without one), and say whether a key was found.
   function check() {
     status = "Checking…";
-    checkProc.command = agentCmd(["models", "--config", JSON.stringify({ base_url: editing.baseUrl })]);
-    checkProc.running = true;
+    checkKey.out = "";
+    checkKey.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(editing.baseUrl)];
+    checkKey.running = true;
   }
-  property Process checkProc: Process {
-    stdout: StdioCollector {
-      onStreamFinished: {
-        let j = null;
-        try { j = JSON.parse(text); } catch (x) {}
-        s.status = j?.models ? "Connected · " + j.models.length + " models" : "Cannot connect";
-      }
+  property Process checkKey: Process {
+    property string out: ""
+    stdout: StdioCollector { onStreamFinished: checkKey.out = text.trim() }
+    onExited: {
+      let k = checkKey.out;
+      if (!k) { keyFile.reload(); k = keyFile.text().trim(); }
+      checkProc.hasKey = !!k;
+      checkProc.request = JSON.stringify({ base_url: s.editing.baseUrl, api_key: k || null });
+      checkProc.command = s.agentCmd(["models", "--config", "-"]);
+      checkProc.running = true;
     }
   }
+  property Process checkProc: Process {
+    property string request: ""
+    property bool hasKey: false
+    stdinEnabled: true
+    onStarted: { write(request); request = ""; stdinEnabled = false; }
+    onRunningChanged: if (!running) stdinEnabled = true
+    stderr: StdioCollector { id: checkErr }
+    stdout: StdioCollector { id: checkOut }
+    onExited: {
+      let j = null;
+      try { j = JSON.parse(checkOut.text); } catch (x) {}
+      const key = hasKey ? "key saved" : "no key saved";
+      const err = checkErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 120);
+      s.status = j?.models ? "Connected · " + j.models.length + " models · " + key
+                           : "Cannot connect · " + key + (err ? " · " + err : "");
+    }
+  }
+
   // The key goes over stdin, never on a command line.
   function saveKey(key) {
     const url = keyUrl(editing.baseUrl);
