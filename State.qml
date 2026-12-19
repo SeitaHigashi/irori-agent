@@ -315,7 +315,7 @@ QtObject {
     case "result": {
       activity = "Thinking";
       const i = items.findIndex(it => it.kind === "tool" && it.id === e.id);
-      patch(i, { ok: e.ok, result: e.result });
+      patch(i, { ok: e.ok, result: e.result, images: e.images ?? 0 });
       break;
     }
     case "plan":        // one card per question, rewritten by each plan call
@@ -547,6 +547,13 @@ QtObject {
     onExited: code => s.status = code === 0 ? "Key saved for " + keySave.url : "Could not save the key (no Secret Service? Use ~/.config/irori/ai-key)"
   }
 
+  // a tool row's arguments and result, for the detail card's Copy
+  function copyTool(it) {
+    let a = it.args, r = it.result;
+    try { a = JSON.parse(a); } catch (x) {}
+    try { r = JSON.parse(r); } catch (x) {}
+    Quickshell.execDetached(["wl-copy", "--", JSON.stringify({ tool: it.name, args: a, result: r ?? null }, null, 2)]);
+  }
   function copyLast() {
     flushReveal();
     const a = items.slice().reverse().find(it => it.kind === "assistant");
