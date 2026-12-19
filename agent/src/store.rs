@@ -9,7 +9,7 @@ use gotoku::{Content, Message, Part};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
-pub const IMAGE_PLACEHOLDER: &str = "[スクショ]";
+pub const IMAGE_PLACEHOLDER: &str = "[screenshot]";
 
 pub struct Store {
     conn: Connection,
@@ -208,7 +208,7 @@ mod tests {
         .unwrap();
         let h = s.history("c1", 50).unwrap();
         assert_eq!(h.len(), 8);
-        assert_eq!(h[0].text(), "このエラーどう直す？\n[スクショ]");
+        assert_eq!(h[0].text(), "このエラーどう直す？\n[screenshot]");
         assert_eq!(h[5].reasoning.as_deref(), Some("考えた"));
         // a cut that would start at a tool result moves to the next user message
         assert!(s.history("c1", 3).unwrap().is_empty());
