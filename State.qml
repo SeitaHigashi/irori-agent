@@ -12,62 +12,100 @@ QtObject {
   required property var api
 
   // Settings (Settings page in the panel; settings.json under pluginSettings.ai)
-  // Profiles: named sets of endpoint + models + effort (`profiles`, active one by name in `profile`).
-  // Without `profiles` the old flat keys form one profile, "既定", so nothing changes until one is added.
-  readonly property var profiles: (api.settings.profiles?.length ? api.settings.profiles : null) ?? [{
+  // Providers (endpoint + key + vision model) each hold the models switched on for chat
+  // (`providers`: [{name, baseUrl, visionModel, models: [{id, effort}]}]); the chat picks one of
+  // them, flat, by `current` {provider, id}. Older settings (`profiles`, or the flat baseUrl/model
+  // keys) read as one provider per profile with its model switched on.
+  readonly property var legacyProfiles: (api.settings.profiles?.length ? api.settings.profiles : null) ?? [{
     name: "Default",
     baseUrl: api.settings.baseUrl ?? "https://llm.tail5426c0.ts.net/v1",
     model: api.settings.model ?? "vision",
     visionModel: api.settings.visionModel ?? "vision",
     effort: api.settings.effort ?? "low" }]
-  readonly property var profile: profiles.find(p => p.name === api.settings.profile) ?? profiles[0]
-  readonly property string profileName: profile.name
-  readonly property string baseUrl: profile.baseUrl ?? ""
-  readonly property string model: profile.model ?? ""
-  readonly property string visionModel: profile.visionModel ?? ""
-  readonly property string effort: profile.effort ?? "low"
-  property string editName: ""       // settings page: the profile being edited (empty: the active one)
-  readonly property var editing: profiles.find(p => p.name === editName) ?? profile
+  readonly property var providers: (api.settings.providers?.length ? api.settings.providers : null)
+    ?? legacyProfiles.map(p => ({ name: p.name, baseUrl: p.baseUrl ?? "", visionModel: p.visionModel ?? "",
+                                  models: p.model ? [{ id: p.model, effort: p.effort ?? "low" }] : [] }))
+  // every switched-on model, flat: {provider, id, effort, baseUrl, visionModel}
+  readonly property var chatModels: providers.reduce((all, p) => all.concat((p.models ?? []).map(m =>
+    ({ provider: p.name, id: m.id, effort: m.effort ?? "low", baseUrl: p.baseUrl ?? "", visionModel: p.visionModel ?? "" }))), [])
+  readonly property var currentRef: api.settings.current ?? (api.settings.profile ? { provider: api.settings.profile } : null)
+  readonly property var active: chatModels.find(m => m.provider === currentRef?.provider && (!currentRef?.id || m.id === currentRef.id))
+    ?? chatModels[0] ?? { provider: providers[0]?.name ?? "", id: "", effort: "", baseUrl: providers[0]?.baseUrl ?? "", visionModel: "" }
+  readonly property string providerName: active.provider
+  readonly property string baseUrl: active.baseUrl
+  readonly property string model: active.id
+  readonly property string visionModel: active.visionModel
+  readonly property string effort: active.effort
 
-  function useProfile(name) { if (profiles.some(p => p.name === name)) api.set("profile", name); }
-  function nextProfile() {
-    const i = profiles.findIndex(p => p.name === profileName);
-    useProfile(profiles[(i + 1) % profiles.length].name);
+  function useModel(provider, id) { api.set("current", { provider: provider, id: id }); }
+  function nextModel() {
+    if (!chatModels.length) return;
+    const i = chatModels.findIndex(m => m.provider === active.provider && m.id === active.id);
+    const n = chatModels[(i + 1) % chatModels.length];
+    useModel(n.provider, n.id);
   }
-  function writeProfiles(list) { api.set("profiles", list); }
-  // one field of the profile being edited; a rename keeps it active / selected
-  function setProfileField(key, value) {
+
+  // ---- settings: providers and their models ----
+  property string editName: ""       // the provider being edited (empty: the active one)
+  readonly property var editing: providers.find(p => p.name === editName) ?? providers.find(p => p.name === providerName) ?? providers[0]
+  function writeProviders(list) { api.set("providers", list); }
+  function patchProvider(name, f) { writeProviders(providers.map(p => p.name === name ? Object.assign({}, p, f(p)) : p)); }
+  function setProviderField(key, value) {
     const old = editing.name;
     if (key === "name") {
       value = value.trim();
-      if (!value || profiles.some(p => p.name === value)) return;
-    }
-    writeProfiles(profiles.map(p => p.name === old ? Object.assign({}, p, { [key]: value }) : p));
-    if (key === "name") {
-      if (old === profileName) api.set("profile", value);
+      if (!value || providers.some(p => p.name === value)) return;
+      // keep the chat on the same model and the fetched list under the new name
+      if (currentRef?.provider === old) api.set("current", { provider: value, id: currentRef.id ?? "" });
+      if (catalogs[old]) { const c = Object.assign({}, catalogs); c[value] = c[old]; delete c[old]; catalogs = c; saveCatalogs(); }
       editName = value;
     }
+    patchProvider(old, p => ({ [key]: value }));
   }
   function freeName(base) {
     let n = base, i = 2;
-    while (profiles.some(p => p.name === n)) n = base + " " + i++;
+    while (providers.some(p => p.name === n)) n = base + " " + i++;
     return n;
   }
-  function addProfile() {
-    const p = { name: freeName("New profile"), baseUrl: "", model: "", visionModel: "", effort: "low" };
-    writeProfiles(profiles.concat([p])); editName = p.name;
+  function addProvider() {
+    const p = { name: freeName("New provider"), baseUrl: "", visionModel: "", models: [] };
+    writeProviders(providers.concat([p])); editName = p.name; status = "";
   }
-  function duplicateProfile() {
-    const p = Object.assign({}, editing, { name: freeName(editing.name + " copy") });
-    writeProfiles(profiles.concat([p])); editName = p.name;
+  function removeProvider() {
+    if (providers.length < 2) return;
+    const gone = editing.name;
+    writeProviders(providers.filter(p => p.name !== gone));
+    editName = ""; status = "";
   }
-  function removeProfile() {
-    if (profiles.length < 2) return;
-    const gone = editing.name, rest = profiles.filter(p => p.name !== gone);
-    writeProfiles(rest);
-    if (gone === profileName) api.set("profile", rest[0].name);
-    editName = "";
+  function isOn(id) { return (editing.models ?? []).some(m => m.id === id); }
+  function setModelOn(id, on) {
+    id = id.trim();
+    if (!id) return;
+    patchProvider(editing.name, p => ({ models: on
+      ? (p.models ?? []).filter(m => m.id !== id).concat([{ id: id, effort: "low" }])
+      : (p.models ?? []).filter(m => m.id !== id) }));
   }
+  function setModelEffort(id, effort) {
+    patchProvider(editing.name, p => ({ models: (p.models ?? []).map(m => m.id === id ? { id: m.id, effort: effort } : m) }));
+  }
+  // Model lists fetched with "Fetch list" (GET /models), per provider name; a cache, not a setting.
+  property var catalogs: ({})
+  property FileView catalogFile: FileView {
+    path: Quickshell.env("HOME") + "/.cache/irori/ai-models.json"
+    onLoaded: { try { s.catalogs = JSON.parse(text()) ?? {}; } catch (x) {} }
+  }
+  function saveCatalogs() {
+    Quickshell.execDetached(["sh", "-c", 'mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1"', "sh", catalogFile.path, JSON.stringify(catalogs)]);
+  }
+  // the edited provider's models for the settings list: fetched ones plus switched-on ones not in it
+  function modelRows(query, onOnly) {
+    const on = (editing.models ?? []).map(m => m.id);
+    let ids = on.concat((catalogs[editing.name] ?? []).filter(id => !on.includes(id)));
+    if (onOnly) ids = on;
+    const words = query.toLowerCase().split(/\s+/).filter(w => w);
+    return ids.filter(id => words.every(w => id.toLowerCase().includes(w)));
+  }
+
   readonly property bool look: api.settings.look ?? true            // the AI may take screenshots
   readonly property int imageEdge: api.settings.imageEdge ?? 1280     // long edge of a screenshot, px
   readonly property string system: api.settings.system ?? ""
@@ -104,7 +142,7 @@ QtObject {
   property real startedAt: 0
   property int turnTokens: 0
   property int planAt: -1            // the plan card of this question
-  property string turnVia: ""        // "model · profile" of the running turn, shown under its replies
+  property string turnVia: ""        // "model · provider" of the running turn, shown under its replies
 
   // Reply text received (revealFull) and how much of it items[revealAt] shows; see textMode
   property int revealAt: -1
@@ -187,7 +225,7 @@ QtObject {
     attachments = [];
     flushReveal();
     busy = true; streamAt = -1; thinkAt = -1; errText = ""; planAt = -1;
-    turnVia = model + " · " + profileName;
+    turnVia = model + " · " + providerName;
     activity = "Thinking"; stepN = 0; stepMax = 0; startedAt = Date.now(); turnTokens = 0;
     keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(baseUrl)];
     keyLookup.running = true;
@@ -433,9 +471,9 @@ QtObject {
   function authHint(msg) {
     if (!/\b401\b|unauthori[sz]ed/i.test(msg)) return "";
     return turnHasKey ? "\nThe server refused the API key saved for " + keyUrl(baseUrl) + "."
-                      : "\nNo API key is saved for " + keyUrl(baseUrl) + ". Save one in Settings (with this profile selected).";
+                      : "\nNo API key is saved for " + keyUrl(baseUrl) + ". Save one in Settings (with this provider selected).";
   }
-  // Check = GET /models with the key saved for the edited profile's URL (servers such as OpenRouter
+  // Check = GET /models with the key saved for the edited provider's URL (servers such as OpenRouter
   // answer 401 without one), and say whether a key was found.
   function check() {
     status = "Checking…";
@@ -450,6 +488,7 @@ QtObject {
       let k = checkKey.out;
       if (!k) { keyFile.reload(); k = keyFile.text().trim(); }
       checkProc.hasKey = !!k;
+      checkProc.provider = s.editing.name;
       checkProc.request = JSON.stringify({ base_url: s.editing.baseUrl, api_key: k || null });
       checkProc.command = s.agentCmd(["models", "--config", "-"]);
       checkProc.running = true;
@@ -458,6 +497,7 @@ QtObject {
   property Process checkProc: Process {
     property string request: ""
     property bool hasKey: false
+    property string provider: ""
     stdinEnabled: true
     onStarted: { write(request); request = ""; stdinEnabled = false; }
     onRunningChanged: if (!running) stdinEnabled = true
@@ -468,6 +508,9 @@ QtObject {
       try { j = JSON.parse(checkOut.text); } catch (x) {}
       const key = hasKey ? "key saved" : "no key saved";
       const err = checkErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 120);
+      if (j?.models) {
+        const c = Object.assign({}, s.catalogs); c[checkProc.provider] = j.models.slice().sort(); s.catalogs = c; s.saveCatalogs();
+      }
       s.status = j?.models ? "Connected · " + j.models.length + " models · " + key
                            : "Cannot connect · " + key + (err ? " · " + err : "");
     }

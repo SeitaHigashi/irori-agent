@@ -4,7 +4,7 @@ import QtQuick
 // The AI panel: chat, history and settings in one column (design: docs in the irori AI design doc).
 // Keys (input focused): Enter send, Shift+Enter newline, Esc stop / close, Ctrl+N new, Ctrl+O history,
 // Ctrl+1 / Ctrl+2 attach the screen / the focused window, Ctrl+Y copy the last answer,
-// Ctrl+P next profile (the chip at the bottom opens the list).
+// Ctrl+P next model (the chip at the bottom lists the switched-on models of all providers).
 // While a tool waits for approval: Enter runs it, Esc declines.
 // It exists only while open; the conversation lives in State.
 Column {
@@ -16,7 +16,7 @@ Column {
   readonly property color card: t.card ?? "white"
   readonly property color warn: t.danger ?? "#B03A2E"
   property string view: "chat"     // chat | history | settings
-  property bool profMenu: false    // the profile list above the bottom row
+  property bool profMenu: false    // the model list above the bottom row
   // Chat text size: one of irori's type-scale steps (Settings > 表示 > 文字サイズ); notes and tool
   // details go one step smaller.
   readonly property var smaller: ({ textSm: "textXs", textMd: "textSm", textLg: "textMd", textXl: "textLg" })
@@ -173,7 +173,7 @@ Column {
         font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
         onLinkActivated: link => Qt.openUrlExternally(link)
       }
-      Text {   // which model and profile answered (only for replies made since profiles exist)
+      Text {   // which model and provider answered (only for replies made since profiles exist)
         visible: !!ac.it.via
         text: ac.it.via ?? ""
         font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fgDim
@@ -378,29 +378,48 @@ Column {
       onClicked: root.st.busy ? root.st.stop() : root.sendInput()
     }
   }
-  Rectangle {   // profile list (the chip below toggles it)
+  Rectangle {   // model list (the chip below toggles it)
     visible: root.view === "chat" && root.profMenu
-    width: 260; height: pl.implicitHeight + 8; radius: 10
+    width: 320; height: pl.implicitHeight + 8; radius: 10
     color: root.card; border.color: root.ink(0.1)
     Column {
       id: pl
       x: 4; y: 4; width: parent.width - 8
-      Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Profiles (Ctrl+P: next)"; font.pixelSize: root.t.textXs }
+      Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Models (Ctrl+P: next)"; font.pixelSize: root.t.textXs }
+      Rectangle {   // search, once the list is long
+        visible: (root.st?.chatModels.length ?? 0) > 5
+        width: pl.width; height: visible ? 28 : 0; radius: 7
+        color: root.ink(0.04)
+        TextInput {   // allow-raw: search field inside a plugin (irori's Field is not exported to plugins)
+          id: pq
+          x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; clip: true
+          font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
+          Keys.onEscapePressed: e => { root.profMenu = false; input.forceActiveFocus(); e.accepted = true; }
+          onAccepted: { const m = pl.shown[0]; if (m) { root.st.useModel(m.provider, m.id); root.profMenu = false; input.forceActiveFocus(); } }
+          Text { visible: !pq.text; text: "Search"; font: pq.font; color: root.t.fgDim }
+        }
+      }
+      readonly property var shown: (root.st?.chatModels ?? []).filter(m => {
+        const words = pq.text.toLowerCase().split(/\s+/).filter(w => w);
+        return words.every(w => (m.id + " " + m.provider).toLowerCase().includes(w));
+      })
       Repeater {
-        model: root.st?.profiles ?? []
+        model: pl.shown
         Rectangle {
           id: po
           required property var modelData
-          readonly property bool cur: modelData.name === root.st.profileName
+          readonly property bool cur: modelData.provider === root.st.providerName && modelData.id === root.st.model
           width: pl.width; height: 28; radius: 7
           color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : pma.containsMouse ? root.ink(0.05) : "transparent"
           Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
-            text: (po.cur ? "✓ " : "") + po.modelData.name + "  ·  " + (po.modelData.model ?? "")
+            text: (po.cur ? "✓ " : "") + po.modelData.id + "  ·  " + po.modelData.provider
             font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: po.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
           MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-            onClicked: { root.st.useProfile(po.modelData.name); root.profMenu = false; input.forceActiveFocus(); } }
+            onClicked: { root.st.useModel(po.modelData.provider, po.modelData.id); root.profMenu = false; input.forceActiveFocus(); } }
         }
       }
+      Small { visible: pl.shown.length === 0; leftPadding: 8; topPadding: 4; bottomPadding: 4; font.pixelSize: root.t.textXs
+        text: (root.st?.chatModels.length ?? 0) ? "No match" : "No models switched on yet" }
       Rectangle {
         width: pl.width; height: 28; radius: 7
         color: sma.containsMouse ? root.ink(0.05) : "transparent"
@@ -414,18 +433,18 @@ Column {
     visible: root.view === "chat"
     width: parent.width
     spacing: 8
-    Rectangle {   // the active profile; click for the list
+    Rectangle {   // the chosen model; click for the list
       id: chip
       width: ct.implicitWidth + 16; height: 22; radius: 7
       color: cma.containsMouse || root.profMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
-      Text { id: ct; anchors.centerIn: parent; text: "● " + (root.st?.profileName ?? "") + (root.profMenu ? " ▾" : " ▴")
+      Text { id: ct; anchors.centerIn: parent; text: "● " + (root.st?.model || "no model") + " · " + (root.st?.providerName ?? "") + (root.profMenu ? " ▾" : " ▴")
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-        onClicked: root.profMenu = !root.profMenu }
+        onClicked: { root.profMenu = !root.profMenu; if (root.profMenu && (root.st?.chatModels.length ?? 0) > 5) pq.forceActiveFocus(); } }
     }
     Small { width: parent.width - kh.implicitWidth - chip.width - 16; elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
-      text: ((root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens · " : "") + (root.st?.model ?? "") }
+      text: (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
     Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc to stop" : "Enter send · Esc close" }
   }
 
@@ -451,7 +470,7 @@ Column {
     case Qt.Key_1: st.attach("screen"); e.accepted = true; break;
     case Qt.Key_2: st.attach("window"); e.accepted = true; break;
     case Qt.Key_Y: st.copyLast(); e.accepted = true; break;
-    case Qt.Key_P: st.nextProfile(); e.accepted = true; break;
+    case Qt.Key_P: st.nextModel(); e.accepted = true; break;
     }
   }
 

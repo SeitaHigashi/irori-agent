@@ -64,9 +64,11 @@ Then turn it on in irori's Settings › Plugins. Without Nix: `cargo build --rel
 binary on `PATH` (or at `bin/irori-agent` in the plugin folder) and copy the QML files and
 `plugin.json` to `~/.config/irori/plugins/ai/`.
 
-Profiles: a profile is a named endpoint + models + reasoning effort (settings `profiles`, the active one's
-name in `profile`). Switch with the chip under the input or Ctrl+P in the panel; edit them in the panel's settings.
-Without `profiles`, the older flat keys (`baseUrl`, `model`, `visionModel`, `effort`) act as one profile.
+Providers and models: a provider is a named endpoint + key + vision model (settings `providers`), and holds the
+models switched on for chat, each with its reasoning effort. In the panel's settings, *Fetch list* reads the
+provider's `GET /models` (cached in `~/.cache/irori/ai-models.json`); every model starts off, and the list is
+searchable. The chip under the input lists the switched-on models of all providers, flat (`current` remembers the
+choice); Ctrl+P steps to the next. Older `profiles` (or the flat `baseUrl` / `model` keys) read as one provider each.
 
 Keys: an API key is optional (local servers need none). Save it from the panel's settings (Secret
 Service, per base URL), or `secret-tool store --label="irori AI" service irori-ai url <base URL>`;
