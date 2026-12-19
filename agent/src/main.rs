@@ -498,7 +498,17 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
 /// An optional `--config '{...}'` (state_dir, base_url, api_key for `models`).
 fn cli_config(args: &[String]) -> Result<Config> {
     match args.iter().position(|a| a == "--config") {
-        Some(i) => Ok(serde_json::from_str(args.get(i + 1).ok_or_else(|| anyhow!("--config needs a JSON value"))?)?),
+        Some(i) => {
+            let v = args.get(i + 1).ok_or_else(|| anyhow!("--config needs a JSON value"))?;
+            if v == "-" {
+                // from stdin, so an API key never shows on a command line
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+                Ok(serde_json::from_str(&s)?)
+            } else {
+                Ok(serde_json::from_str(v)?)
+            }
+        }
         None => Ok(Config::default()),
     }
 }
