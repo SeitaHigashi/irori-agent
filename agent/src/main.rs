@@ -142,9 +142,23 @@ fn system_prompt(cfg: &Config, now_ms: i64, memories: usize) -> String {
 }
 
 /// Uses the vision model once an image is in the turn's messages.
+///
+/// Every round is sent with `tool_choice: "required"`, so the model can only answer with tool calls
+/// (reply / done / ...) and never drifts into plain text. A server that refuses it (some OpenRouter
+/// models) gets the same round again without it, and the rest of the turn goes without it.
 struct Models {
     text: OpenAiLlm,
     vision: Option<OpenAiLlm>,
+    /// The same models without `tool_choice`, for servers that refuse "required".
+    text_auto: OpenAiLlm,
+    vision_auto: Option<OpenAiLlm>,
+    auto: std::sync::atomic::AtomicBool,
+}
+
+/// Whether a failed round looks like the server refusing `tool_choice: "required"`.
+fn refuses_tool_choice(e: &anyhow::Error) -> bool {
+    let s = format!("{e:#}").to_lowercase();
+    s.contains("http 4") && (s.contains("tool_choice") || s.contains("tool choice") || s.contains("required"))
 }
 
 fn has_image(msgs: &[Message]) -> bool {
@@ -154,9 +168,24 @@ fn has_image(msgs: &[Message]) -> bool {
 #[async_trait]
 impl Llm for Models {
     async fn chat(&self, messages: &[Message], tools: &[Value], on_delta: &mut (dyn for<'d> FnMut(Delta<'d>) + Send)) -> Result<gotoku::Reply> {
-        match &self.vision {
-            Some(v) if has_image(messages) => v.chat(messages, tools, on_delta).await,
-            _ => self.text.chat(messages, tools, on_delta).await,
+        use std::sync::atomic::Ordering::Relaxed;
+        let img = has_image(messages);
+        let pick = |forced: bool| match (forced, img) {
+            (true, true) => self.vision.as_ref().unwrap_or(&self.text),
+            (true, false) => &self.text,
+            (false, true) => self.vision_auto.as_ref().unwrap_or(&self.text_auto),
+            (false, false) => &self.text_auto,
+        };
+        if tools.is_empty() || self.auto.load(Relaxed) {
+            return pick(false).chat(messages, tools, on_delta).await;
+        }
+        match pick(true).chat(messages, tools, on_delta).await {
+            Err(e) if refuses_tool_choice(&e) => {
+                tracing::warn!(error = %e, "tool_choice required refused; sending without it");
+                self.auto.store(true, Relaxed);
+                pick(false).chat(messages, tools, on_delta).await
+            }
+            r => r,
         }
     }
 }
@@ -440,17 +469,16 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let first_new = msgs.len();
     msgs.push(user);
 
-    let mut text = OpenAiLlm::new(&cfg.base_url, &cfg.model)?;
-    text.api_key = cfg.api_key.clone().filter(|k| !k.is_empty());
-    text.reasoning_effort = cfg.reasoning_effort.clone().filter(|e| !e.is_empty());
-    let vision = if !cfg.vision_model.is_empty() && cfg.vision_model != cfg.model {
-        let mut v = OpenAiLlm::new(&cfg.base_url, &cfg.vision_model)?;
-        v.api_key = text.api_key.clone();
-        v.reasoning_effort = text.reasoning_effort.clone();
-        Some(v)
-    } else {
-        None
+    let make = |model: &str, forced: bool| -> Result<OpenAiLlm> {
+        let mut l = OpenAiLlm::new(&cfg.base_url, model)?;
+        l.api_key = cfg.api_key.clone().filter(|k| !k.is_empty());
+        l.reasoning_effort = cfg.reasoning_effort.clone().filter(|e| !e.is_empty());
+        l.tool_choice = forced.then(|| "required".into());
+        Ok(l)
     };
+    let has_vision = !cfg.vision_model.is_empty() && cfg.vision_model != cfg.model;
+    let text = make(&cfg.model, true)?;
+    let vision = if has_vision { Some(make(&cfg.vision_model, true)?) } else { None };
     // the smaller window of the models this turn may use
     let ctx_tokens = if cfg.context_tokens > 0 {
         Some(cfg.context_tokens)
@@ -462,7 +490,13 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         };
         t.into_iter().chain(v).min()
     };
-    let llm = Models { text, vision };
+    let llm = Models {
+        text,
+        vision,
+        text_auto: make(&cfg.model, false)?,
+        vision_auto: if has_vision { Some(make(&cfg.vision_model, false)?) } else { None },
+        auto: false.into(),
+    };
 
     let max_steps = cfg.max_steps.clamp(1, 30);
     let mut panel = Panel::new(io.clone(), max_steps, cfg.shell_allow.clone());
