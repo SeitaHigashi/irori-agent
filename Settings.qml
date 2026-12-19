@@ -124,14 +124,12 @@ Column {
   FieldRow { title: "API key"; note: "Optional. Saved in the keyring (for this URL)"; secret: true; onSaved: v => root.st.saveKey(v) }
   FieldRow { title: "Vision model"; note: "Used when a turn has images. Empty: the chosen model"; value: root.st?.editing.visionModel ?? ""; onSaved: v => root.st.setProviderField("visionModel", v.trim()) }
   Row {
-    width: root.width; height: 40; spacing: 10
-    Label { title: "Status"; anchors.verticalCenter: parent.verticalCenter }
-    Text { anchors.verticalCenter: parent.verticalCenter; width: root.width - 180 - 90 - 70 - 20; elide: Text.ElideRight
-      text: root.st?.status || "Fetch list reads /models"; font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
+    width: root.width; height: 34; spacing: 6
     Btn { anchors.verticalCenter: parent.verticalCenter; width: 90; text: "Fetch list"; onClicked: root.st.check() }
     Btn { anchors.verticalCenter: parent.verticalCenter; text: "Delete"; enabled: (root.st?.providers.length ?? 0) > 1
       onClicked: root.st.removeProvider() }
   }
+  Small2 { text: root.st?.status || "Fetch list reads the provider's /models (with its saved key)" }
 
   // ---- the provider's models: fetched list + switched-on ones, searchable ----
   property string modelQuery: ""
