@@ -98,56 +98,101 @@ Column {
     color: root.t.fgDim
   }
 
-  Section { text: "Profiles" }
-  Small2 { text: "An endpoint and its models. Switch with the chip under the input or Ctrl+P." }
-  Repeater {
-    model: root.st?.profiles ?? []
-    Rectangle {
-      id: pr
-      required property var modelData
-      readonly property bool sel: modelData.name === root.st.editing.name
-      readonly property bool cur: modelData.name === root.st.profileName
-      width: root.width; height: 34; radius: 8
-      color: sel ? (root.t.card ?? "white") : pra.containsMouse ? root.ink(0.04) : "transparent"
-      border.color: sel ? root.ink(0.12) : "transparent"
-      Rectangle { x: 10; anchors.verticalCenter: parent.verticalCenter; width: 6; height: 6; radius: 3
-        visible: pr.cur; color: root.t.accent }
-      Text { x: 24; anchors.verticalCenter: parent.verticalCenter; width: 180; elide: Text.ElideRight; text: pr.modelData.name
-        font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: pr.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
-      Text { x: 210; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 220; elide: Text.ElideRight
-        text: (pr.modelData.model ?? "") + " · " + String(pr.modelData.baseUrl ?? "").replace(/^https?:\/\//, "")
-        font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
-      MouseArea { id: pra; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-        onClicked: root.st.editName = pr.modelData.name }
+  Section { text: "Providers" }
+  Small2 { text: "An endpoint and its key. Switch the models you want on below; the chat lists them all, flat (chip under the input, Ctrl+P)." }
+  Flow {
+    width: root.width; spacing: 6
+    Repeater {
+      model: root.st?.providers ?? []
+      Rectangle {
+        id: pv
+        required property var modelData
+        readonly property bool sel: modelData.name === root.st.editing.name
+        width: pvt.implicitWidth + 24; height: 28; radius: 8
+        color: sel ? (root.t.card ?? "white") : pva.containsMouse ? root.ink(0.06) : root.ink(0.03)
+        border.color: sel ? root.ink(0.14) : "transparent"
+        Text { id: pvt; anchors.centerIn: parent; text: pv.modelData.name
+          font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: pv.sel ? Font.DemiBold : Font.Normal; color: root.t.fg }
+        MouseArea { id: pva; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+          onClicked: { root.st.editName = pv.modelData.name; root.st.status = ""; } }
+      }
     }
+    Btn { width: 40; text: "+"; onClicked: root.st.addProvider() }
   }
-  Row {
-    width: root.width; height: 34; spacing: 6
-    Btn { text: "+ Add"; onClicked: root.st.addProfile() }
-    Btn { text: "Duplicate"; onClicked: root.st.duplicateProfile() }
-    Btn { text: "Delete"; enabled: (root.st?.profiles.length ?? 0) > 1; onClicked: root.st.removeProfile() }
-    Item { width: root.width - 3 * 70 - 90 - 4 * 6; height: 1 }
-    Btn { width: 90; text: root.st?.editing.name === root.st?.profileName ? "In use" : "Use this"; primary: true
-      enabled: root.st?.editing.name !== root.st?.profileName; onClicked: root.st.useProfile(root.st.editing.name) }
-  }
-  FieldRow { title: "Name"; mono: false; value: root.st?.editing.name ?? ""; onSaved: v => root.st.setProfileField("name", v) }
-  FieldRow { title: "Base URL"; note: "OpenAI-compatible"; value: root.st?.editing.baseUrl ?? ""; onSaved: v => root.st.setProfileField("baseUrl", v.trim()) }
+  FieldRow { title: "Name"; mono: false; value: root.st?.editing.name ?? ""; onSaved: v => root.st.setProviderField("name", v) }
+  FieldRow { title: "Base URL"; note: "OpenAI-compatible"; value: root.st?.editing.baseUrl ?? ""; onSaved: v => root.st.setProviderField("baseUrl", v.trim()) }
   FieldRow { title: "API key"; note: "Optional. Saved in the keyring (for this URL)"; secret: true; onSaved: v => root.st.saveKey(v) }
+  FieldRow { title: "Vision model"; note: "Used when a turn has images. Empty: the chosen model"; value: root.st?.editing.visionModel ?? ""; onSaved: v => root.st.setProviderField("visionModel", v.trim()) }
   Row {
     width: root.width; height: 40; spacing: 10
     Label { title: "Status"; anchors.verticalCenter: parent.verticalCenter }
-    Text { anchors.verticalCenter: parent.verticalCenter; width: root.width - 260; elide: Text.ElideRight
-      text: root.st?.status || "Checks /models only when pressed"; font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
-    Btn { anchors.verticalCenter: parent.verticalCenter; text: "Check"; onClicked: root.st.check() }
+    Text { anchors.verticalCenter: parent.verticalCenter; width: root.width - 180 - 90 - 70 - 20; elide: Text.ElideRight
+      text: root.st?.status || "Fetch list reads /models"; font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
+    Btn { anchors.verticalCenter: parent.verticalCenter; width: 90; text: "Fetch list"; onClicked: root.st.check() }
+    Btn { anchors.verticalCenter: parent.verticalCenter; text: "Delete"; enabled: (root.st?.providers.length ?? 0) > 1
+      onClicked: root.st.removeProvider() }
   }
-  FieldRow { title: "Model"; note: "Text-only chats"; value: root.st?.editing.model ?? ""; onSaved: v => root.st.setProfileField("model", v.trim()) }
-  FieldRow { title: "Vision model"; note: "With images. Empty: same model. A switch slows the first reply"; value: root.st?.editing.visionModel ?? ""; onSaved: v => root.st.setProfileField("visionModel", v.trim()) }
+
+  // ---- the provider's models: fetched list + switched-on ones, searchable ----
+  property string modelQuery: ""
+  property bool onOnly: false
+  readonly property var rows: root.st ? root.st.modelRows(modelQuery, onOnly) : []
+  readonly property int shownMax: 60   // a long list (OpenRouter has hundreds) only draws the first rows
   Row {
-    width: root.width; height: 44; spacing: 10
-    Label { title: "Reasoning effort"; note: "reasoning_effort"; anchors.verticalCenter: parent.verticalCenter }
-    Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.editing.effort ?? "low"
-      options: [{ l: "Off", v: "" }, { l: "low", v: "low" }, { l: "medium", v: "medium" }, { l: "high", v: "high" }]
-      onPicked: v => root.st.setProfileField("effort", v) }
+    width: root.width; height: 34; spacing: 8
+    Text { anchors.verticalCenter: parent.verticalCenter; width: root.width - 90 - 8
+      text: "Models  " + (root.st?.editing.models?.length ?? 0) + " on" + ((root.st?.catalogs[root.st.editing.name]?.length ?? 0)
+            ? " / " + root.st.catalogs[root.st.editing.name].length : "")
+      font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: Font.DemiBold; color: root.t.fg }
+    Btn { anchors.verticalCenter: parent.verticalCenter; width: 90; text: "On only"; primary: root.onOnly; onClicked: root.onOnly = !root.onOnly }
+  }
+  Rectangle {
+    width: root.width; height: 30; radius: 8
+    color: root.t.card ?? "white"
+    border.color: mq.activeFocus ? root.t.accent : root.ink(0.12)
+    TextInput {   // allow-raw: search field inside a plugin (irori's Field is not exported to plugins)
+      id: mq
+      x: 10; width: parent.width - 20; anchors.verticalCenter: parent.verticalCenter
+      clip: true
+      font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fg
+      onTextChanged: root.modelQuery = text
+      Keys.onEscapePressed: e => { text = ""; focus = false; e.accepted = true; }
+      onAccepted: if (text.trim() && root.rows.length === 0) { root.st.setModelOn(text, true); text = ""; }
+      Text { visible: !mq.text; text: "Search models (Enter adds an id that is not listed)"; font: mq.font; color: root.t.fgDim }
+    }
+  }
+  Repeater {
+    model: root.rows.slice(0, root.shownMax)
+    Item {
+      id: mr
+      required property string modelData
+      readonly property bool on: root.st.isOn(modelData)
+      readonly property string eff: (root.st.editing.models ?? []).find(m => m.id === modelData)?.effort ?? "low"
+      width: root.width; height: 30
+      Rectangle {   // switch
+        id: sw
+        anchors.verticalCenter: parent.verticalCenter
+        width: 30; height: 18; radius: 9
+        color: mr.on ? root.t.accent : root.ink(0.18)
+        Rectangle { y: 2; x: mr.on ? 14 : 2; width: 14; height: 14; radius: 7; color: "white" }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.st.setModelOn(mr.modelData, !mr.on) }
+      }
+      Text { x: 40; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 40 - 80; elide: Text.ElideMiddle
+        text: mr.modelData; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: mr.on ? root.t.fg : root.t.fgDim }
+      Btn {   // reasoning effort: click to step through
+        visible: mr.on
+        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: 74
+        readonly property var steps: ["", "low", "medium", "high"]
+        text: (mr.eff || "effort off") + " ▾"
+        onClicked: root.st.setModelEffort(mr.modelData, steps[(steps.indexOf(mr.eff) + 1) % steps.length])
+      }
+    }
+  }
+  Small2 {
+    visible: root.rows.length > root.shownMax || root.rows.length === 0
+    text: root.rows.length > root.shownMax ? (root.rows.length - root.shownMax) + " more: narrow the search"
+        : root.modelQuery.trim() ? "No match. Enter adds \"" + root.modelQuery.trim() + "\" as a model id"
+        : "No models yet: Fetch list, or type an id and press Enter"
   }
 
   Section { text: "Screen" }
