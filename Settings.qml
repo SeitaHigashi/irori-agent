@@ -126,7 +126,7 @@ Column {
     Btn { text: "＋ 追加"; onClicked: root.st.addProfile() }
     Btn { text: "複製"; onClicked: root.st.duplicateProfile() }
     Btn { text: "削除"; enabled: (root.st?.profiles.length ?? 0) > 1; onClicked: root.st.removeProfile() }
-    Item { width: root.width - 3 * 70 - 18 - 90; height: 1 }
+    Item { width: root.width - 3 * 70 - 90 - 4 * 6; height: 1 }
     Btn { width: 90; text: root.st?.editing.name === root.st?.profileName ? "使用中" : "これを使う"; primary: true
       enabled: root.st?.editing.name !== root.st?.profileName; onClicked: root.st.useProfile(root.st.editing.name) }
   }
