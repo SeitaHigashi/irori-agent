@@ -165,7 +165,7 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                 let ok = v.get("error").is_none();
                 if let Some(row) = out.iter_mut().rev().find(|r| r["kind"] == "tool" && r["id"] == id.as_str()) {
                     row["ok"] = ok.into();
-                    row["result"] = gotoku::text::truncate(&m.text(), 600).into();
+                    row["result"] = gotoku::text::truncate(&m.text(), crate::SHOWN_RESULT).into();
                 }
             }
             _ => {}

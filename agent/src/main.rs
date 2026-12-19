@@ -294,7 +294,7 @@ impl Hooks for Panel {
     fn on_tool_result(&mut self, c: &ToolCall, v: &Value, images: usize) {
         if !matches!(c.function.name.as_str(), "reply" | "done" | "plan") {
             self.emit(json!({"ev": "result", "id": c.id, "name": c.function.name, "ok": v.get("error").is_none(),
-                             "result": gotoku::text::truncate(&v.to_string(), 600), "images": images}));
+                             "result": gotoku::text::truncate(&v.to_string(), SHOWN_RESULT), "images": images}));
         }
     }
     /// Seita (2026-12-16): a reply to the user is required before done.
@@ -315,6 +315,9 @@ impl Hooks for Panel {
 fn futures_block(f: impl std::future::Future<Output = ()> + Send + 'static) {
     tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f));
 }
+
+/// How much of a tool result the panel keeps for its detail card (the model gets its own cut).
+pub const SHOWN_RESULT: usize = 20_000;
 
 fn state_dir(cfg: &Config) -> Result<std::path::PathBuf> {
     let d = if !cfg.state_dir.is_empty() {

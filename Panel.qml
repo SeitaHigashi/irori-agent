@@ -228,8 +228,61 @@ Column {
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
         MouseArea { width: tc.width; height: parent.height; x: -parent.x; cursorShape: Qt.PointingHandCursor; onClicked: tc.open = !tc.open }   // allow-raw: row toggle
       }
-      Small { visible: tc.open; font.family: root.t.mono; font.pixelSize: root.small
-        text: (tc.it.args ?? "") + (tc.it.result ? "\n→ " + tc.it.result : "") }
+      Loader { active: tc.open; visible: active; width: tc.width; sourceComponent: detailC
+        property var it: tc.it }
+    }
+  }
+  // A tool call's detail card (design doc "ツール呼び出しの詳細カード"): arguments and result,
+  // pretty-printed, selectable, Copy; made only while its row is open.
+  Component {
+    id: detailC
+    Rectangle {
+      id: dc
+      readonly property var it: parent?.it ?? ({})
+      property bool all: false
+      function pretty(s) {
+        if (s === undefined || s === null || s === "") return "";
+        try { return JSON.stringify(JSON.parse(s), null, 2); } catch (x) { return String(s); }
+      }
+      readonly property var argv: { try { return JSON.parse(it.args ?? "{}"); } catch (x) { return null; } }
+      // run_code shows its code, run_shell its command line, the rest formatted JSON
+      readonly property string argText: it.name === "run_code" && typeof argv?.code === "string" ? argv.code
+        : it.name === "run_shell" && typeof argv?.command === "string" ? "$ " + argv.command + (argv.cwd ? "\n(in " + argv.cwd + ")" : "")
+        : pretty(it.args)
+      readonly property var lines: pretty(it.result).split("\n")
+      readonly property bool long: lines.length > 12
+      readonly property string resText: all || !long ? lines.join("\n") : lines.slice(0, 12).join("\n")
+      width: parent?.width ?? 0
+      height: dcol.implicitHeight + 16
+      radius: 10
+      color: root.ink(0.035)
+      border.color: root.ink(0.06)
+      component Head: Text { font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.fgDim }
+      component Mono: TextEdit {   // allow-raw: read-only selectable text (plugins can't use irori's Field)
+        width: dcol.width
+        readOnly: true
+        selectByMouse: true
+        wrapMode: TextEdit.WrapAnywhere
+        font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fg
+        selectionColor: root.t.accent; selectedTextColor: root.t.onAccent
+      }
+      Column {
+        id: dcol
+        x: 12; y: 8; width: parent.width - 24
+        spacing: 6
+        Item {
+          width: dcol.width; height: cp.height
+          Head { anchors.verticalCenter: parent.verticalCenter
+            text: dc.it.name === "run_code" ? "Arguments · code" : dc.it.name === "run_shell" ? "Arguments · command" : "Arguments" }
+          Btn { id: cp; anchors.right: parent.right; label: "Copy"; height: 24; onClicked: root.st.copyTool(dc.it) }
+        }
+        Mono { text: dc.argText || "(none)" }
+        Head { text: "Result" + (dc.it.images ? " · image ×" + dc.it.images : "") }
+        Mono { text: dc.it.ok === undefined ? "(running…)" : dc.resText || "(empty)"; color: dc.it.ok === false ? root.warn : root.t.fg }
+        Text { visible: dc.long; text: dc.all ? "Show less" : "Show all (" + dc.lines.length + " lines)"
+          font.family: root.t.font; font.pixelSize: root.small; color: root.t.accent
+          MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dc.all = !dc.all } }   // allow-raw: inline link
+      }
     }
   }
   Component {
