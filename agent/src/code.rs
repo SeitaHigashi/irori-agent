@@ -45,11 +45,13 @@ pub struct RunCode {
     pub io: Io,
     pub catalog: Catalog,
     runs: AtomicUsize,
+    /// run_shell's allow list, for the approval card.
+    pub shell_allow: Option<Vec<String>>,
 }
 
 impl RunCode {
     pub fn new(io: Io, catalog: Catalog) -> Self {
-        Self { io, catalog, runs: AtomicUsize::new(0) }
+        Self { io, catalog, runs: AtomicUsize::new(0), shell_allow: None }
     }
 }
 
@@ -111,8 +113,10 @@ impl RunCode {
         }
         let shown = crate::tools::api_name(name); // the panel's labels use the API names
         self.io.emit(json!({"ev": "tool", "id": id, "name": shown, "args": args, "in": "run_code"})).await;
-        if needs_ok(&def) {
-            let ok = match self.io.ask(json!({"ev": "approve", "call": id, "name": name, "args": args})).await {
+        if src.needs_ok(name, &args, &def) {
+            let mut ev = json!({"ev": "approve", "call": id, "name": name, "args": args});
+            crate::shell::card_into(&mut ev, &self.shell_allow, name, &args);
+            let ok = match self.io.ask(ev).await {
                 Ok(a) => a["ok"].as_bool().unwrap_or(false),
                 Err(_) => false,
             };

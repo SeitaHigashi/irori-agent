@@ -230,6 +230,32 @@ Column {
       onPicked: v => root.api.set("toolBudget", v) }
   }
 
+  Section { text: "Shell" }
+  Row {
+    width: root.width; height: 48; spacing: 10
+    Label { title: "Let the AI run commands"; note: "run_shell: joins with |, || and &&. Anything not listed below asks first"; width: root.width - 60; anchors.verticalCenter: parent.verticalCenter }
+    Rectangle {
+      readonly property bool on: root.st?.shell ?? true
+      anchors.verticalCenter: parent.verticalCenter
+      width: 40; height: 24; radius: 12
+      color: on ? root.t.accent : root.ink(0.18)
+      Rectangle { y: 3; x: parent.on ? 19 : 3; width: 18; height: 18; radius: 9; color: "white" }
+      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.api.set("shell", !parent.on) }
+    }
+  }
+  FieldRow {
+    visible: root.st?.shell ?? true
+    title: "Run without asking"; note: "Program names, space separated. Commands that write always ask"
+    value: (root.st?.shellAllow ?? []).join(" ")
+    onSaved: v => root.api.set("shellAllow", v.split(/[\s,]+/).filter(w => w))
+  }
+  Row {
+    visible: root.st?.shell ?? true
+    width: root.width; height: 30; spacing: 10
+    Item { width: 170; height: 1 }
+    Btn { text: "Reset"; width: 70; onClicked: root.api.set("shellAllow", null) }
+  }
+
   Section { text: "Display" }
   Row {
     width: root.width; height: 44; spacing: 10

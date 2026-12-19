@@ -8,6 +8,7 @@
 mod code;
 mod desktop;
 mod proto;
+mod shell;
 mod sources;
 mod store;
 mod tools;
@@ -65,6 +66,10 @@ struct Config {
     /// How tools are called: "each" (one function per tool), "code" (run_code), "auto" (each while the
     /// definitions fit tool_budget, else code).
     tool_mode: String,
+    /// Offer run_shell.
+    shell: bool,
+    /// Programs run_shell runs without asking; None = shell::PRESET.
+    shell_allow: Option<Vec<String>>,
 }
 
 impl Default for Config {
@@ -85,6 +90,8 @@ impl Default for Config {
             context_tokens: 0,
             tool_budget: 1500,
             tool_mode: "auto".into(),
+            shell: true,
+            shell_allow: None,
         }
     }
 }
@@ -170,11 +177,13 @@ struct Panel {
     /// LLM rounds done, and the most the loop allows (for the panel's "2/15").
     steps: usize,
     max_steps: usize,
+    /// run_shell's allow list, for the approval card.
+    shell_allow: Option<Vec<String>>,
 }
 
 impl Panel {
-    fn new(io: Io, max_steps: usize) -> Self {
-        Self { io, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps }
+    fn new(io: Io, max_steps: usize, shell_allow: Option<Vec<String>>) -> Self {
+        Self { io, shell_allow, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps }
     }
     /// The round about to start: the panel's status line shows it.
     fn step(&self) {
@@ -293,7 +302,9 @@ impl Hooks for Panel {
         (!self.said).then(|| "まだユーザーに返答していません。reply で返答してから done を呼んでください。".into())
     }
     async fn approve(&mut self, c: &ToolCall, args: &Value) -> bool {
-        match self.io.ask(json!({"ev": "approve", "call": c.id, "name": c.function.name, "args": args})).await {
+        let mut ev = json!({"ev": "approve", "call": c.id, "name": c.function.name, "args": args});
+        shell::card_into(&mut ev, &self.shell_allow, &c.function.name, args);
+        match self.io.ask(ev).await {
             Ok(a) => a["ok"].as_bool().unwrap_or(false),
             Err(_) => false,
         }
@@ -379,6 +390,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             tz_offset_h: cfg.tz_offset_h,
             now_ms: now,
         }));
+        if cfg.shell {
+            v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()) }));
+        }
         v
     };
     let fits = defs.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget;
@@ -404,7 +418,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
              irori.* はデスクトップ（音量・明るさ・通知など）を操作するので頼まれたときだけ使う。{}\n{list}",
             if full { "使える関数:" } else { "使える関数の名前（引数は tools.search(\"言葉\") で調べる）:" }
         ));
-        tools.add(code::RunCode::new(io.clone(), catalog));
+        let mut rc = code::RunCode::new(io.clone(), catalog);
+        rc.shell_allow = cfg.shell_allow.clone();
+        tools.add(rc);
     } else {
         let irori = tools::select(io, defs, &req.text, cfg.tool_budget);
         if !irori.tools.is_empty() {
@@ -446,7 +462,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let llm = Models { text, vision };
 
     let max_steps = cfg.max_steps.clamp(1, 30);
-    let mut panel = Panel::new(io.clone(), max_steps);
+    let mut panel = Panel::new(io.clone(), max_steps, cfg.shell_allow.clone());
     panel.step();
     let mut turn = Turn { looks: 0, images: !req.attachments.is_empty() };
     let lc = LoopConfig {
