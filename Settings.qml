@@ -98,8 +98,8 @@ Column {
     color: root.t.fgDim
   }
 
-  Section { text: "プロファイル" }
-  Small2 { text: "接続先とモデルの組。パネル下のチップか Ctrl+P で切り替える" }
+  Section { text: "Profiles" }
+  Small2 { text: "An endpoint and its models. Switch with the chip under the input or Ctrl+P." }
   Repeater {
     model: root.st?.profiles ?? []
     Rectangle {
@@ -123,37 +123,37 @@ Column {
   }
   Row {
     width: root.width; height: 34; spacing: 6
-    Btn { text: "＋ 追加"; onClicked: root.st.addProfile() }
-    Btn { text: "複製"; onClicked: root.st.duplicateProfile() }
-    Btn { text: "削除"; enabled: (root.st?.profiles.length ?? 0) > 1; onClicked: root.st.removeProfile() }
+    Btn { text: "+ Add"; onClicked: root.st.addProfile() }
+    Btn { text: "Duplicate"; onClicked: root.st.duplicateProfile() }
+    Btn { text: "Delete"; enabled: (root.st?.profiles.length ?? 0) > 1; onClicked: root.st.removeProfile() }
     Item { width: root.width - 3 * 70 - 90 - 4 * 6; height: 1 }
-    Btn { width: 90; text: root.st?.editing.name === root.st?.profileName ? "使用中" : "これを使う"; primary: true
+    Btn { width: 90; text: root.st?.editing.name === root.st?.profileName ? "In use" : "Use this"; primary: true
       enabled: root.st?.editing.name !== root.st?.profileName; onClicked: root.st.useProfile(root.st.editing.name) }
   }
-  FieldRow { title: "名前"; mono: false; value: root.st?.editing.name ?? ""; onSaved: v => root.st.setProfileField("name", v) }
-  FieldRow { title: "ベース URL"; note: "OpenAI 互換"; value: root.st?.editing.baseUrl ?? ""; onSaved: v => root.st.setProfileField("baseUrl", v.trim()) }
-  FieldRow { title: "API キー"; note: "任意。キーリングに保存（この URL 用）"; secret: true; onSaved: v => root.st.saveKey(v) }
+  FieldRow { title: "Name"; mono: false; value: root.st?.editing.name ?? ""; onSaved: v => root.st.setProfileField("name", v) }
+  FieldRow { title: "Base URL"; note: "OpenAI-compatible"; value: root.st?.editing.baseUrl ?? ""; onSaved: v => root.st.setProfileField("baseUrl", v.trim()) }
+  FieldRow { title: "API key"; note: "Optional. Saved in the keyring (for this URL)"; secret: true; onSaved: v => root.st.saveKey(v) }
   Row {
     width: root.width; height: 40; spacing: 10
-    Label { title: "状態"; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Status"; anchors.verticalCenter: parent.verticalCenter }
     Text { anchors.verticalCenter: parent.verticalCenter; width: root.width - 260; elide: Text.ElideRight
-      text: root.st?.status || "押したときだけ /models を確かめる"; font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
-    Btn { anchors.verticalCenter: parent.verticalCenter; text: "確かめる"; onClicked: root.st.check() }
+      text: root.st?.status || "Checks /models only when pressed"; font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
+    Btn { anchors.verticalCenter: parent.verticalCenter; text: "Check"; onClicked: root.st.check() }
   }
-  FieldRow { title: "ふだんのモデル"; note: "文字だけの会話"; value: root.st?.editing.model ?? ""; onSaved: v => root.st.setProfileField("model", v.trim()) }
-  FieldRow { title: "画像があるときのモデル"; note: "空なら同じモデル。切替は最初の返答が遅れる"; value: root.st?.editing.visionModel ?? ""; onSaved: v => root.st.setProfileField("visionModel", v.trim()) }
+  FieldRow { title: "Model"; note: "Text-only chats"; value: root.st?.editing.model ?? ""; onSaved: v => root.st.setProfileField("model", v.trim()) }
+  FieldRow { title: "Vision model"; note: "With images. Empty: same model. A switch slows the first reply"; value: root.st?.editing.visionModel ?? ""; onSaved: v => root.st.setProfileField("visionModel", v.trim()) }
   Row {
     width: root.width; height: 44; spacing: 10
-    Label { title: "考える深さ"; note: "reasoning_effort"; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Reasoning effort"; note: "reasoning_effort"; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.editing.effort ?? "low"
-      options: [{ l: "送らない", v: "" }, { l: "low", v: "low" }, { l: "medium", v: "medium" }, { l: "high", v: "high" }]
+      options: [{ l: "Off", v: "" }, { l: "low", v: "low" }, { l: "medium", v: "medium" }, { l: "high", v: "high" }]
       onPicked: v => root.st.setProfileField("effort", v) }
   }
 
-  Section { text: "画面" }
+  Section { text: "Screen" }
   Row {
     width: root.width; height: 48; spacing: 10
-    Label { title: "AI が画面を見る"; note: "必要と判断したら自分で撮る（1 ターン 3 回まで）"; width: root.width - 60; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Let the AI see the screen"; note: "It takes a screenshot when it decides to (up to 3 per turn)"; width: root.width - 60; anchors.verticalCenter: parent.verticalCenter }
     Rectangle {
       readonly property bool on: root.st?.look ?? true
       anchors.verticalCenter: parent.verticalCenter
@@ -165,52 +165,52 @@ Column {
   }
   Row {
     width: root.width; height: 44; spacing: 10
-    Label { title: "画像の長辺"; note: "小さいほど速く、文脈を食わない"; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Image long edge"; note: "Smaller is faster and uses less context"; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.imageEdge ?? 1280
       options: [{ l: "768", v: 768 }, { l: "1280", v: 1280 }, { l: "1920", v: 1920 }]
       onPicked: v => root.api.set("imageEdge", v) }
   }
 
-  Section { text: "ツール" }
+  Section { text: "Tools" }
   Row {
     width: root.width; height: 44; spacing: 10
-    Label { title: "ツールの呼び方"; note: "自動は下の量を超えたらコードで呼ぶ"; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Tool calling"; note: "Auto switches to code past the budget below"; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.toolMode ?? "auto"
-      options: [{ l: "個別", v: "each" }, { l: "コード", v: "code" }, { l: "自動", v: "auto" }]
+      options: [{ l: "Each", v: "each" }, { l: "Code", v: "code" }, { l: "Auto", v: "auto" }]
       onPicked: v => root.api.set("toolMode", v) }
   }
   Row {
     width: root.width; height: 44; spacing: 10
-    Label { title: "irori のツールに使う量"; note: "超えると質問に合うものだけ渡し、残りは tool_search で探す（トークン）"; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "irori tool budget"; note: "Past it, only tools matching the question are sent; the rest via tool_search (tokens)"; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.toolBudget ?? 1500
-      options: [{ l: "500", v: 500 }, { l: "1500", v: 1500 }, { l: "4000", v: 4000 }, { l: "全部", v: 1000000 }]
+      options: [{ l: "500", v: 500 }, { l: "1500", v: 1500 }, { l: "4000", v: 4000 }, { l: "All", v: 1000000 }]
       onPicked: v => root.api.set("toolBudget", v) }
   }
 
-  Section { text: "表示" }
+  Section { text: "Display" }
   Row {
     width: root.width; height: 44; spacing: 10
-    Label { title: "文字サイズ"; note: "チャットの文字。irori の文字サイズの段から選ぶ"; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Text size"; note: "Chat text, one of irori's type-scale steps"; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.textSize ?? "textSm"
-      options: [{ l: "標準 " + root.t.textSm, v: "textSm" }, { l: "中 " + root.t.textMd, v: "textMd" },
-                { l: "大 " + root.t.textLg, v: "textLg" }, { l: "特大 " + root.t.textXl, v: "textXl" }]
+      options: [{ l: "Normal " + root.t.textSm, v: "textSm" }, { l: "Med " + root.t.textMd, v: "textMd" },
+                { l: "Large " + root.t.textLg, v: "textLg" }, { l: "XL " + root.t.textXl, v: "textXl" }]
       onPicked: v => root.api.set("textSize", v) }
   }
   Row {
     width: root.width; height: 44; spacing: 10
-    Label { title: "文字の出し方"; note: "返事の文字。まとめて届くサーバーでも書いているように見せる"; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Text reveal"; note: "Reply text appears as if typed, even from servers that send it at once"; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.textMode ?? "char"
-      options: [{ l: "1 文字ずつ", v: "char" }, { l: "1 行ずつ", v: "line" }, { l: "届いたまま", v: "raw" }]
+      options: [{ l: "By char", v: "char" }, { l: "By line", v: "line" }, { l: "As received", v: "raw" }]
       onPicked: v => root.api.set("textMode", v) }
   }
 
-  Section { text: "会話" }
-  FieldRow { title: "追加の指示"; note: "システムプロンプトに足す"; mono: false; value: root.st?.system ?? ""; onSaved: v => root.api.set("system", v) }
+  Section { text: "Chats" }
+  FieldRow { title: "Extra instructions"; note: "Added to the system prompt"; mono: false; value: root.st?.system ?? ""; onSaved: v => root.api.set("system", v) }
   Row {
     width: root.width; height: 44; spacing: 10
-    Label { title: "履歴を残す期間"; note: "履歴を開いたときに古いものを消す"; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Keep history"; note: "Older chats are deleted when the history opens"; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.historyDays ?? 30
-      options: [{ l: "7 日", v: 7 }, { l: "30 日", v: 30 }, { l: "ずっと", v: 0 }]
+      options: [{ l: "7 days", v: 7 }, { l: "30 days", v: 30 }, { l: "Forever", v: 0 }]
       onPicked: v => root.api.set("historyDays", v) }
   }
 }

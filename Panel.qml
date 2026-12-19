@@ -76,12 +76,12 @@ Column {
       elide: Text.ElideRight
       font.family: root.t.font; font.pixelSize: root.t.textMd; font.weight: Font.DemiBold
       color: root.t.fg
-      text: root.view === "history" ? "履歴" : root.view === "settings" ? "AI · 設定"
-        : (root.st?.items.find(it => it.kind === "user")?.text.split("\n")[0] || "新しい会話")
+      text: root.view === "history" ? "History" : root.view === "settings" ? "AI · Settings"
+        : (root.st?.items.find(it => it.kind === "user")?.text.split("\n")[0] || "New chat")
     }
-    IconBtn { code: 0xF0415; tip: "新しい会話 (Ctrl+N)"; onClicked: { root.st.newConversation(); root.view = "chat"; } }  // plus
-    IconBtn { code: 0xF02DA; on: root.view === "history"; tip: "履歴 (Ctrl+O)"; onClicked: root.toggleView("history") }   // history
-    IconBtn { code: 0xF0493; on: root.view === "settings"; tip: "設定"; onClicked: root.toggleView("settings") }          // cog
+    IconBtn { code: 0xF0415; tip: "New chat (Ctrl+N)"; onClicked: { root.st.newConversation(); root.view = "chat"; } }  // plus
+    IconBtn { code: 0xF02DA; on: root.view === "history"; tip: "History (Ctrl+O)"; onClicked: root.toggleView("history") }   // history
+    IconBtn { code: 0xF0493; on: root.view === "settings"; tip: "Settings"; onClicked: root.toggleView("settings") }          // cog
   }
   function toggleView(v) {
     view = view === v ? "chat" : v;
@@ -110,10 +110,10 @@ Column {
         width: parent.width
         topPadding: 120
         spacing: 8
-        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "何を聞きますか？"
+        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "What can I help with?"
           font.family: root.t.font; font.pixelSize: root.t.textLg; font.weight: Font.DemiBold; color: root.t.fg }
         Small { horizontalAlignment: Text.AlignHCenter
-          text: (root.st?.look ?? true) ? "画面のことなら、必要なときに AI が自分で見ます。" : "AI は画面を見ません（設定でオン）。" }
+          text: (root.st?.look ?? true) ? "For questions about the screen, the AI looks when it needs to." : "The AI does not look at the screen (turn on in Settings)." }
       }
 
       Repeater {
@@ -151,7 +151,7 @@ Column {
         color: root.card
         border.color: root.ink(0.06)
         Text { id: ut; x: 12; y: 8; width: parent.width - 24; wrapMode: Text.Wrap
-          text: uc.it.text + (uc.it.images ? "\n[スクショ ×" + uc.it.images + "]" : "")
+          text: uc.it.text + (uc.it.images ? "\n[screenshot ×" + uc.it.images + "]" : "")
           font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg }
       }
     }
@@ -189,7 +189,7 @@ Column {
       spacing: 4
       id: th
       Text {
-        text: (th.open ? "▾ " : "▸ ") + "考えた過程" + (th.it.text ? "" : "…")
+        text: (th.open ? "▾ " : "▸ ") + "Thinking" + (th.it.text ? "" : "…")
         font.family: root.t.font; font.pixelSize: root.small; color: root.t.fgDim
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: th.open = !th.open }
       }
@@ -202,11 +202,11 @@ Column {
       id: tc
       readonly property var it: parent?.it ?? ({})
       property bool open: false
-      readonly property var names: ({ look_screen: "画面を見た", irori__windows: "窓の一覧を読んだ", irori__clipboard_read: "クリップボードを読んだ",
-        irori__now_playing: "再生中の曲を見た", irori__status: "デスクトップの状態を見た", irori__volume_set: "音量を変えた",
-        active_window: "アクティブな窓を見た", list_windows: "窓の一覧を読んだ",
-        read_clipboard: "クリップボードを読んだ", now_playing: "再生中の曲を見た", web_search: "Web で調べた", web_fetch: "Web ページを読んだ",
-        save_memory: "記憶した", update_memory: "記憶を直した", delete_memory: "記憶を消した", search_memory: "記憶を探した" })
+      readonly property var names: ({ look_screen: "Looked at the screen", irori__windows: "Read the window list", irori__clipboard_read: "Read the clipboard",
+        irori__now_playing: "Checked what is playing", irori__status: "Checked the desktop state", irori__volume_set: "Changed the volume",
+        active_window: "Checked the active window", list_windows: "Read the window list",
+        read_clipboard: "Read the clipboard", now_playing: "Checked what is playing", web_search: "Searched the web", web_fetch: "Read a web page",
+        save_memory: "Saved a memory", update_memory: "Updated a memory", delete_memory: "Deleted a memory", search_memory: "Searched memories" })
       width: parent?.width ?? 0
       Row {
         spacing: 8
@@ -246,7 +246,7 @@ Column {
         id: pcol
         x: 12; y: 8; width: parent.width - 24
         spacing: 2
-        Text { text: "計画"; font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.fgDim }
+        Text { text: "Plan"; font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.fgDim }
         Repeater {
           model: pc.it.steps ?? []
           delegate: Row {
@@ -289,12 +289,12 @@ Column {
       id: ac
       x: 12; y: 12; width: parent.width - 24
       spacing: 8
-      Text { text: "実行してよいですか"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
+      Text { text: "Run this?"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
       Small { color: root.t.fg; font.family: root.t.mono; text: (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
       Row {
         spacing: 8
-        Btn { label: "実行（Enter）"; primary: true; onClicked: root.st.approve(true) }
-        Btn { label: "やめる（Esc）"; onClicked: root.st.approve(false) }
+        Btn { label: "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
+        Btn { label: "Cancel (Esc)"; onClicked: root.st.approve(false) }
       }
     }
   }
@@ -340,11 +340,11 @@ Column {
       Text { id: spin; text: statusLine.frames[statusLine.frame]; font.family: root.t.mono; font.pixelSize: root.body; color: root.t.accent }
       Text { width: parent.width - spin.implicitWidth - meta.implicitWidth - 16; elide: Text.ElideRight
         anchors.verticalCenter: parent.verticalCenter
-        text: root.st?.activity || "考えています"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
+        text: root.st?.activity || "Thinking"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
       Text { id: meta; anchors.verticalCenter: parent.verticalCenter
         readonly property int tk: root.st?.turnTokens ?? 0
-        text: statusLine.secs + " 秒" + ((root.st?.stepN ?? 0) ? " · " + root.st.stepN + "/" + Math.max(root.st.stepN, root.st.stepMax) : "")
-              + (tk ? " · 計 " + (tk >= 1000 ? (tk / 1000).toFixed(1) + "k" : tk) : "")
+        text: statusLine.secs + " s" + ((root.st?.stepN ?? 0) ? " · " + root.st.stepN + "/" + Math.max(root.st.stepN, root.st.stepMax) : "")
+              + (tk ? " · " + (tk >= 1000 ? (tk / 1000).toFixed(1) + "k" : tk) : "")
         font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
     }
   }
@@ -352,8 +352,8 @@ Column {
     visible: root.view === "chat"
     width: parent.width
     spacing: 6
-    IconBtn { code: 0xF0379; tip: "画面を付ける (Ctrl+1)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.st.attach("screen") }   // monitor
-    IconBtn { code: 0xF05B6; tip: "窓を付ける (Ctrl+2)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.st.attach("window") }     // window-maximize
+    IconBtn { code: 0xF0379; tip: "Attach the screen (Ctrl+1)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.st.attach("screen") }   // monitor
+    IconBtn { code: 0xF05B6; tip: "Attach the window (Ctrl+2)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.st.attach("window") }     // window-maximize
     Rectangle {
       width: parent.width - 3 * 32
       height: Math.max(34, input.contentHeight + 16)
@@ -366,7 +366,7 @@ Column {
         wrapMode: TextEdit.Wrap
         font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
         selectByMouse: true
-        Text { visible: !input.text && !input.preeditText; text: (root.st?.items.length ?? 0) ? "続けて質問…" : "質問を入力"
+        Text { visible: !input.text && !input.preeditText; text: (root.st?.items.length ?? 0) ? "Follow up…" : "Ask anything"
           font: input.font; color: root.t.fgDim }
         Keys.onPressed: e => root.key(e)
       }
@@ -385,7 +385,7 @@ Column {
     Column {
       id: pl
       x: 4; y: 4; width: parent.width - 8
-      Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "プロファイル（Ctrl+P で次へ）"; font.pixelSize: root.t.textXs }
+      Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Profiles (Ctrl+P: next)"; font.pixelSize: root.t.textXs }
       Repeater {
         model: root.st?.profiles ?? []
         Rectangle {
@@ -404,7 +404,7 @@ Column {
       Rectangle {
         width: pl.width; height: 28; radius: 7
         color: sma.containsMouse ? root.ink(0.05) : "transparent"
-        Small { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; text: "設定を開く…" }
+        Small { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; text: "Open settings…" }
         MouseArea { id: sma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
           onClicked: { root.profMenu = false; root.view = "settings"; } }
       }
@@ -425,8 +425,8 @@ Column {
     }
     Small { width: parent.width - kh.implicitWidth - chip.width - 16; elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
-      text: ((root.st?.tokens ?? 0) ? "計 " + root.st.tokens.toLocaleString() + " トークン · " : "") + (root.st?.model ?? "") }
-    Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc で止める" : "Enter 送信 · Esc 閉じる" }
+      text: ((root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens · " : "") + (root.st?.model ?? "") }
+    Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc to stop" : "Enter send · Esc close" }
   }
 
   function sendInput() {
@@ -466,7 +466,7 @@ Column {
       id: hl
       width: parent.width
       spacing: 2
-      Small { visible: (root.st?.history.length ?? 0) === 0; text: "まだ会話がありません。" + ((root.st?.historyDays ?? 0) > 0 ? root.st.historyDays + " 日より古いものは消えます。" : "") }
+      Small { visible: (root.st?.history.length ?? 0) === 0; text: "No chats yet." + ((root.st?.historyDays ?? 0) > 0 ? " Chats older than " + root.st.historyDays + " days are deleted." : "") }
       Repeater {
         model: root.st?.history ?? []
         delegate: Rectangle {
@@ -477,7 +477,7 @@ Column {
           MouseArea { id: hm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
             onClicked: { root.st.open(hr.modelData.id); root.view = "chat"; input.forceActiveFocus(); } }
           Text { x: 10; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 120; elide: Text.ElideRight
-            text: hr.modelData.title || "（無題）"; font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg }
+            text: hr.modelData.title || "(untitled)"; font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg }
           Text { anchors.right: del.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
             text: Qt.formatDateTime(new Date(hr.modelData.updated_at), "M/d H:mm"); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
           IconBtn { id: del; anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter

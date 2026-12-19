@@ -15,7 +15,7 @@ QtObject {
   // Profiles: named sets of endpoint + models + effort (`profiles`, active one by name in `profile`).
   // Without `profiles` the old flat keys form one profile, "既定", so nothing changes until one is added.
   readonly property var profiles: (api.settings.profiles?.length ? api.settings.profiles : null) ?? [{
-    name: "既定",
+    name: "Default",
     baseUrl: api.settings.baseUrl ?? "https://llm.tail5426c0.ts.net/v1",
     model: api.settings.model ?? "vision",
     visionModel: api.settings.visionModel ?? "vision",
@@ -54,11 +54,11 @@ QtObject {
     return n;
   }
   function addProfile() {
-    const p = { name: freeName("新しいプロファイル"), baseUrl: "", model: "", visionModel: "", effort: "low" };
+    const p = { name: freeName("New profile"), baseUrl: "", model: "", visionModel: "", effort: "low" };
     writeProfiles(profiles.concat([p])); editName = p.name;
   }
   function duplicateProfile() {
-    const p = Object.assign({}, editing, { name: freeName(editing.name + " のコピー") });
+    const p = Object.assign({}, editing, { name: freeName(editing.name + " copy") });
     writeProfiles(profiles.concat([p])); editName = p.name;
   }
   function removeProfile() {
@@ -146,16 +146,16 @@ QtObject {
   function describe(name, a) {
     a = a || {};
     switch (name) {
-    case "look_screen": return a.what === "screen" ? "画面全体を見ています" : "ウィンドウを見ています";
-    case "irori__windows": case "active_window": case "list_windows": return "ウィンドウを調べています";
-    case "irori__clipboard_read": case "read_clipboard": return "クリップボードを読んでいます";
-    case "irori__now_playing": case "now_playing": return "再生中の曲を見ています";
-    case "irori__status": return "デスクトップの状態を見ています";
-    case "web_search": return "Web を検索: " + (a.query ?? "");
-    case "web_fetch": return "ページを読んでいます: " + String(a.url ?? "").replace(/^https?:\/\//, "").split("/")[0];
-    case "search_memory": return "記憶を探しています";
-    case "save_memory": case "update_memory": case "delete_memory": return "記憶しています";
-    default: return name.replace("__", ".") + " を実行しています";
+    case "look_screen": return a.what === "screen" ? "Looking at the screen" : "Looking at the window";
+    case "irori__windows": case "active_window": case "list_windows": return "Checking windows";
+    case "irori__clipboard_read": case "read_clipboard": return "Reading the clipboard";
+    case "irori__now_playing": case "now_playing": return "Checking what is playing";
+    case "irori__status": return "Checking the desktop";
+    case "web_search": return "Searching the web: " + (a.query ?? "");
+    case "web_fetch": return "Reading " + String(a.url ?? "").replace(/^https?:\/\//, "").split("/")[0];
+    case "search_memory": return "Searching memories";
+    case "save_memory": case "update_memory": case "delete_memory": return "Saving a memory";
+    default: return "Running " + name.replace("__", ".");
     }
   }
 
@@ -188,7 +188,7 @@ QtObject {
     flushReveal();
     busy = true; streamAt = -1; thinkAt = -1; errText = ""; planAt = -1;
     turnVia = model + " · " + profileName;
-    activity = "考えています"; stepN = 0; stepMax = 0; startedAt = Date.now(); turnTokens = 0;
+    activity = "Thinking"; stepN = 0; stepMax = 0; startedAt = Date.now(); turnTokens = 0;
     keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", baseUrl];
     keyLookup.running = true;
     return true;
@@ -245,17 +245,17 @@ QtObject {
     try { e = JSON.parse(line); } catch (x) { return; }
     switch (e.ev) {
     case "start": conversation = e.conversation; break;
-    case "step": stepN = e.n; stepMax = e.max; endOfReply(); activity = "考えています"; break;
+    case "step": stepN = e.n; stepMax = e.max; endOfReply(); activity = "Thinking"; break;
     case "reasoning":   // thinking, and plain text outside reply
       if (streamAt >= 0) endOfReply();
       streamAt = -1;
-      activity = "考えています";
+      activity = "Thinking";
       if (thinkAt < 0) thinkAt = push({ kind: "reasoning", text: "" });
       patch(thinkAt, { text: items[thinkAt].text + e.d });
       break;
     case "text":        // the reply tool's text, streamed
       thinkAt = -1;
-      activity = "書いています";
+      activity = "Writing";
       addText(e.d);
       break;
     case "tool":
@@ -265,7 +265,7 @@ QtObject {
       if (e.name !== "done") push({ kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args) });
       break;
     case "result": {
-      activity = "考えています";
+      activity = "Thinking";
       const i = items.findIndex(it => it.kind === "tool" && it.id === e.id);
       patch(i, { ok: e.ok, result: e.result });
       break;
@@ -278,28 +278,28 @@ QtObject {
       break;
     case "usage": tokens += e.total; turnTokens += e.total; break;
     case "capture":
-      activity = e.what === "screen" ? "画面全体を見ています" : "ウィンドウを見ています";
+      activity = e.what === "screen" ? "Looking at the screen" : "Looking at the window";
       capture(e.what, path => answer({ id: e.id, path: path, window: lastWindow }),
               err => answer({ id: e.id, error: err })); break;
     case "tools":       // irori's AI tool definitions (api.tools); the agent picks which ones the model sees
       answer({ id: e.id, tools: api.tools ? api.tools.list({}) : [] }); break;
     case "call_tool":   // the agent asked the user in the panel already when irori would have asked (confirmed)
-      activity = e.name.replace("__", ".") + " を実行しています";
+      activity = "Running " + e.name.replace("__", ".");
       api.tools.call(e.name, e.args ?? {}, { confirmed: e.confirmed === true, caller: "AI" },
                      r => answer(Object.assign({ id: e.id }, r)));
       break;
     case "approve":
-      activity = "承認を待っています";
+      activity = "Waiting for approval";
       approval = { id: e.id, name: e.name, args: JSON.stringify(e.args) };
       if (!panelOpen) api.openPanel("Chat");
       break;
     case "error": push({ kind: "error", text: e.message }); errText = ""; break;
     case "end": {
       endOfReply();
-      if (e.reason === "max_steps") push({ kind: "note", text: "手数の上限で止めました" });
+      if (e.reason === "max_steps") push({ kind: "note", text: "Stopped at the step limit" });
       const secs = Math.round((Date.now() - startedAt) / 1000);
       const tk = turnTokens >= 1000 ? (turnTokens / 1000).toFixed(1) + "k" : String(turnTokens);
-      push({ kind: "note", text: secs + " 秒 · " + e.steps + " ステップ" + (turnTokens ? " · 計 " + tk + " トークン（各ステップの合計）" : "") });
+      push({ kind: "note", text: secs + " s · " + e.steps + " steps" + (turnTokens ? " · " + tk + " tokens (all steps)" : "") });
       break;
     }
     }
@@ -318,7 +318,7 @@ QtObject {
     pending = null;
     agent.running = false;
     flushReveal();
-    push({ kind: "note", text: "止めました" });
+    push({ kind: "note", text: "Stopped" });
     busy = false; approval = null; activity = "";
   }
 
@@ -378,7 +378,7 @@ QtObject {
   // Ctrl+1 / Ctrl+2 in the panel: attach to the next question
   function attach(what) {
     capture(what, path => { attachments = attachments.concat([{ path: path, label: what === "window" ? (lastWindow?.title ?? "window") : "screen" }]); },
-            err => push({ kind: "error", text: "スクショに失敗: " + err }));
+            err => push({ kind: "error", text: "Screenshot failed: " + err }));
   }
   function detach(i) { const a = attachments.slice(); a.splice(i, 1); attachments = a; }
 
@@ -427,7 +427,7 @@ QtObject {
 
   // ---- settings page ----
   function check() {
-    status = "確かめています…";
+    status = "Checking…";
     checkProc.command = agentCmd(["models", "--config", JSON.stringify({ base_url: editing.baseUrl })]);
     checkProc.running = true;
   }
@@ -436,7 +436,7 @@ QtObject {
       onStreamFinished: {
         let j = null;
         try { j = JSON.parse(text); } catch (x) {}
-        s.status = j?.models ? "繋がりました · " + j.models.length + " モデル" : "繋がりません";
+        s.status = j?.models ? "Connected · " + j.models.length + " models" : "Cannot connect";
       }
     }
   }
@@ -450,7 +450,7 @@ QtObject {
     property string key: ""
     stdinEnabled: true
     onStarted: { write(key); key = ""; stdinEnabled = false; }
-    onExited: code => s.status = code === 0 ? "キーを保存しました" : "キーを保存できません（Secret Service がない？ ~/.config/irori/ai-key を使ってください）"
+    onExited: code => s.status = code === 0 ? "Key saved" : "Could not save the key (no Secret Service? Use ~/.config/irori/ai-key)"
   }
 
   function copyLast() {
