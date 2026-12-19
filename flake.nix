@@ -18,6 +18,8 @@
         # links the system one instead (seita-thinkpad: "cannot find -lsqlite3"): provide it either way.
         nativeBuildInputs = [ pkgs.pkg-config ];
         buildInputs = [ pkgs.sqlite ];
+        # run_shell's read-only sandbox for allow-listed commands
+        IRORI_AGENT_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
         meta.mainProgram = "irori-agent";
       };
     in {

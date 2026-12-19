@@ -40,6 +40,15 @@ irori would ask about (policy `ask`) is approved in this panel and then run with
 policy `auto` runs directly and `off` tools are not listed. With an irori that has no registry the list is empty and
 the agent runs with its own tools only.
 
+### Shell
+
+`run_shell` runs a command line on the PC (Settings > Shell, on by default). The line is parsed by the agent, not a
+shell: words, quotes, the joins `|`, `||`, `&&` and the redirections `>`, `>>`, `<`, `2>`, `2>&1`; `;`, `&`, `$( )`
+and backquotes are refused and nothing is expanded. When every program is in the allow list (default: `ls`, `cat`,
+`grep`, `df`, ... see `agent/src/shell.rs`) it runs without asking, inside bubblewrap with `/` read-only. Anything
+else asks in the panel first, and so does every command that writes (`rm`, `cp`, `sed -i`, `git commit`, `>` ...),
+which can't be allowed for good. "Always allow" on the card adds the other programs to the list. 10 s, 4,000 chars.
+
 ### Code mode
 
 With *tool mode* "code" (or "auto" once the definitions pass the tool budget) the model gets one `run_code`

@@ -116,6 +116,11 @@ QtObject {
   readonly property int toolBudget: api.settings.toolBudget ?? 1500   // tokens for irori's tool definitions
   readonly property string toolMode: api.settings.toolMode ?? "auto"  // each | code | auto (code mode past the budget)
   readonly property string textMode: api.settings.textMode ?? "char"
+  readonly property bool shell: api.settings.shell ?? true            // offer run_shell
+  // programs run_shell runs without asking (writes always ask); same list as shell::PRESET in the agent
+  readonly property var shellPreset: ["ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "date", "whoami", "id",
+    "uname", "uptime", "df", "du", "free", "ps", "which", "file", "stat", "sort", "uniq", "cut", "tr", "nproc", "lsblk"]
+  readonly property var shellAllow: api.settings.shellAllow ?? shellPreset
 
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"
   // the plugin's own build (Nix puts it in bin/), else irori-agent from PATH
@@ -234,7 +239,8 @@ QtObject {
 
   function config(key, brave) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
-      system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode };
+      system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode,
+      shell: shell, shell_allow: shellAllow };
   }
 
   // 1. key for this base URL (Secret Service; ~/.config/irori/ai-key as a fallback on machines without one)
@@ -332,7 +338,8 @@ QtObject {
       break;
     case "approve":
       activity = "Waiting for approval";
-      approval = { id: e.id, name: e.name, args: JSON.stringify(e.args) };
+      approval = { id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null,
+                   command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd ? "   (in " + e.args.cwd + ")" : "") : "" };
       if (!panelOpen) api.openPanel("Chat");
       break;
     case "error": push({ kind: "error", text: e.message + authHint(e.message) }); errText = ""; break;
@@ -347,6 +354,14 @@ QtObject {
     }
   }
 
+
+  // run_shell's "Don't ask again": the card's programs join the allow list, then the command runs
+  function approveAlways() {
+    const sh = approval?.shell;
+    if (!sh || !(sh.remember ?? []).length) return;
+    api.set("shellAllow", (sh.allow ?? []).concat(sh.remember.filter(p => !(sh.allow ?? []).includes(p))));
+    approve(true);
+  }
 
   function approve(ok) {
     if (!approval) return;

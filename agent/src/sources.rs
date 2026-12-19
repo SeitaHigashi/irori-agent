@@ -22,6 +22,10 @@ pub trait ToolSource: Send + Sync {
     fn defs(&self) -> Vec<Value>;
     /// Runs one of them (already approved when its policy asks for that).
     async fn call(&self, name: &str, args: Value) -> Result<Output>;
+    /// Whether this call waits for the user's OK (by policy; a source can judge by the arguments).
+    fn needs_ok(&self, _name: &str, _args: &Value, def: &Value) -> bool {
+        needs_ok(def)
+    }
 }
 
 /// True when the user must say yes in the panel before the call: anything but policy `auto`.
@@ -92,6 +96,9 @@ impl ToolSource for AgentSource {
                        "policy": if t.needs_approval(&json!({})) { "ask" } else { "auto" }})
             })
             .collect()
+    }
+    fn needs_ok(&self, name: &str, args: &Value, def: &Value) -> bool {
+        self.get(name).map(|t| t.needs_approval(args)).unwrap_or_else(|| needs_ok(def))
     }
     async fn call(&self, name: &str, args: Value) -> Result<Output> {
         let t = self.get(name).ok_or_else(|| anyhow!("no tool {name}"))?;

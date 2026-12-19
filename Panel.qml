@@ -289,11 +289,16 @@ Column {
       id: ac
       x: 12; y: 12; width: parent.width - 24
       spacing: 8
-      Text { text: "Run this?"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
-      Small { color: root.t.fg; font.family: root.t.mono; text: (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
+      readonly property var sh: root.st?.approval?.shell ?? null
+      Text { text: ac.sh ? "Run this command?" : "Run this?"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
+      Small { color: root.t.fg; font.family: root.t.mono
+        text: ac.sh ? root.st.approval.command : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
+      Small { visible: (ac.sh?.writes ?? []).length > 0; color: root.t.fg
+        text: "Changes files or the system: " + (ac.sh?.writes ?? []).join(", ") }
       Row {
         spacing: 8
         Btn { label: "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
+        Btn { visible: (ac.sh?.remember ?? []).length > 0; label: "Always allow " + (ac.sh?.remember ?? []).join(", "); onClicked: root.st.approveAlways() }
         Btn { label: "Cancel (Esc)"; onClicked: root.st.approve(false) }
       }
     }
