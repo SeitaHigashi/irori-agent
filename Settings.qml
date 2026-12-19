@@ -192,8 +192,8 @@ Column {
     width: root.width; height: 44; spacing: 10
     Label { title: "Text size"; note: "Chat text, one of irori's type-scale steps"; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.textSize ?? "textSm"
-      options: [{ l: "Normal " + root.t.textSm, v: "textSm" }, { l: "Medium " + root.t.textMd, v: "textMd" },
-                { l: "Large " + root.t.textLg, v: "textLg" }, { l: "Huge " + root.t.textXl, v: "textXl" }]
+      options: [{ l: "Normal " + root.t.textSm, v: "textSm" }, { l: "Med " + root.t.textMd, v: "textMd" },
+                { l: "Large " + root.t.textLg, v: "textLg" }, { l: "XL " + root.t.textXl, v: "textXl" }]
       onPicked: v => root.api.set("textSize", v) }
   }
   Row {
