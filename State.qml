@@ -27,7 +27,9 @@ QtObject {
                                   models: p.model ? [{ id: p.model, effort: p.effort ?? "low" }] : [] }))
   // every switched-on model, flat: {provider, id, effort, baseUrl, visionModel}
   readonly property var chatModels: providers.reduce((all, p) => all.concat((p.models ?? []).map(m =>
-    ({ provider: p.name, id: m.id, effort: m.effort ?? "low", baseUrl: p.baseUrl ?? "", visionModel: p.visionModel ?? "" }))), [])
+    ({ provider: p.name, id: m.id,
+       effort: catalogs["@reasoning"]?.[p.name]?.[m.id]?.efforts?.length === 0 ? "" : m.effort ?? "low",   // no reasoning: send none
+       baseUrl: p.baseUrl ?? "", visionModel: p.visionModel ?? "" }))), [])
   readonly property var currentRef: api.settings.current ?? (api.settings.profile ? { provider: api.settings.profile } : null)
   readonly property var active: chatModels.find(m => m.provider === currentRef?.provider && (!currentRef?.id || m.id === currentRef.id))
     ?? chatModels[0] ?? { provider: providers[0]?.name ?? "", id: "", effort: "", baseUrl: providers[0]?.baseUrl ?? "", visionModel: "" }
@@ -82,8 +84,23 @@ QtObject {
     id = id.trim();
     if (!id) return;
     patchProvider(editing.name, p => ({ models: on
-      ? (p.models ?? []).filter(m => m.id !== id).concat([{ id: id, effort: "low" }])
+      ? (p.models ?? []).filter(m => m.id !== id).concat([{ id: id, effort: firstEffort(id) }])
       : (p.models ?? []).filter(m => m.id !== id) }));
+  }
+  // What the provider's /models said about a model's reasoning (OpenRouter only; see `models` in the CLI):
+  // {efforts: [low..high] | null, default, mandatory}, or undefined when the server doesn't say.
+  function reasoningOf(id) { return catalogs["@reasoning"]?.[editing.name]?.[id]; }
+  // The efforts the settings row steps through; "" = off (send none). [] = the model doesn't reason.
+  function effortSteps(id) {
+    const r = reasoningOf(id);
+    if (!r) return ["", "low", "medium", "high"];
+    if (r.efforts?.length === 0) return [];
+    return (r.mandatory ? [] : [""]).concat(r.efforts ?? ["low", "medium", "high"]);
+  }
+  function firstEffort(id) {
+    const r = reasoningOf(id), steps = effortSteps(id);
+    if (!r) return "low";
+    return steps.includes(r.default) ? r.default : steps.includes("low") ? "low" : steps[0] ?? "";
   }
   function setModelEffort(id, effort) {
     patchProvider(editing.name, p => ({ models: (p.models ?? []).map(m => m.id === id ? { id: m.id, effort: effort } : m) }));
@@ -509,7 +526,8 @@ QtObject {
       const key = hasKey ? "key saved" : "no key saved";
       const err = checkErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 120);
       if (j?.models) {
-        const c = Object.assign({}, s.catalogs); c[checkProc.provider] = j.models.slice().sort(); s.catalogs = c; s.saveCatalogs();
+        const c = Object.assign({}, s.catalogs); c[checkProc.provider] = j.models.slice().sort();
+        c["@reasoning"] = Object.assign({}, c["@reasoning"], { [checkProc.provider]: j.reasoning ?? {} }); s.catalogs = c; s.saveCatalogs();
       }
       s.status = j?.models ? "Connected · " + j.models.length + " models · " + key
                            : "Cannot connect · " + key + (err ? " · " + err : "");
