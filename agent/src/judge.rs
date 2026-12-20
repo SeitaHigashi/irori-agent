@@ -33,13 +33,17 @@ pub struct JudgeConfig {
     pub api_key: Option<String>,
     /// "auto" (ask for logprobs, fall back without), "on" (require them), "off".
     pub logprobs: String,
+    /// How the model is asked: "systemone" (a decision model: typed answer + probabilities on
+    /// /v1/systemone), "chat" (/chat/completions: the answer word + logprobs), "auto" (chat, and
+    /// systemone when the server has no chat endpoint for it).
+    pub api: String,
     /// P(safe) needed, 0.5..0.99.
     pub threshold: f64,
 }
 
 impl Default for JudgeConfig {
     fn default() -> Self {
-        Self { enabled: false, base_url: String::new(), model: String::new(), api_key: None, logprobs: "auto".into(), threshold: 0.7 }
+        Self { enabled: false, base_url: String::new(), model: String::new(), api_key: None, logprobs: "auto".into(), api: "auto".into(), threshold: 0.7 }
     }
 }
 
@@ -103,10 +107,15 @@ impl Judge {
     async fn ask(&self, msg: &str) -> Result<Verdict> {
         let want_lp = self.cfg.logprobs != "off";
         let started = Instant::now();
+        if self.cfg.api == "systemone" {
+            let mut v = self.systemone(msg).await?;
+            v.ms = started.elapsed().as_millis();
+            return Ok(v);
+        }
         let r = self.post(msg, want_lp).await;
         // a decision model (d1-2b, jeff on llama-swap) has no chat endpoint: ask it on /v1/systemone
         if let Err(e) = &r {
-            if format!("{e:#}").contains("systemone") {
+            if self.cfg.api == "auto" && format!("{e:#}").contains("systemone") {
                 let mut v = self.systemone(msg).await?;
                 v.ms = started.elapsed().as_millis();
                 return Ok(v);

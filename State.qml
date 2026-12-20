@@ -152,14 +152,16 @@ QtObject {
   // judge candidates: only decision models (d1-2b on llama-swap: typed answers on /v1/systemone, no chat),
   // as Fetch list found them; chat LLMs are never offered (Seita 2026-12-20)
   readonly property var judgeModels: providers.reduce((all, p) =>
-    all.concat((catalogs["@decision"]?.[p.name] ?? []).map(id => ({ provider: p.name, id: id, baseUrl: p.baseUrl ?? "" }))), [])
+    all.concat((catalogs["@decision"]?.[p.name] ?? []).map(id => ({ provider: p.name, id: id, baseUrl: p.baseUrl ?? "", api: "systemone" })),
+               // typed judges on other platforms (OpenRouter ...): ids the user lists on the provider, asked over /chat/completions
+               (p.judgeModels ?? "").split(/[\s,]+/).filter(x => x).map(id => ({ provider: p.name, id: id, baseUrl: p.baseUrl ?? "", api: "chat" }))), [])
   readonly property var judgeModel: (judgeRef && judgeModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? judgeModels[0] ?? null
-  readonly property string judgeLogprobs: "off"   // decision models give probabilities themselves
+  readonly property string judgeLogprobs: judgeModel?.api === "chat" ? "auto" : "off"   // systemone gives probabilities itself
   readonly property int judgeThreshold: api.settings.judgeThreshold ?? 70        // % of P(safe), 50..99
   property string judgeStatus: ""
   function judgeConfig(key) {
     return { enabled: autoApprove && !!judgeModel, base_url: judgeModel?.baseUrl ?? "", model: judgeModel?.id ?? "", api_key: key || null,
-             logprobs: judgeLogprobs, threshold: judgeThreshold / 100 };
+             logprobs: judgeLogprobs, api: judgeModel?.api ?? "auto", threshold: judgeThreshold / 100 };
   }
 
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"

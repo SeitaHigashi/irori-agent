@@ -136,6 +136,8 @@ Column {
   FieldRow { title: "Base URL"; note: "OpenAI-compatible"; value: root.st?.editing.baseUrl ?? ""; onSaved: v => root.st.setProviderField("baseUrl", v.trim()) }
   FieldRow { title: "API key"; note: "Optional. Saved in the keyring (for this URL)"; secret: true; onSaved: v => root.st.saveKey(v) }
   FieldRow { title: "Vision model"; note: "Used when a turn has images. Empty: the chosen model"; value: root.st?.editing.visionModel ?? ""; onSaved: v => root.st.setProviderField("visionModel", v.trim()) }
+  FieldRow { title: "Judge models"; note: "Extra ids on this provider to judge with (e.g. OpenRouter), space separated. Asked over chat, P(safe) from logprobs"
+    value: root.st?.editing.judgeModels ?? ""; onSaved: v => root.st.setProviderField("judgeModels", v.trim()) }
   Row {
     width: root.width; height: 34; spacing: 6
     Btn { anchors.verticalCenter: parent.verticalCenter; width: 90; text: "Fetch list"; onClicked: root.st.check() }
@@ -263,7 +265,7 @@ Column {
     id: jrow
     property bool open: false
     width: root.width; height: Math.max(48, jlab.implicitHeight + 12); spacing: 10
-    Label { id: jlab; title: "Judge model"; note: "Decision models only (d1-2b, jeff, laya on llama-swap), found by Fetch list. ~0.2 s per call"; anchors.verticalCenter: parent.verticalCenter }
+    Label { id: jlab; title: "Judge model"; note: "Decision models found by Fetch list (d1-2b, jeff, laya on llama-swap) and the ids under Judge models. ~0.2 s per call"; anchors.verticalCenter: parent.verticalCenter }
     Rectangle {
       anchors.verticalCenter: parent.verticalCenter
       width: Math.min(jt.implicitWidth + 20, root.width - 180); height: 26; radius: 7

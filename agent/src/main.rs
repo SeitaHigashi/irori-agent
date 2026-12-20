@@ -625,9 +625,11 @@ async fn main_inner() -> Result<()> {
     }
 }
 
-/// Decision models (typed answers on /v1/systemone, no chat): llama-swap names them "... (decision)".
+/// Decision models (typed answers on /v1/systemone, no chat). llama-swap can flag them with
+/// `meta.llamaswap.type == "decision"`; builds without the flag only name them "... (decision)".
 fn decision_ids(models: &[Value]) -> Vec<&str> {
-    models.iter().filter(|m| m["name"].as_str().is_some_and(|n| n.to_lowercase().contains("(decision)"))).filter_map(|m| m["id"].as_str()).collect()
+    models.iter().filter(|m| m["meta"]["llamaswap"]["type"] == "decision"
+        || m["name"].as_str().is_some_and(|n| n.to_lowercase().contains("(decision)"))).filter_map(|m| m["id"].as_str()).collect()
 }
 
 /// Per model, what OpenRouter says about reasoning: {id: {efforts: [low..high] | null, default, mandatory}};
@@ -686,8 +688,9 @@ mod tests {
 
     #[test]
     fn decision_models_by_name() {
-        let m = vec![json!({"id": "d1-2b", "name": "d1-2B (decision)"}), json!({"id": "chat", "name": "Qwen4"}), json!({"id": "x"})];
-        assert_eq!(decision_ids(&m), vec!["d1-2b"]);
+        let m = vec![json!({"id": "d1-2b", "name": "d1-2B (decision)"}), json!({"id": "chat", "name": "Qwen4"}), json!({"id": "x"}),
+                     json!({"id": "flagged", "name": "F", "meta": {"llamaswap": {"type": "decision"}}})];
+        assert_eq!(decision_ids(&m), vec!["d1-2b", "flagged"]);
     }
 
     #[test]
