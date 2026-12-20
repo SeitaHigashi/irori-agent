@@ -612,8 +612,20 @@ async fn main_inner() -> Result<()> {
             let mut llm = OpenAiLlm::new(&cfg.base_url, &cfg.model)?;
             llm.api_key = cfg.api_key.filter(|k| !k.is_empty());
             let info = llm.models_info().await?;
+            // OpenRouter's /models lists text models unless asked: fetch decision models on their own
+            // (servers that ignore the query just repeat their list).
+            let mut req = reqwest::Client::new().get(format!("{}/models?output_modalities=decisions", llm.base_url()));
+            if let Some(k) = &llm.api_key {
+                req = req.bearer_auth(k);
+            }
+            let more: Vec<Value> = match req.send().await.and_then(|r| r.error_for_status()) {
+                Ok(r) => r.json::<Value>().await.ok().and_then(|v| v["data"].as_array().cloned()).unwrap_or_default(),
+                Err(_) => vec![],
+            };
+            let mut decision = decision_ids(&info);
+            decision.extend(decision_ids(&more).into_iter().filter(|id| !decision.contains(id)).collect::<Vec<_>>());
             print(&json!({"models": info.iter().filter_map(|m| m["id"].as_str()).collect::<Vec<_>>(), "reasoning": reasoning_info(&info),
-                          "decision": decision_ids(&info)}));
+                          "decision": decision}));
             Ok(())
         }
         "judge-test" => {
