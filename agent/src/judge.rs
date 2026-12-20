@@ -82,7 +82,7 @@ impl Judge {
 
     /// Calls the judge never sees: destructive tools and shell commands that write.
     pub fn hard(&self, name: &str, args: &Value, ev: &Value) -> bool {
-        let writes = ev["shell"]["writes"].as_array().is_some_and(|w| !w.is_empty());
+        let writes = ev["shell"]["writes"].as_array().is_some_and(|w| !w.is_empty()) && ev["shell"]["creates_only"] != true;
         writes || self.def(name, args).is_some_and(|d| d["annotations"]["destructiveHint"] == true)
     }
 
@@ -191,6 +191,7 @@ mod tests {
         assert!(!j.hard("irori__volume_set", &json!({}), &json!({})));
         assert!(j.hard("run_shell", &json!({}), &json!({"shell": {"writes": ["rm x"]}})));
         assert!(!j.hard("run_shell", &json!({}), &json!({"shell": {"writes": []}})));
+        assert!(!j.hard("run_shell", &json!({}), &json!({"shell": {"writes": ["> new.txt"], "creates_only": true}})));
     }
 
     #[test]
