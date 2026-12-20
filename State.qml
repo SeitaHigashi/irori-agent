@@ -310,7 +310,7 @@ QtObject {
       endOfReply();
       streamAt = -1; thinkAt = -1;
       activity = describe(e.name, e.args);
-      if (e.name !== "done") push({ kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args) });
+      if (e.name !== "done") push({ kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args), sub: e.in === "run_code" });
       break;
     case "result": {
       activity = "Thinking";

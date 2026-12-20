@@ -58,6 +58,19 @@ Column {
       color: b.primary ? root.t.onAccent : root.t.fg }
     MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked() }
   }
+  // Consecutive tool rows become one {kind: "tools", rows} block (design doc "ツール呼び出しのまとめ表示");
+  // run_code's own calls (sub) stay in it, drawn under run_code
+  function grouped(items) {
+    const out = [];
+    for (const it of items) {
+      const last = out[out.length - 1];
+      if (it.kind !== "tool") out.push(it);
+      else if (last?.kind === "tools") last.rows.push(it);
+      else out.push({ kind: "tools", rows: [it] });
+    }
+    return out;
+  }
+  property var openGroups: ({})   // first row id -> expanded; kept here because rows are rebuilt on every event
   component Small: Text {
     width: parent?.width ?? 0
     wrapMode: Text.Wrap
@@ -117,7 +130,7 @@ Column {
       }
 
       Repeater {
-        model: root.st?.items ?? []
+        model: root.grouped(root.st?.items ?? [])
         delegate: Item {
           id: row
           required property var modelData
@@ -128,7 +141,7 @@ Column {
             id: content
             width: parent.width
             sourceComponent: row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
-              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tool" ? toolC : row.it.kind === "plan" ? planC : noteC
+              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : noteC
             property var it: row.it
           }
         }
@@ -197,6 +210,50 @@ Column {
     }
   }
   Component {
+    id: groupC
+    Column {
+      id: gc
+      readonly property var it: parent?.it ?? ({})
+      readonly property var rows: it.rows ?? []
+      readonly property string key: rows[0]?.id ?? ""
+      readonly property bool open: rows.length < 2 || !!root.openGroups[key]
+      readonly property int inner: rows.filter(r => r.sub).length
+      readonly property int failed: rows.filter(r => r.ok === false).length
+      readonly property bool running: rows.some(r => r.ok === undefined)
+      width: parent?.width ?? 0
+      Item {
+        visible: gc.rows.length > 1
+        width: gc.width
+        height: visible ? Math.max(24, root.body * 2) : 0
+        Text {
+          id: gm
+          anchors.verticalCenter: parent.verticalCenter
+          text: gc.running ? "…" : gc.failed ? "✕" : "✓"
+          color: gc.failed ? root.warn : root.t.accent
+          font.pixelSize: root.body
+        }
+        Text {
+          x: gm.width + 8
+          anchors.verticalCenter: parent.verticalCenter
+          text: gc.rows.length + " tool calls" + (gc.inner ? " · " + gc.inner + " in code" : "") + (gc.failed ? " · " + gc.failed + " failed" : "")
+            + (gc.open ? "  ▾" : "  ▸")
+          font.family: root.t.font; font.pixelSize: root.body; font.weight: Font.Medium; color: root.t.fg
+        }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor   // allow-raw: group header toggle
+          onClicked: { const o = Object.assign({}, root.openGroups); o[gc.key] = !o[gc.key]; root.openGroups = o; } }
+      }
+      Repeater {
+        model: gc.open ? gc.rows : gc.rows.slice(-2)
+        delegate: Loader {
+          required property var modelData
+          property var it: modelData
+          width: gc.width
+          sourceComponent: toolC
+        }
+      }
+    }
+  }
+  Component {
     id: toolC
     Column {
       id: tc
@@ -213,6 +270,7 @@ Column {
         height: tr.height
       Row {
         id: tr
+        x: tc.it.sub ? 20 : 0
         spacing: 8
         height: Math.max(24, root.body * 2)
         Text {
@@ -223,12 +281,12 @@ Column {
         }
         Text {
           anchors.verticalCenter: parent.verticalCenter
-          width: tc.width - 30 - nm.implicitWidth
+          width: tc.width - 30 - tr.x - nm.implicitWidth
           elide: Text.ElideRight
           text: tc.names[tc.it.name] ?? tc.it.name
           font.family: root.t.font; font.pixelSize: root.body; color: root.t.fgDim
         }
-        Text { id: nm; anchors.verticalCenter: parent.verticalCenter; text: tc.it.name
+        Text { id: nm; anchors.verticalCenter: parent.verticalCenter; text: (tc.it.sub ? "└ " : "") + tc.it.name
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
       }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tc.open = !tc.open }   // allow-raw: row toggle
