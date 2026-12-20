@@ -80,9 +80,9 @@ impl Judge {
         self.defs.iter().find(|d| d["name"].as_str() == Some(name.as_str()))
     }
 
-    /// Calls the judge never sees: destructive tools and shell commands that write.
+    /// Calls that always get a card (the judge's say is shown on it): destructive tools and shell commands that write.
     pub fn hard(&self, name: &str, args: &Value, ev: &Value) -> bool {
-        let writes = ev["shell"]["writes"].as_array().is_some_and(|w| !w.is_empty()) && ev["shell"]["creates_only"] != true;
+        let writes = ev["shell"]["writes"].as_array().is_some_and(|w| !w.is_empty());
         writes || self.def(name, args).is_some_and(|d| d["annotations"]["destructiveHint"] == true)
     }
 
@@ -150,12 +150,14 @@ fn target(name: &str, args: &Value) -> (String, Value) {
 /// Before a card: the judge's say. Ok(true) = run without asking (the panel got an `auto` event);
 /// otherwise the card goes out, with `judge` on it when the judge answered.
 pub async fn approve(io: &Io, judge: &Option<Judge>, call: &str, name: &str, args: &Value, mut ev: Value) -> bool {
-    if let Some(j) = judge.as_ref().filter(|j| j.cfg.enabled && !j.hard(name, args, &ev)) {
+    // Seita (2026-12-20): destructive calls and shell writes are judged too, but only to assist: the card always shows.
+    if let Some(j) = judge.as_ref().filter(|j| j.cfg.enabled) {
+        let must_ask = j.hard(name, args, &ev);
         io.emit(json!({"ev": "judging", "call": call})).await;
         match tokio::time::timeout(TIMEOUT, j.judge(name, args)).await {
             Ok(Ok(v)) => {
                 let info = v.to_json(&j.cfg.model);
-                if v.allows(j.cfg.threshold) {
+                if !must_ask && v.allows(j.cfg.threshold) {
                     io.emit(json!({"ev": "auto", "call": call, "judge": info})).await;
                     return true;
                 }
@@ -191,7 +193,6 @@ mod tests {
         assert!(!j.hard("irori__volume_set", &json!({}), &json!({})));
         assert!(j.hard("run_shell", &json!({}), &json!({"shell": {"writes": ["rm x"]}})));
         assert!(!j.hard("run_shell", &json!({}), &json!({"shell": {"writes": []}})));
-        assert!(!j.hard("run_shell", &json!({}), &json!({"shell": {"writes": ["> new.txt"], "creates_only": true}})));
     }
 
     #[test]

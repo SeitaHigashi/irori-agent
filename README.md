@@ -84,7 +84,7 @@ confirm card first goes to a judge model (`judgeModel`): a decision model only, 
 `architecture.output_modalities` ["decisions"] (OpenRouter's TypeSafe Jev, llama-swap v262+ with llama.cpp decision
 models such as `d1-2b`), or listed by hand in the provider's `decision` ids. It sees only the user's messages and the
 call, is asked one typed question on `<base URL>/systemone` (OpenRouter: also `/api/alpha/decisions`), and the call runs
-when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Destructive tools and shell commands that write always ask, except redirections that only create new files (`echo hi > new.txt`), which go to the judge.
+when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Destructive tools and shell commands that write always ask; the judge still looks at them and its say shows on the card.
 
 Keys: an API key is optional (local servers need none). Save it from the panel's settings (Secret
 Service, per base URL), or `secret-tool store --label="irori AI" service irori-ai url <base URL>`;
