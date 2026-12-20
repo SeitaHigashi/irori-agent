@@ -269,7 +269,7 @@ Column {
       id: tc
       readonly property var it: parent?.it ?? ({})
       property bool open: false
-      readonly property var names: ({ look_screen: "Looked at the screen", irori__windows: "Read the window list", irori__clipboard_read: "Read the clipboard",
+      readonly property var names: ({ look_screen: "Looked at the screen", run_code: "Ran code", irori__windows: "Read the window list", irori__clipboard_read: "Read the clipboard",
         irori__now_playing: "Checked what is playing", irori__status: "Checked the desktop state", irori__volume_set: "Changed the volume",
         active_window: "Checked the active window", list_windows: "Read the window list",
         read_clipboard: "Read the clipboard", now_playing: "Checked what is playing", web_search: "Searched the web", web_fetch: "Read a web page",
