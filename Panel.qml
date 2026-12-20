@@ -208,7 +208,11 @@ Column {
         read_clipboard: "Read the clipboard", now_playing: "Checked what is playing", web_search: "Searched the web", web_fetch: "Read a web page",
         save_memory: "Saved a memory", update_memory: "Updated a memory", delete_memory: "Deleted a memory", search_memory: "Searched memories" })
       width: parent?.width ?? 0
+      Item {   // a Row places its children itself, so the click area sits over it instead of inside
+        width: tc.width
+        height: tr.height
       Row {
+        id: tr
         spacing: 8
         height: Math.max(24, root.body * 2)
         Text {
@@ -226,7 +230,8 @@ Column {
         }
         Text { id: nm; anchors.verticalCenter: parent.verticalCenter; text: tc.it.name
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
-        MouseArea { width: tc.width; height: parent.height; x: -parent.x; cursorShape: Qt.PointingHandCursor; onClicked: tc.open = !tc.open }   // allow-raw: row toggle
+      }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tc.open = !tc.open }   // allow-raw: row toggle
       }
       Loader { active: tc.open; visible: active; width: tc.width; sourceComponent: detailC
         property var it: tc.it }
