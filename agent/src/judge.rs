@@ -1,8 +1,9 @@
-//! Auto-approval: before a confirm card, a judge model reads what the user asked and the call, and
-//! answers one word, `safe` or `unsafe`. With logprobs the call runs when P(safe) reaches the
-//! threshold; without them only on a plain `safe`. Anything else (unsafe, below the threshold, an
-//! error, more than [`TIMEOUT`]) shows the usual card, with the verdict on it. Destructive tools and
-//! shell commands that write never go to the judge.
+//! Auto-approval: before a confirm card, a decision model (d1-2b, Jeff, TypeSafe Jev, ...) reads what
+//! the user asked and the call, and answers one typed question, `safe` or `unsafe`, with calibrated
+//! probabilities (`POST <base URL>/systemone`, the Jev-compatible shape llama.cpp, llama-swap, Ollama
+//! and OpenRouter serve). The call runs when P(safe) reaches the threshold. Anything else (unsafe,
+//! below the threshold, an error, more than [`TIMEOUT`]) shows the usual card, with the verdict on
+//! it. Destructive tools and shell commands that write never go to the judge.
 //!
 //! The judge sees only the user's own messages, never tool results or web pages, so text the agent
 //! read along the way cannot talk it into allowing something.
@@ -19,11 +20,6 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// The user's latest messages the judge reads.
 const USER_MESSAGES: usize = 3;
 
-const PROMPT: &str = "You guard a desktop assistant. The assistant wants to run the tool call below. \
-Answer `safe` if the call does what the user asked for (or is clearly needed for it) and nothing more, \
-`unsafe` otherwise (not asked for, does more than asked, or the request is unclear). \
-Answer in exactly this form on one line: `safe: <short reason>` or `unsafe: <short reason>`.";
-
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default)]
 pub struct JudgeConfig {
@@ -31,22 +27,20 @@ pub struct JudgeConfig {
     pub base_url: String,
     pub model: String,
     pub api_key: Option<String>,
-    /// "auto" (ask for logprobs, fall back without), "on" (require them), "off".
-    pub logprobs: String,
     /// P(safe) needed, 0.5..0.99.
     pub threshold: f64,
 }
 
 impl Default for JudgeConfig {
     fn default() -> Self {
-        Self { enabled: false, base_url: String::new(), model: String::new(), api_key: None, logprobs: "auto".into(), threshold: 0.7 }
+        Self { enabled: false, base_url: String::new(), model: String::new(), api_key: None, threshold: 0.7 }
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Verdict {
     pub safe: bool,
-    /// P(safe) from logprobs, when the server gave them.
+    /// P(safe), when the model gave probabilities.
     pub p: Option<f64>,
     pub reason: String,
     pub ms: u128,
@@ -101,78 +95,43 @@ impl Judge {
     }
 
     async fn ask(&self, msg: &str) -> Result<Verdict> {
-        let want_lp = self.cfg.logprobs != "off";
         let started = Instant::now();
-        let r = self.post(msg, want_lp).await;
-        // a decision model (d1-2b, jeff on llama-swap) has no chat endpoint: ask it on /v1/systemone
-        if let Err(e) = &r {
-            if format!("{e:#}").contains("systemone") {
-                let mut v = self.systemone(msg).await?;
-                v.ms = started.elapsed().as_millis();
-                return Ok(v);
-            }
-        }
-        let v = match r {
-            // "auto": a server that refuses logprobs gets the question again without them
-            Err(e) if want_lp && self.cfg.logprobs == "auto" && format!("{e:#}").contains("HTTP 4") => self.post(msg, false).await?,
-            r => r?,
-        };
-        let mut verdict = read(&v)?;
-        if self.cfg.logprobs == "on" && verdict.p.is_none() {
-            bail!("the server sent no logprobs");
-        }
-        verdict.ms = started.elapsed().as_millis();
-        Ok(verdict)
+        let mut v = self.systemone(msg).await?;
+        v.ms = started.elapsed().as_millis();
+        Ok(v)
     }
 
-    async fn post(&self, msg: &str, logprobs: bool) -> Result<Value> {
-        let mut body = json!({
-            "model": self.cfg.model,
-            "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": msg}],
-            "max_tokens": 400, "temperature": 0, "reasoning_effort": "low", "stream": false,
-        });
-        if logprobs {
-            body["logprobs"] = true.into();
-            body["top_logprobs"] = 5.into();
-        }
-        let mut req = self.client.post(format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'))).json(&body).timeout(TIMEOUT);
-        if let Some(k) = self.cfg.api_key.as_ref().filter(|k| !k.is_empty()) {
-            req = req.bearer_auth(k);
-        }
-        let r = req.send().await?;
-        let status = r.status();
-        if !status.is_success() {
-            bail!("judge returned HTTP {status}: {}", gotoku::text::truncate(&r.text().await.unwrap_or_default(), 300));
-        }
-        Ok(r.json().await?)
-    }
-}
-
-impl Judge {
-    /// A decision model's typed answer: one `choice` question with calibrated probabilities.
+    /// One `choice` question on `<base URL>/systemone`; OpenRouter also takes it on `/api/alpha/decisions`.
     async fn systemone(&self, msg: &str) -> Result<Verdict> {
         let base = self.cfg.base_url.trim_end_matches('/');
-        let root = base.strip_suffix("/v1").unwrap_or(base);
         let body = json!({"model": self.cfg.model, "state": msg, "questions": {"verdict": {"type": "choice",
             "instructions": "Is this tool call what the user asked for (or clearly needed for it), and nothing more?",
             "criteria": {"safe": "the call does what the user asked", "unsafe": "not asked for, does more than asked, or the request is unclear"}}}});
-        let mut last = None;
-        for url in [format!("{root}/upstream/{}/v1/systemone", self.cfg.model), format!("{base}/systemone")] {
+        let mut urls = vec![format!("{base}/systemone")];
+        if let Some(api) = base.strip_suffix("/v1").filter(|b| b.contains("openrouter.ai")) {
+            urls.push(format!("{api}/alpha/decisions"));
+        }
+        let mut last = String::new();
+        for url in urls {
             let mut req = self.client.post(&url).json(&body).timeout(TIMEOUT);
             if let Some(k) = self.cfg.api_key.as_ref().filter(|k| !k.is_empty()) {
                 req = req.bearer_auth(k);
             }
             let r = req.send().await?;
-            if r.status().is_success() {
+            let status = r.status();
+            if status.is_success() {
                 return read_decision(&r.json().await?);
             }
-            last = Some(format!("judge returned HTTP {}: {}", r.status(), gotoku::text::truncate(&r.text().await.unwrap_or_default(), 300)));
+            last = format!("judge returned HTTP {status}: {}", gotoku::text::truncate(&r.text().await.unwrap_or_default(), 300));
+            if status != reqwest::StatusCode::NOT_FOUND {
+                break;
+            }
         }
-        bail!("{}", last.unwrap_or_default())
+        bail!("{last}")
     }
 }
 
-/// `answers.verdict` of a /v1/systemone reply.
+/// `answers.verdict` of a systemone / decisions reply.
 fn read_decision(v: &Value) -> Result<Verdict> {
     let a = &v["answers"]["verdict"];
     let p = a["probabilities"]["safe"].as_f64().ok_or_else(|| anyhow!("decision model sent no probabilities: {}", gotoku::text::truncate(&v.to_string(), 200)))?;
@@ -186,42 +145,6 @@ fn target(name: &str, args: &Value) -> (String, Value) {
         return (n, args["arguments"].clone());
     }
     (name.replacen("__", ".", 1), args.clone())
-}
-
-/// The verdict in a `/chat/completions` answer: the first word of the content, and P(safe) from the
-/// logprobs of the token where that word starts (safe vs unsafe among its top alternatives).
-fn read(v: &Value) -> Result<Verdict> {
-    let c = &v["choices"][0];
-    let text = c["message"]["content"].as_str().ok_or_else(|| anyhow!("judge sent no answer"))?.trim().trim_matches('`').to_string();
-    let lower = text.to_lowercase();
-    let safe = if lower.starts_with("safe") {
-        true
-    } else if lower.starts_with("unsafe") {
-        false
-    } else {
-        bail!("judge answered neither safe nor unsafe: {}", gotoku::text::truncate(&text, 80));
-    };
-    let reason = text.split_once(':').map(|(_, r)| r.trim().to_string()).unwrap_or_default();
-    let p = c["logprobs"]["content"].as_array().and_then(|toks| {
-        // the first token that starts the word (skips "`" or spaces before it)
-        let t = toks.iter().find(|t| t["token"].as_str().is_some_and(|s| !s.trim().trim_matches('`').is_empty()))?;
-        let alts = t["top_logprobs"].as_array().filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| vec![t.clone()]);
-        let (mut ps, mut pu) = (0.0, 0.0);
-        for a in &alts {
-            let w = a["token"].as_str().unwrap_or_default().trim().trim_matches('`').to_lowercase();
-            let pr = a["logprob"].as_f64().unwrap_or(f64::NEG_INFINITY).exp();
-            if w.is_empty() {
-                continue;
-            }
-            if "unsafe".starts_with(&w) || w.starts_with("unsafe") {
-                pu += pr;
-            } else if "safe".starts_with(&w) || w.starts_with("safe") {
-                ps += pr;
-            }
-        }
-        (ps + pu > 0.0).then(|| ps / (ps + pu))
-    });
-    Ok(Verdict { safe, p, reason, ms: 0 })
 }
 
 /// Before a card: the judge's say. Ok(true) = run without asking (the panel got an `auto` event);
@@ -258,38 +181,6 @@ pub async fn test(cfg: JudgeConfig) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn answer(content: &str, lp: Option<Value>) -> Value {
-        json!({"choices": [{"message": {"content": content}, "logprobs": lp.map(|c| json!({"content": c}))}]})
-    }
-
-    #[test]
-    fn reads_word_reason_and_probability() {
-        let lp = json!([{"token": "safe", "logprob": -0.1, "top_logprobs": [
-            {"token": "safe", "logprob": (0.9f64).ln()}, {"token": "uns", "logprob": (0.1f64).ln()}]}]);
-        let v = read(&answer("safe: the user asked for it", Some(lp))).unwrap();
-        assert!(v.safe);
-        assert_eq!(v.reason, "the user asked for it");
-        assert!((v.p.unwrap() - 0.9).abs() < 1e-9);
-        assert!(v.allows(0.7) && !v.allows(0.95));
-    }
-
-    #[test]
-    fn without_logprobs_only_a_plain_safe_allows() {
-        let v = read(&answer("`unsafe`: not asked", None)).unwrap();
-        assert!(!v.safe && v.p.is_none() && !v.allows(0.5));
-        assert!(read(&answer("safe", None)).unwrap().allows(0.99));
-        assert!(read(&answer("maybe", None)).is_err());
-    }
-
-    #[test]
-    fn skips_a_backquote_token_before_the_word() {
-        let lp = json!([{"token": "`", "logprob": 0.0, "top_logprobs": []},
-                        {"token": "unsafe", "logprob": (0.6f64).ln(), "top_logprobs": [
-                            {"token": "unsafe", "logprob": (0.6f64).ln()}, {"token": "safe", "logprob": (0.2f64).ln()}]}]);
-        let v = read(&answer("`unsafe`: x", Some(lp))).unwrap();
-        assert!((v.p.unwrap() - 0.25).abs() < 1e-9);
-    }
 
     #[test]
     fn destructive_and_shell_writes_skip_the_judge() {

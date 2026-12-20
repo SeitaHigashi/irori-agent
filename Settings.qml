@@ -136,6 +136,9 @@ Column {
   FieldRow { title: "Base URL"; note: "OpenAI-compatible"; value: root.st?.editing.baseUrl ?? ""; onSaved: v => root.st.setProviderField("baseUrl", v.trim()) }
   FieldRow { title: "API key"; note: "Optional. Saved in the keyring (for this URL)"; secret: true; onSaved: v => root.st.saveKey(v) }
   FieldRow { title: "Vision model"; note: "Used when a turn has images. Empty: the chosen model"; value: root.st?.editing.visionModel ?? ""; onSaved: v => root.st.setProviderField("visionModel", v.trim()) }
+  FieldRow { title: "Decision models"; note: "Ids for the auto-approval judge, space separated. Fetch list finds them where the server says (OpenRouter, llama-swap)"
+    value: (root.st?.editing.decision ?? []).join(" ")
+    onSaved: v => root.st.setProviderField("decision", v.split(/[\s,]+/).filter(w => w)) }
   Row {
     width: root.width; height: 34; spacing: 6
     Btn { anchors.verticalCenter: parent.verticalCenter; width: 90; text: "Fetch list"; onClicked: root.st.check() }
@@ -263,7 +266,7 @@ Column {
     id: jrow
     property bool open: false
     width: root.width; height: Math.max(48, jlab.implicitHeight + 12); spacing: 10
-    Label { id: jlab; title: "Judge model"; note: "Decision models only (d1-2b, jeff, laya on llama-swap), found by Fetch list. ~0.2 s per call"; anchors.verticalCenter: parent.verticalCenter }
+    Label { id: jlab; title: "Judge model"; note: "Decision models only (d1-2b, Jeff, TypeSafe Jev): Fetch list, or the provider Decision models row"; anchors.verticalCenter: parent.verticalCenter }
     Rectangle {
       anchors.verticalCenter: parent.verticalCenter
       width: Math.min(jt.implicitWidth + 20, root.width - 180); height: 26; radius: 7

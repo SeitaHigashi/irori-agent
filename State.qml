@@ -122,7 +122,7 @@ QtObject {
   // the edited provider's models for the settings list: fetched ones plus switched-on ones not in it
   function modelRows(query, onOnly) {
     const on = (editing.models ?? []).map(m => m.id);
-    const dec = catalogs["@decision"]?.[editing.name] ?? [];   // decision models judge only, never chat
+    const dec = decisionIds(editing);   // decision models judge only, never chat
     let ids = on.concat((catalogs[editing.name] ?? []).filter(id => !on.includes(id) && !dec.includes(id)));
     if (onOnly) ids = on;
     const words = query.toLowerCase().split(/\s+/).filter(w => w);
@@ -149,17 +149,21 @@ QtObject {
   // Auto-approval (design doc "判定モデルによる自動許可"): a judge model decides before a confirm card.
   readonly property bool autoApprove: api.settings.autoApprove ?? false
   readonly property var judgeRef: api.settings.judgeModel ?? null          // {provider, id}; null = same as chat
-  // judge candidates: only decision models (d1-2b on llama-swap: typed answers on /v1/systemone, no chat),
-  // as Fetch list found them; chat LLMs are never offered (Seita 2026-12-20)
+  // judge candidates: only decision models (typed answers on <base>/systemone, no chat); chat LLMs are never
+  // offered (Seita 2026-12-20). Found by Fetch list (`/models` output_modalities "decisions": OpenRouter,
+  // llama-swap v262+) or marked by hand per provider (`decision`: ids) for servers that don't say.
+  function decisionIds(p) {
+    const found = catalogs["@decision"]?.[p.name] ?? [];
+    return found.concat((p.decision ?? []).filter(id => !found.includes(id)));
+  }
   readonly property var judgeModels: providers.reduce((all, p) =>
-    all.concat((catalogs["@decision"]?.[p.name] ?? []).map(id => ({ provider: p.name, id: id, baseUrl: p.baseUrl ?? "" }))), [])
+    all.concat(decisionIds(p).map(id => ({ provider: p.name, id: id, baseUrl: p.baseUrl ?? "" }))), [])
   readonly property var judgeModel: (judgeRef && judgeModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? judgeModels[0] ?? null
-  readonly property string judgeLogprobs: "off"   // decision models give probabilities themselves
   readonly property int judgeThreshold: api.settings.judgeThreshold ?? 70        // % of P(safe), 50..99
   property string judgeStatus: ""
   function judgeConfig(key) {
     return { enabled: autoApprove && !!judgeModel, base_url: judgeModel?.baseUrl ?? "", model: judgeModel?.id ?? "", api_key: key || null,
-             logprobs: judgeLogprobs, threshold: judgeThreshold / 100 };
+             threshold: judgeThreshold / 100 };
   }
 
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"

@@ -625,9 +625,14 @@ async fn main_inner() -> Result<()> {
     }
 }
 
-/// Decision models (typed answers on /v1/systemone, no chat): llama-swap names them "... (decision)".
+/// Decision models (typed answers on /systemone, no chat): OpenRouter and llama-swap (v262+) list
+/// them with `architecture.output_modalities` holding "decisions".
 fn decision_ids(models: &[Value]) -> Vec<&str> {
-    models.iter().filter(|m| m["name"].as_str().is_some_and(|n| n.to_lowercase().contains("(decision)"))).filter_map(|m| m["id"].as_str()).collect()
+    models
+        .iter()
+        .filter(|m| m["architecture"]["output_modalities"].as_array().is_some_and(|o| o.iter().any(|x| x == "decisions")))
+        .filter_map(|m| m["id"].as_str())
+        .collect()
 }
 
 /// Per model, what OpenRouter says about reasoning: {id: {efforts: [low..high] | null, default, mandatory}};
@@ -686,8 +691,13 @@ mod tests {
 
     #[test]
     fn decision_models_by_name() {
-        let m = vec![json!({"id": "d1-2b", "name": "d1-2B (decision)"}), json!({"id": "chat", "name": "Qwen4"}), json!({"id": "x"})];
-        assert_eq!(decision_ids(&m), vec!["d1-2b"]);
+        let m = vec![
+            json!({"id": "d1-2b", "name": "d1-2B (decision)", "architecture": {"output_modalities": ["decisions"]}}),
+            json!({"id": "typesafe/jev-1.16", "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["decisions"]}}),
+            json!({"id": "chat", "architecture": {"output_modalities": ["text"]}}),
+            json!({"id": "laya", "name": "Laya (decision)"}),
+        ];
+        assert_eq!(decision_ids(&m), vec!["d1-2b", "typesafe/jev-1.16"]);
     }
 
     #[test]
