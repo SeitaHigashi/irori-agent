@@ -80,11 +80,10 @@ searchable. The chip under the input lists the switched-on models of all provide
 choice); Ctrl+P steps to the next. Older `profiles` (or the flat `baseUrl` / `model` keys) read as one provider each.
 
 Auto approval (off by default; settings `autoApprove`, chip "Auto" / Ctrl+A in the panel): a call that would show a
-confirm card first goes to a judge model (`judgeModel`, default the chat's; any model of a provider's fetched list. A
-decision model such as llama-swap's `d1-2b` is asked on `/upstream/<id>/v1/systemone`, ~0.2 s), which sees only the user's messages and
-the call and answers `safe` or `unsafe`. With logprobs (`judgeLogprobs` auto/on/off) the call runs when P(safe) ≥
-`judgeThreshold` (default 70%); without them only on a plain `safe`. Unsafe, errors and waits over 10 s show the card.
-Destructive tools and shell commands that write always ask.
+confirm card first goes to a judge model (`judgeModel`): a decision model only (llama-swap names them
+"... (decision)", e.g. `d1-2b`; Fetch list finds them, and they can't be switched on for chat). It sees only the user's
+messages and the call, is asked on `/upstream/<id>/v1/systemone` (~0.2 s), and the call runs when P(safe) ≥
+`judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Destructive tools and shell commands that write always ask.
 
 Keys: an API key is optional (local servers need none). Save it from the panel's settings (Secret
 Service, per base URL), or `secret-tool store --label="irori AI" service irori-ai url <base URL>`;

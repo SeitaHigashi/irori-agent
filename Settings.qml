@@ -263,18 +263,18 @@ Column {
     id: jrow
     property bool open: false
     width: root.width; height: Math.max(48, jlab.implicitHeight + 12); spacing: 10
-    Label { id: jlab; title: "Judge model"; note: "Any model a provider offers (Fetch list). Decision models such as d1-2b answer in ~0.2 s"; anchors.verticalCenter: parent.verticalCenter }
+    Label { id: jlab; title: "Judge model"; note: "Decision models only (d1-2b, jeff, laya on llama-swap), found by Fetch list. ~0.2 s per call"; anchors.verticalCenter: parent.verticalCenter }
     Rectangle {
       anchors.verticalCenter: parent.verticalCenter
       width: Math.min(jt.implicitWidth + 20, root.width - 180); height: 26; radius: 7
       color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, jma.containsMouse || jrow.open ? 0.2 : 0.12)
       Text { id: jt; x: 10; width: parent.width - 20; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
-        text: (root.st?.judgeSame ?? true ? "Same as chat (" + (root.st?.model ?? "") + ")" : root.st.judgeModel.id + " · " + root.st.judgeModel.provider) + (jrow.open ? " ▴" : " ▾")
+        text: (root.st?.judgeModel ? root.st.judgeModel.id + " · " + root.st.judgeModel.provider : "No decision model") + (jrow.open ? " ▴" : " ▾")
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: jma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { jrow.open = !jrow.open; jq.text = ""; } }
     }
   }
-  Column {   // the judge model list: same models as the chat chip, by provider, with a filter
+  Column {   // the judge model list: the decision models of all providers, with a filter
     id: jlist
     visible: jrow.open
     x: 180; width: root.width - 180
@@ -293,27 +293,18 @@ Column {
         Text { visible: !jq.text; text: "Search models"; font: jq.font; color: root.t.fgDim }
       }
     }
-    JItem { label: "Same as chat"; sub: root.st?.model ?? ""; chosen: root.st?.judgeRef == null
-      onPicked: { root.api.set("judgeModel", null); jrow.open = false; } }
     Repeater {
       model: jlist.shown
       delegate: JItem {
         required property var modelData
         label: modelData.id
-        sub: modelData.provider + (root.st?.judgeHasLp(modelData) ? " · logprobs" : "")
-        chosen: root.st?.judgeRef?.provider === modelData.provider && root.st?.judgeRef?.id === modelData.id
+        sub: modelData.provider
+        chosen: root.st?.judgeModel?.provider === modelData.provider && root.st?.judgeModel?.id === modelData.id
         onPicked: { root.api.set("judgeModel", { provider: modelData.provider, id: modelData.id }); jrow.open = false; }
       }
     }
   }
-  Row {
-    width: root.width; height: Math.max(44, plab.implicitHeight + 12); spacing: 10
-    Label { id: plab; title: "Use probabilities"; note: "logprobs. Auto: falls back when the server sends none. Off: only a plain \"safe\""; anchors.verticalCenter: parent.verticalCenter }
-    Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.judgeLogprobs ?? "auto"
-      options: [{ l: "Auto", v: "auto" }, { l: "On", v: "on" }, { l: "Off", v: "off" }]
-      onPicked: v => root.api.set("judgeLogprobs", v) }
-  }
-  FieldRow { visible: (root.st?.judgeLogprobs ?? "auto") !== "off"
+  FieldRow {
     title: "Allow when safe ≥"; note: "Percent, 50-99"; mono: false
     value: String(root.st?.judgeThreshold ?? 70)
     onSaved: v => { const n = parseInt(v); if (n) root.api.set("judgeThreshold", Math.max(50, Math.min(99, n))); } }

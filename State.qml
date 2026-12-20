@@ -122,7 +122,8 @@ QtObject {
   // the edited provider's models for the settings list: fetched ones plus switched-on ones not in it
   function modelRows(query, onOnly) {
     const on = (editing.models ?? []).map(m => m.id);
-    let ids = on.concat((catalogs[editing.name] ?? []).filter(id => !on.includes(id)));
+    const dec = catalogs["@decision"]?.[editing.name] ?? [];   // decision models judge only, never chat
+    let ids = on.concat((catalogs[editing.name] ?? []).filter(id => !on.includes(id) && !dec.includes(id)));
     if (onOnly) ids = on;
     const words = query.toLowerCase().split(/\s+/).filter(w => w);
     return ids.filter(id => words.every(w => id.toLowerCase().includes(w)));
@@ -148,22 +149,16 @@ QtObject {
   // Auto-approval (design doc "判定モデルによる自動許可"): a judge model decides before a confirm card.
   readonly property bool autoApprove: api.settings.autoApprove ?? false
   readonly property var judgeRef: api.settings.judgeModel ?? null          // {provider, id}; null = same as chat
-  // judge candidates: every model each provider offers (fetched list + switched-on ones), so a decision model
-  // (d1-2b on llama-swap: no chat, only /v1/systemone) can judge without showing up in the chat chip
-  readonly property var judgeModels: providers.reduce((all, p) => {
-    const on = (p.models ?? []).map(m => m.id);
-    const ids = on.concat((catalogs[p.name] ?? []).filter(id => !on.includes(id)));
-    return all.concat(ids.map(id => ({ provider: p.name, id: id, baseUrl: p.baseUrl ?? "" })));
-  }, [])
-  readonly property var judgeModel: (judgeRef && judgeModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? active
-  readonly property bool judgeSame: !judgeRef || !judgeModels.some(m => m.provider === judgeRef.provider && m.id === judgeRef.id)
-  readonly property string judgeLogprobs: api.settings.judgeLogprobs ?? "auto"   // auto | on | off
+  // judge candidates: only decision models (d1-2b on llama-swap: typed answers on /v1/systemone, no chat),
+  // as Fetch list found them; chat LLMs are never offered (Seita 2026-12-20)
+  readonly property var judgeModels: providers.reduce((all, p) =>
+    all.concat((catalogs["@decision"]?.[p.name] ?? []).map(id => ({ provider: p.name, id: id, baseUrl: p.baseUrl ?? "" }))), [])
+  readonly property var judgeModel: (judgeRef && judgeModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? judgeModels[0] ?? null
+  readonly property string judgeLogprobs: "off"   // decision models give probabilities themselves
   readonly property int judgeThreshold: api.settings.judgeThreshold ?? 70        // % of P(safe), 50..99
-  // models that sent probabilities in Check now, "provider/id" -> true (a cache, like catalogs)
-  function judgeHasLp(m) { return !!catalogs["@logprobs"]?.[m.provider + "/" + m.id]; }
   property string judgeStatus: ""
   function judgeConfig(key) {
-    return { enabled: autoApprove, base_url: judgeModel.baseUrl, model: judgeModel.id, api_key: key || null,
+    return { enabled: autoApprove && !!judgeModel, base_url: judgeModel?.baseUrl ?? "", model: judgeModel?.id ?? "", api_key: key || null,
              logprobs: judgeLogprobs, threshold: judgeThreshold / 100 };
   }
 
@@ -314,7 +309,7 @@ QtObject {
   function startTurn(key) {
     if (!pending) { busy = false; return; }
     turnKey = key;
-    if (autoApprove && keyUrl(judgeModel.baseUrl) !== keyUrl(baseUrl)) {
+    if (autoApprove && judgeModel && keyUrl(judgeModel.baseUrl) !== keyUrl(baseUrl)) {
       judgeKeyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(judgeModel.baseUrl)];
       judgeKeyLookup.running = true;
       return;
@@ -599,7 +594,8 @@ QtObject {
       const err = checkErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 120);
       if (j?.models) {
         const c = Object.assign({}, s.catalogs); c[checkProc.provider] = j.models.slice().sort();
-        c["@reasoning"] = Object.assign({}, c["@reasoning"], { [checkProc.provider]: j.reasoning ?? {} }); s.catalogs = c; s.saveCatalogs();
+        c["@reasoning"] = Object.assign({}, c["@reasoning"], { [checkProc.provider]: j.reasoning ?? {} });
+        c["@decision"] = Object.assign({}, c["@decision"], { [checkProc.provider]: j.decision ?? [] }); s.catalogs = c; s.saveCatalogs();
       }
       s.status = j?.models ? "Connected · " + j.models.length + " models · " + key
                            : "Cannot connect · " + key + (err ? " · " + err : "");
@@ -609,6 +605,7 @@ QtObject {
   // Check now for the judge: one sample call through `judge-test`; remembers whether logprobs came back
   function setAutoApprove(on) { api.set("autoApprove", on); }
   function judgeCheck() {
+    if (!judgeModel) { judgeStatus = "No decision model: Fetch list on a provider that has one"; return; }
     judgeStatus = "Checking…";
     judgeCk.out = "";
     judgeCk.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(judgeModel.baseUrl)];
@@ -639,8 +636,6 @@ QtObject {
       let j = null;
       try { j = JSON.parse(judgeOut.text); } catch (x) {}
       if (!j) { s.judgeStatus = "Failed · " + judgeErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 140); return; }
-      const c = Object.assign({}, s.catalogs); c["@logprobs"] = Object.assign({}, c["@logprobs"], { [judgeProc.who]: j.p !== null && j.p !== undefined });
-      s.catalogs = c; s.saveCatalogs();
       s.judgeStatus = (j.safe ? "safe" : "unsafe") + (j.p !== null && j.p !== undefined ? " " + Math.round(j.p * 100) + "%" : " (no logprobs)")
         + " · " + (j.ms / 1000).toFixed(1) + " s";
     }
