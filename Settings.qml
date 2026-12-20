@@ -178,10 +178,10 @@ Column {
       Text { x: 40; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 40 - 80; elide: Text.ElideMiddle
         text: mr.modelData; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: mr.on ? root.t.fg : root.t.fgDim }
       Btn {   // reasoning effort: click to step through
-        visible: mr.on
+        visible: mr.on && steps.length > 0
         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: 74
-        readonly property var steps: ["", "low", "medium", "high"]
-        text: (mr.eff || "effort off") + " ▾"
+        readonly property var steps: root.st.effortSteps(mr.modelData)   // from the provider's /models when it says
+        text: (mr.eff || "effort off") + (steps.length > 1 ? " ▾" : "")
         onClicked: root.st.setModelEffort(mr.modelData, steps[(steps.indexOf(mr.eff) + 1) % steps.length])
       }
     }

@@ -602,11 +602,37 @@ async fn main_inner() -> Result<()> {
             let cfg = cli_config(&args)?;
             let mut llm = OpenAiLlm::new(&cfg.base_url, &cfg.model)?;
             llm.api_key = cfg.api_key.filter(|k| !k.is_empty());
-            print(&json!({"models": llm.models().await?}));
+            let info = llm.models_info().await?;
+            print(&json!({"models": info.iter().filter_map(|m| m["id"].as_str()).collect::<Vec<_>>(), "reasoning": reasoning_info(&info)}));
             Ok(())
         }
         _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models   [--config JSON]"),
     }
+}
+
+/// Per model, what OpenRouter says about reasoning: {id: {efforts: [low..high] | null, default, mandatory}};
+/// a model without a `reasoning` entry doesn't reason ({efforts: []}). Servers without the field at all
+/// (llama-swap, llama.cpp) give an empty map, and the panel keeps its fixed list.
+fn reasoning_info(models: &[Value]) -> Value {
+    if !models.iter().any(|m| m.get("reasoning").is_some()) {
+        return json!({});
+    }
+    let map = models.iter().filter_map(|m| {
+        let id = m["id"].as_str()?;
+        let r = &m["reasoning"];
+        let v = if r.is_object() {
+            let efforts = r["supported_efforts"].as_array().map(|a| {
+                let mut a: Vec<&str> = a.iter().filter_map(Value::as_str).filter(|e| *e != "none").collect();
+                a.reverse(); // OpenRouter lists them high first
+                a
+            });
+            json!({"efforts": efforts, "default": r["default_effort"], "mandatory": r["mandatory"].as_bool().unwrap_or(false)})
+        } else {
+            json!({"efforts": []})
+        };
+        Some((id.to_string(), v))
+    });
+    Value::Object(map.collect())
 }
 
 fn main() {
@@ -625,6 +651,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_info_reads_openrouter() {
+        let m = vec![
+            json!({"id": "a", "reasoning": {"supported_efforts": ["high", "medium", "low", "none"], "default_effort": "medium", "mandatory": true}}),
+            json!({"id": "b"}),
+        ];
+        let r = reasoning_info(&m);
+        assert_eq!(r["a"], json!({"efforts": ["low", "medium", "high"], "default": "medium", "mandatory": true}));
+        assert_eq!(r["b"]["efforts"], json!([]));
+        assert_eq!(reasoning_info(&[json!({"id": "x"})]), json!({}));
+    }
 
     #[test]
     fn config_defaults_and_partial_json() {
