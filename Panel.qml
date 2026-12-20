@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 
 // The AI panel: chat, history and settings in one column (design: docs in the irori AI design doc).
 // Keys (input focused): Enter send, Shift+Enter newline, Esc stop / close, Ctrl+N new, Ctrl+O history,
@@ -94,7 +95,16 @@ Column {
     id: flick
     visible: root.view === "chat"
     width: parent.width
-    height: 460
+    // Starts at 460 and grows with the conversation down to the screen's bottom (16px margin), then scrolls.
+    // Above the panel: the island row, the pin strip and the panel padding; below it: padding + margin.
+    readonly property real others: {
+      let h = 0;
+      for (const c of root.children) if (c !== flick && c.visible && c.height > 0) h += c.height + root.spacing;
+      return h;
+    }
+    readonly property real maxH: Screen.height > 0
+      ? Screen.height - ((root.t.islandHeight ?? 40) + 1 + 24 + 14) - 14 - 16 - others : 460
+    height: Math.max(Math.min(460, maxH), Math.min(contentHeight, maxH))
     clip: true
     contentHeight: msgs.implicitHeight
     boundsBehavior: Flickable.StopAtBounds
