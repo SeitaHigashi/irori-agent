@@ -240,7 +240,7 @@ QtObject {
 
   function config(key, brave) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
-      system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode,
+      system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode, max_steps: maxSteps,
       shell: shell, shell_allow: shellAllow };
   }
 
