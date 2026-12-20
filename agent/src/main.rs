@@ -498,7 +498,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         auto: false.into(),
     };
 
-    let max_steps = cfg.max_steps.clamp(1, 30);
+    let max_steps = cfg.max_steps.clamp(1, 40);
     let mut panel = Panel::new(io.clone(), max_steps, cfg.shell_allow.clone());
     panel.step();
     let mut turn = Turn { looks: 0, images: !req.attachments.is_empty() };
