@@ -222,7 +222,7 @@ Column {
   Component {
     id: groupC
     Column {
-      id: gc
+      id: grp
       readonly property var it: parent?.it ?? ({})
       readonly property var rows: it.rows ?? []
       readonly property string key: rows[0]?.id ?? ""
@@ -232,32 +232,32 @@ Column {
       readonly property bool running: rows.some(r => r.ok === undefined)
       width: parent?.width ?? 0
       Item {
-        visible: gc.rows.length > 1
-        width: gc.width
+        visible: grp.rows.length > 1
+        width: grp.width
         height: visible ? Math.max(24, root.body * 2) : 0
         Text {
           id: gm
           anchors.verticalCenter: parent.verticalCenter
-          text: gc.running ? "…" : gc.failed ? "✕" : "✓"
-          color: gc.failed ? root.warn : root.t.accent
+          text: grp.running ? "…" : grp.failed ? "✕" : "✓"
+          color: grp.failed ? root.warn : root.t.accent
           font.pixelSize: root.body
         }
         Text {
           x: gm.width + 8
           anchors.verticalCenter: parent.verticalCenter
-          text: gc.rows.length + " tool calls" + (gc.inner ? " · " + gc.inner + " in code" : "") + (gc.failed ? " · " + gc.failed + " failed" : "")
-            + (gc.open ? "  ▾" : "  ▸")
+          text: grp.rows.length + " tool calls" + (grp.inner ? " · " + grp.inner + " in code" : "") + (grp.failed ? " · " + grp.failed + " failed" : "")
+            + (grp.open ? "  ▾" : "  ▸")
           font.family: root.t.font; font.pixelSize: root.body; font.weight: Font.Medium; color: root.t.fg
         }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor   // allow-raw: group header toggle
-          onClicked: { const o = Object.assign({}, root.openGroups); o[gc.key] = !o[gc.key]; root.openGroups = o; } }
+          onClicked: { const o = Object.assign({}, root.openGroups); o[grp.key] = !o[grp.key]; root.openGroups = o; } }
       }
       Repeater {
-        model: gc.open ? gc.rows : gc.rows.slice(-2)
+        model: grp.open ? grp.rows : grp.rows.slice(-2)
         delegate: Loader {
           required property var modelData
           property var it: modelData
-          width: gc.width
+          width: grp.width
           sourceComponent: toolC
         }
       }
