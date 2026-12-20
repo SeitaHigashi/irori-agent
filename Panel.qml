@@ -442,7 +442,16 @@ Column {
       MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
         onClicked: { root.profMenu = !root.profMenu; if (root.profMenu && (root.st?.chatModels.length ?? 0) > 5) pq.forceActiveFocus(); } }
     }
-    Small { width: parent.width - kh.implicitWidth - chip.width - 16; elide: Text.ElideRight; wrapMode: Text.NoWrap
+    Rectangle {   // the active model's reasoning effort; click for the next one it supports
+      id: effBtn
+      visible: !!root.st?.model && (root.st?.activeSteps.length ?? 0) > 0
+      width: visible ? et.implicitWidth + 16 : 0; height: 22; radius: 7
+      color: ema.containsMouse ? root.ink(0.12) : root.ink(0.06)
+      Text { id: et; anchors.centerIn: parent; text: (root.st?.effort || "effort off") + ((root.st?.activeSteps.length ?? 0) > 1 ? " ↻" : "")
+        font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
+      MouseArea { id: ema; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.st.nextEffort() }
+    }
+    Small { width: parent.width - kh.implicitWidth - chip.width - (effBtn.visible ? effBtn.width + 8 : 0) - 16; elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
       text: (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
     Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc to stop" : "Enter send · Esc close" }
