@@ -612,7 +612,8 @@ async fn main_inner() -> Result<()> {
             let mut llm = OpenAiLlm::new(&cfg.base_url, &cfg.model)?;
             llm.api_key = cfg.api_key.filter(|k| !k.is_empty());
             let info = llm.models_info().await?;
-            print(&json!({"models": info.iter().filter_map(|m| m["id"].as_str()).collect::<Vec<_>>(), "reasoning": reasoning_info(&info)}));
+            print(&json!({"models": info.iter().filter_map(|m| m["id"].as_str()).collect::<Vec<_>>(), "reasoning": reasoning_info(&info),
+                          "decision": decision_ids(&info)}));
             Ok(())
         }
         "judge-test" => {
@@ -622,6 +623,11 @@ async fn main_inner() -> Result<()> {
         }
         _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models | judge-test   [--config JSON]"),
     }
+}
+
+/// Decision models (typed answers on /v1/systemone, no chat): llama-swap names them "... (decision)".
+fn decision_ids(models: &[Value]) -> Vec<&str> {
+    models.iter().filter(|m| m["name"].as_str().is_some_and(|n| n.to_lowercase().contains("(decision)"))).filter_map(|m| m["id"].as_str()).collect()
 }
 
 /// Per model, what OpenRouter says about reasoning: {id: {efforts: [low..high] | null, default, mandatory}};
@@ -676,6 +682,12 @@ mod tests {
         assert_eq!(r["a"], json!({"efforts": ["low", "medium", "high"], "default": "medium", "mandatory": true}));
         assert_eq!(r["b"]["efforts"], json!([]));
         assert_eq!(reasoning_info(&[json!({"id": "x"})]), json!({}));
+    }
+
+    #[test]
+    fn decision_models_by_name() {
+        let m = vec![json!({"id": "d1-2b", "name": "d1-2B (decision)"}), json!({"id": "chat", "name": "Qwen4"}), json!({"id": "x"})];
+        assert_eq!(decision_ids(&m), vec!["d1-2b"]);
     }
 
     #[test]
