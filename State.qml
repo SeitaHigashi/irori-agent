@@ -148,8 +148,15 @@ QtObject {
   // Auto-approval (design doc "判定モデルによる自動許可"): a judge model decides before a confirm card.
   readonly property bool autoApprove: api.settings.autoApprove ?? false
   readonly property var judgeRef: api.settings.judgeModel ?? null          // {provider, id}; null = same as chat
-  readonly property var judgeModel: (judgeRef && chatModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? active
-  readonly property bool judgeSame: !judgeRef || judgeModel === active
+  // judge candidates: every model each provider offers (fetched list + switched-on ones), so a decision model
+  // (d1-2b on llama-swap: no chat, only /v1/systemone) can judge without showing up in the chat chip
+  readonly property var judgeModels: providers.reduce((all, p) => {
+    const on = (p.models ?? []).map(m => m.id);
+    const ids = on.concat((catalogs[p.name] ?? []).filter(id => !on.includes(id)));
+    return all.concat(ids.map(id => ({ provider: p.name, id: id, baseUrl: p.baseUrl ?? "" })));
+  }, [])
+  readonly property var judgeModel: (judgeRef && judgeModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? active
+  readonly property bool judgeSame: !judgeRef || !judgeModels.some(m => m.provider === judgeRef.provider && m.id === judgeRef.id)
   readonly property string judgeLogprobs: api.settings.judgeLogprobs ?? "auto"   // auto | on | off
   readonly property int judgeThreshold: api.settings.judgeThreshold ?? 70        // % of P(safe), 50..99
   // models that sent probabilities in Check now, "provider/id" -> true (a cache, like catalogs)

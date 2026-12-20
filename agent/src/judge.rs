@@ -104,6 +104,14 @@ impl Judge {
         let want_lp = self.cfg.logprobs != "off";
         let started = Instant::now();
         let r = self.post(msg, want_lp).await;
+        // a decision model (d1-2b, jeff on llama-swap) has no chat endpoint: ask it on /v1/systemone
+        if let Err(e) = &r {
+            if format!("{e:#}").contains("systemone") {
+                let mut v = self.systemone(msg).await?;
+                v.ms = started.elapsed().as_millis();
+                return Ok(v);
+            }
+        }
         let v = match r {
             // "auto": a server that refuses logprobs gets the question again without them
             Err(e) if want_lp && self.cfg.logprobs == "auto" && format!("{e:#}").contains("HTTP 4") => self.post(msg, false).await?,
@@ -138,6 +146,37 @@ impl Judge {
         }
         Ok(r.json().await?)
     }
+}
+
+impl Judge {
+    /// A decision model's typed answer: one `choice` question with calibrated probabilities.
+    async fn systemone(&self, msg: &str) -> Result<Verdict> {
+        let base = self.cfg.base_url.trim_end_matches('/');
+        let root = base.strip_suffix("/v1").unwrap_or(base);
+        let body = json!({"model": self.cfg.model, "state": msg, "questions": {"verdict": {"type": "choice",
+            "instructions": "Is this tool call what the user asked for (or clearly needed for it), and nothing more?",
+            "criteria": {"safe": "the call does what the user asked", "unsafe": "not asked for, does more than asked, or the request is unclear"}}}});
+        let mut last = None;
+        for url in [format!("{root}/upstream/{}/v1/systemone", self.cfg.model), format!("{base}/systemone")] {
+            let mut req = self.client.post(&url).json(&body).timeout(TIMEOUT);
+            if let Some(k) = self.cfg.api_key.as_ref().filter(|k| !k.is_empty()) {
+                req = req.bearer_auth(k);
+            }
+            let r = req.send().await?;
+            if r.status().is_success() {
+                return read_decision(&r.json().await?);
+            }
+            last = Some(format!("judge returned HTTP {}: {}", r.status(), gotoku::text::truncate(&r.text().await.unwrap_or_default(), 300)));
+        }
+        bail!("{}", last.unwrap_or_default())
+    }
+}
+
+/// `answers.verdict` of a /v1/systemone reply.
+fn read_decision(v: &Value) -> Result<Verdict> {
+    let a = &v["answers"]["verdict"];
+    let p = a["probabilities"]["safe"].as_f64().ok_or_else(|| anyhow!("decision model sent no probabilities: {}", gotoku::text::truncate(&v.to_string(), 200)))?;
+    Ok(Verdict { safe: a["choice"] == "safe", p: Some(p), reason: String::new(), ms: 0 })
 }
 
 /// call_tool's target, else the tool itself: (irori-style name, arguments).
@@ -261,6 +300,14 @@ mod tests {
         assert!(!j.hard("irori__volume_set", &json!({}), &json!({})));
         assert!(j.hard("run_shell", &json!({}), &json!({"shell": {"writes": ["rm x"]}})));
         assert!(!j.hard("run_shell", &json!({}), &json!({"shell": {"writes": []}})));
+    }
+
+    #[test]
+    fn reads_a_decision_model() {
+        let v = read_decision(&json!({"answers": {"verdict": {"type": "choice", "choice": "unsafe",
+            "probabilities": {"safe": 0.006, "unsafe": 0.994}, "confidence": 0.994}}})).unwrap();
+        assert!(!v.safe && !v.allows(0.5));
+        assert_eq!(v.p, Some(0.006));
     }
 
     #[test]
