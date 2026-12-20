@@ -114,6 +114,7 @@ QtObject {
   // How reply text appears: "char" one character at a time (catches up in ~1.5 s; servers such as
   // OpenRouter send a reply in one piece), "line" whole lines, "raw" as it arrives.
   readonly property int toolBudget: api.settings.toolBudget ?? 1500   // tokens for irori's tool definitions
+  readonly property int maxSteps: api.settings.maxSteps ?? 15   // model rounds per turn (Settings: 10..40)
   readonly property string toolMode: api.settings.toolMode ?? "auto"  // each | code | auto (code mode past the budget)
   readonly property string textMode: api.settings.textMode ?? "char"
   readonly property bool shell: api.settings.shell ?? true            // offer run_shell
