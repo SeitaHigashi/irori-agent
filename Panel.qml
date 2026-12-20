@@ -5,7 +5,7 @@ import QtQuick.Window
 // The AI panel: chat, history and settings in one column (design: docs in the irori AI design doc).
 // Keys (input focused): Enter send, Shift+Enter newline, Esc stop / close, Ctrl+N new, Ctrl+O history,
 // Ctrl+1 / Ctrl+2 attach the screen / the focused window, Ctrl+Y copy the last answer,
-// Ctrl+P next model (the chip at the bottom lists the switched-on models of all providers).
+// Ctrl+A auto-approval on/off, Ctrl+P next model (the chip at the bottom lists the switched-on models of all providers).
 // While a tool waits for approval: Enter runs it, Esc declines.
 // It exists only while open; the conversation lives in State.
 Column {
@@ -291,10 +291,19 @@ Column {
         }
         Text {
           anchors.verticalCenter: parent.verticalCenter
-          width: tc.width - 30 - tr.x - nm.implicitWidth
+          width: tc.width - 30 - tr.x - nm.implicitWidth - (jt.visible ? jt.width + 8 : 0)
           elide: Text.ElideRight
           text: tc.names[tc.it.name] ?? tc.it.name
           font.family: root.t.font; font.pixelSize: root.body; color: root.t.fgDim
+        }
+        Rectangle {   // the judge: looking, or let it run (auto NN%)
+          id: jt
+          visible: !!tc.it.judging || !!tc.it.judge
+          anchors.verticalCenter: parent.verticalCenter
+          width: visible ? jl.implicitWidth + 12 : 0; height: jl.implicitHeight + 2; radius: 5
+          color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.15)
+          Text { id: jl; anchors.centerIn: parent; color: root.t.accent; font.family: root.t.font; font.pixelSize: root.t.textXs
+            text: tc.it.judging ? "judging…" : "auto" + (tc.it.judge?.p != null ? " " + Math.round(tc.it.judge.p * 100) + "%" : "") }
         }
         Text { id: nm; anchors.verticalCenter: parent.verticalCenter; text: (tc.it.sub ? "└ " : "") + tc.it.name
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
@@ -357,6 +366,10 @@ Column {
             text: dc.it.name === "run_code" ? "Arguments · code" : dc.it.name === "run_shell" ? "Arguments · command" : "Arguments" }
           Btn { id: cp; anchors.right: parent.right; label: "Copy"; height: 24; onClicked: root.st.copyTool(dc.it) }
         }
+        Head { visible: !!dc.it.judge; width: dcol.width; wrapMode: Text.Wrap
+          text: "Auto-approved · judge: " + (dc.it.judge?.model ?? "") + (dc.it.judge?.p != null ? " (" + Math.round(dc.it.judge.p * 100) + "% safe)" : " (said safe)") }
+        Text { visible: !!dc.it.judge?.reason; width: dcol.width; wrapMode: Text.Wrap; text: dc.it.judge?.reason ?? ""
+          font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
         Mono { text: dc.argText || "(none)" }
         Head { text: "Result" + (dc.it.images ? " · image ×" + dc.it.images : "") }
         Mono { text: dc.it.ok === undefined ? "(running…)" : dc.resText || "(empty)"; color: dc.it.ok === false ? root.warn : root.t.fg }
@@ -427,6 +440,12 @@ Column {
       Text { text: ac.sh ? "Run this command?" : "Run this?"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
       Small { color: root.t.fg; font.family: root.t.mono
         text: ac.sh ? root.st.approval.command : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
+      Small {   // why the judge didn't let it through
+        readonly property var j: root.st?.approval?.judge ?? null
+        visible: !!j; color: root.warn
+        text: !j ? "" : j.error ? "Judge: " + j.error
+          : "Judge: " + (j.p != null ? Math.round(j.p * 100) + "% safe, below " + root.st.judgeThreshold + "%" : j.safe ? "safe" : "unsafe")
+            + (j.reason ? ". \"" + j.reason + "\"" : "") }
       Small { visible: (ac.sh?.writes ?? []).length > 0; color: root.t.fg
         text: "Changes files or the system: " + (ac.sh?.writes ?? []).join(", ") }
       Row {
@@ -590,7 +609,17 @@ Column {
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: ema; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.st.nextEffort() }
     }
-    Small { width: parent.width - kh.implicitWidth - chip.width - (effBtn.visible ? effBtn.width + 8 : 0) - 16; elide: Text.ElideRight; wrapMode: Text.NoWrap
+    Rectangle {   // auto-approval by the judge model (Ctrl+A); lit = on
+      id: autoBtn
+      width: at.implicitWidth + 16; height: 22; radius: 7
+      readonly property bool on: root.st?.autoApprove ?? false
+      color: on ? root.t.accent : ama.containsMouse ? root.ink(0.12) : root.ink(0.06)
+      Text { id: at; anchors.centerIn: parent; text: "Auto"
+        font.family: root.t.font; font.pixelSize: root.t.textXs; color: autoBtn.on ? (root.t.onAccent ?? "white") : root.t.fg }
+      MouseArea { id: ama; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: chip toggle
+        onClicked: root.st.setAutoApprove(!autoBtn.on) }
+    }
+    Small { width: parent.width - kh.implicitWidth - chip.width - (effBtn.visible ? effBtn.width + 8 : 0) - autoBtn.width - 24; elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
       text: (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
     Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc to stop" : "Enter send · Esc close" }
@@ -619,6 +648,7 @@ Column {
     case Qt.Key_2: st.attach("window"); e.accepted = true; break;
     case Qt.Key_Y: st.copyLast(); e.accepted = true; break;
     case Qt.Key_P: st.nextModel(); e.accepted = true; break;
+    case Qt.Key_A: st.setAutoApprove(!st.autoApprove); e.accepted = true; break;
     }
   }
 

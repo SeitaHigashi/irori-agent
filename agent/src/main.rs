@@ -7,6 +7,7 @@
 
 mod code;
 mod desktop;
+mod judge;
 mod proto;
 mod shell;
 mod sources;
@@ -70,6 +71,8 @@ struct Config {
     shell: bool,
     /// Programs run_shell runs without asking; None = shell::PRESET.
     shell_allow: Option<Vec<String>>,
+    /// Auto-approval by a judge model (off unless set).
+    judge: judge::JudgeConfig,
 }
 
 impl Default for Config {
@@ -92,6 +95,7 @@ impl Default for Config {
             tool_mode: "auto".into(),
             shell: true,
             shell_allow: None,
+            judge: Default::default(),
         }
     }
 }
@@ -208,11 +212,12 @@ struct Panel {
     max_steps: usize,
     /// run_shell's allow list, for the approval card.
     shell_allow: Option<Vec<String>>,
+    judge: Option<judge::Judge>,
 }
 
 impl Panel {
-    fn new(io: Io, max_steps: usize, shell_allow: Option<Vec<String>>) -> Self {
-        Self { io, shell_allow, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps }
+    fn new(io: Io, max_steps: usize, shell_allow: Option<Vec<String>>, judge: Option<judge::Judge>) -> Self {
+        Self { io, shell_allow, judge, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps }
     }
     /// The round about to start: the panel's status line shows it.
     fn step(&self) {
@@ -333,10 +338,7 @@ impl Hooks for Panel {
     async fn approve(&mut self, c: &ToolCall, args: &Value) -> bool {
         let mut ev = json!({"ev": "approve", "call": c.id, "name": c.function.name, "args": args});
         shell::card_into(&mut ev, &self.shell_allow, &c.function.name, args);
-        match self.io.ask(ev).await {
-            Ok(a) => a["ok"].as_bool().unwrap_or(false),
-            Err(_) => false,
-        }
+        judge::approve(&self.io, &self.judge, &c.id, &c.function.name, args, ev).await
     }
 }
 
@@ -412,6 +414,12 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
 
     // irori's tools (the panel lists them); how the model reaches them depends on tool_mode
     let defs = tools::fetch(io).await;
+    let judge = cfg.judge.enabled.then(|| {
+        let mut said: Vec<String> = store.history(&conv, cfg.history).unwrap_or_default().iter()
+            .filter(|m| m.role == "user").filter_map(|m| match &m.content { Some(Content::Text(t)) => Some(t.clone()), _ => None }).collect();
+        said.push(req.text.clone());
+        judge::Judge::new(cfg.judge.clone(), said, defs.clone())
+    });
     let own = {
         let mut v = gotoku::web::tools(Arc::new(Web::new(cfg.brave_key.clone().filter(|k| !k.is_empty()), "irori-agent/0.1")?));
         v.extend(gotoku::memory::tools(MemoryScope {
@@ -452,6 +460,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         ));
         let mut rc = code::RunCode::new(io.clone(), catalog);
         rc.shell_allow = cfg.shell_allow.clone();
+        rc.judge = judge.clone();
         tools.add(rc);
     } else {
         let irori = tools::select(io, defs, &req.text, cfg.tool_budget);
@@ -499,7 +508,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     };
 
     let max_steps = cfg.max_steps.clamp(1, 40);
-    let mut panel = Panel::new(io.clone(), max_steps, cfg.shell_allow.clone());
+    let mut panel = Panel::new(io.clone(), max_steps, cfg.shell_allow.clone(), judge);
     panel.step();
     let mut turn = Turn { looks: 0, images: !req.attachments.is_empty() };
     let lc = LoopConfig {
@@ -606,7 +615,12 @@ async fn main_inner() -> Result<()> {
             print(&json!({"models": info.iter().filter_map(|m| m["id"].as_str()).collect::<Vec<_>>(), "reasoning": reasoning_info(&info)}));
             Ok(())
         }
-        _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models   [--config JSON]"),
+        "judge-test" => {
+            let cfg = cli_config(&args)?;
+            print(&judge::test(cfg.judge).await?);
+            Ok(())
+        }
+        _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models | judge-test   [--config JSON]"),
     }
 }
 
