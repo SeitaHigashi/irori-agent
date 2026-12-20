@@ -248,8 +248,8 @@ Column {
 
   Section { text: "Auto approval" }
   Row {
-    width: root.width; height: 48; spacing: 10
-    Label { title: "Auto-approve with a judge model"; note: "Calls that would ask go to the judge first. Locking, power and shell writes always ask"; width: root.width - 60; anchors.verticalCenter: parent.verticalCenter }
+    width: root.width; height: Math.max(48, alab.implicitHeight + 12); spacing: 10
+    Label { id: alab; title: "Auto-approve with a judge model"; note: "Calls that would ask go to the judge first. Locking, power and shell writes always ask"; width: root.width - 60; anchors.verticalCenter: parent.verticalCenter }
     Rectangle {
       readonly property bool on: root.st?.autoApprove ?? false
       anchors.verticalCenter: parent.verticalCenter
@@ -262,8 +262,8 @@ Column {
   Row {
     id: jrow
     property bool open: false
-    width: root.width; height: 48; spacing: 10
-    Label { title: "Judge model"; note: "Any model a provider offers (Fetch list). Decision models such as d1-2b answer in ~0.2 s"; anchors.verticalCenter: parent.verticalCenter }
+    width: root.width; height: Math.max(48, jlab.implicitHeight + 12); spacing: 10
+    Label { id: jlab; title: "Judge model"; note: "Any model a provider offers (Fetch list). Decision models such as d1-2b answer in ~0.2 s"; anchors.verticalCenter: parent.verticalCenter }
     Rectangle {
       anchors.verticalCenter: parent.verticalCenter
       width: Math.min(jt.implicitWidth + 20, root.width - 180); height: 26; radius: 7
@@ -307,8 +307,8 @@ Column {
     }
   }
   Row {
-    width: root.width; height: 44; spacing: 10
-    Label { title: "Use probabilities"; note: "logprobs. Auto: falls back when the server sends none. Off: only a plain \"safe\""; anchors.verticalCenter: parent.verticalCenter }
+    width: root.width; height: Math.max(44, plab.implicitHeight + 12); spacing: 10
+    Label { id: plab; title: "Use probabilities"; note: "logprobs. Auto: falls back when the server sends none. Off: only a plain \"safe\""; anchors.verticalCenter: parent.verticalCenter }
     Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.judgeLogprobs ?? "auto"
       options: [{ l: "Auto", v: "auto" }, { l: "On", v: "on" }, { l: "Off", v: "off" }]
       onPicked: v => root.api.set("judgeLogprobs", v) }
