@@ -254,7 +254,15 @@ Column {
       readonly property string argText: it.name === "run_code" && typeof argv?.code === "string" ? argv.code
         : it.name === "run_shell" && typeof argv?.command === "string" ? "$ " + argv.command + (argv.cwd ? "\n(in " + argv.cwd + ")" : "")
         : pretty(it.args)
-      readonly property var lines: pretty(it.result).split("\n")
+      // run_code's console output is one escaped string in the JSON: show it as the lines it printed
+      function resultText(s) {
+        let v = null;
+        try { v = JSON.parse(s); } catch (x) { return pretty(s); }
+        if (typeof v?.log !== "string") return pretty(s);
+        const rest = Object.assign({}, v); delete rest.log;
+        return v.log.replace(/\n$/, "") + (Object.keys(rest).length ? "\n" + JSON.stringify(rest, null, 2) : "");
+      }
+      readonly property var lines: resultText(it.result).split("\n")
       readonly property bool long: lines.length > 12
       readonly property string resText: all || !long ? lines.join("\n") : lines.slice(0, 12).join("\n")
       width: parent?.width ?? 0
