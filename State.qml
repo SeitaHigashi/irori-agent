@@ -39,6 +39,11 @@ QtObject {
   readonly property string visionModel: active.visionModel
   readonly property string effort: active.effort
 
+  // the chat's effort button: next of the active model's steps
+  readonly property var activeSteps: effortSteps(model, providerName)
+  function nextEffort() {
+    if (activeSteps.length > 1) setModelEffort(model, activeSteps[(activeSteps.indexOf(effort) + 1) % activeSteps.length], providerName);
+  }
   function useModel(provider, id) { api.set("current", { provider: provider, id: id }); }
   function nextModel() {
     if (!chatModels.length) return;
@@ -89,10 +94,10 @@ QtObject {
   }
   // What the provider's /models said about a model's reasoning (OpenRouter only; see `models` in the CLI):
   // {efforts: [low..high] | null, default, mandatory}, or undefined when the server doesn't say.
-  function reasoningOf(id) { return catalogs["@reasoning"]?.[editing.name]?.[id]; }
+  function reasoningOf(id, prov) { return catalogs["@reasoning"]?.[prov ?? editing.name]?.[id]; }
   // The efforts the settings row steps through; "" = off (send none). [] = the model doesn't reason.
-  function effortSteps(id) {
-    const r = reasoningOf(id);
+  function effortSteps(id, prov) {
+    const r = reasoningOf(id, prov);
     if (!r) return ["", "low", "medium", "high"];
     if (r.efforts?.length === 0) return [];
     return (r.mandatory ? [] : [""]).concat(r.efforts ?? ["low", "medium", "high"]);
@@ -102,8 +107,8 @@ QtObject {
     if (!r) return "low";
     return steps.includes(r.default) ? r.default : steps.includes("low") ? "low" : steps[0] ?? "";
   }
-  function setModelEffort(id, effort) {
-    patchProvider(editing.name, p => ({ models: (p.models ?? []).map(m => m.id === id ? { id: m.id, effort: effort } : m) }));
+  function setModelEffort(id, effort, prov) {
+    patchProvider(prov ?? editing.name, p => ({ models: (p.models ?? []).map(m => m.id === id ? { id: m.id, effort: effort } : m) }));
   }
   // Model lists fetched with "Fetch list" (GET /models), per provider name; a cache, not a setting.
   property var catalogs: ({})
