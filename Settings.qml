@@ -263,7 +263,7 @@ Column {
     id: jrow
     property bool open: false
     width: root.width; height: 48; spacing: 10
-    Label { title: "Judge model"; note: "A small, fast model keeps the wait short"; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Judge model"; note: "Any model a provider offers (Fetch list). Decision models such as d1-2b answer in ~0.2 s"; anchors.verticalCenter: parent.verticalCenter }
     Rectangle {
       anchors.verticalCenter: parent.verticalCenter
       width: Math.min(jt.implicitWidth + 20, root.width - 180); height: 26; radius: 7
@@ -281,7 +281,7 @@ Column {
     spacing: 1
     readonly property var shown: {
       const w = jq.text.toLowerCase().split(/\s+/).filter(x => x);
-      return (root.st?.chatModels ?? []).filter(m => w.every(x => (m.id + " " + m.provider).toLowerCase().includes(x)));
+      return (root.st?.judgeModels ?? []).filter(m => w.every(x => (m.id + " " + m.provider).toLowerCase().includes(x)));
     }
     Rectangle {
       width: jlist.width; height: 26; radius: 7
