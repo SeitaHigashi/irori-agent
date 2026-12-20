@@ -518,6 +518,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "gotoku",
+ "reqwest",
  "rquickjs",
  "rusqlite",
  "serde",

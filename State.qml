@@ -145,6 +145,21 @@ QtObject {
     "uname", "uptime", "df", "du", "free", "ps", "which", "file", "stat", "sort", "uniq", "cut", "tr", "nproc", "lsblk"]
   readonly property var shellAllow: api.settings.shellAllow ?? shellPreset
 
+  // Auto-approval (design doc "判定モデルによる自動許可"): a judge model decides before a confirm card.
+  readonly property bool autoApprove: api.settings.autoApprove ?? false
+  readonly property var judgeRef: api.settings.judgeModel ?? null          // {provider, id}; null = same as chat
+  readonly property var judgeModel: (judgeRef && chatModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? active
+  readonly property bool judgeSame: !judgeRef || judgeModel === active
+  readonly property string judgeLogprobs: api.settings.judgeLogprobs ?? "auto"   // auto | on | off
+  readonly property int judgeThreshold: api.settings.judgeThreshold ?? 70        // % of P(safe), 50..99
+  // models that sent probabilities in Check now, "provider/id" -> true (a cache, like catalogs)
+  function judgeHasLp(m) { return !!catalogs["@logprobs"]?.[m.provider + "/" + m.id]; }
+  property string judgeStatus: ""
+  function judgeConfig(key) {
+    return { enabled: autoApprove, base_url: judgeModel.baseUrl, model: judgeModel.id, api_key: key || null,
+             logprobs: judgeLogprobs, threshold: judgeThreshold / 100 };
+  }
+
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"
   // the plugin's own build (Nix puts it in bin/), else irori-agent from PATH
   function agentCmd(args) {
@@ -263,7 +278,7 @@ QtObject {
   function config(key, brave) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
       system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode, max_steps: maxSteps,
-      shell: shell, shell_allow: shellAllow };
+      shell: shell, shell_allow: shellAllow, judge: judgeConfig(judgeKey) };
   }
 
   // 1. key for this base URL (Secret Service; ~/.config/irori/ai-key as a fallback on machines without one)
@@ -286,11 +301,30 @@ QtObject {
   // The keyring entry is per base URL; a trailing slash or spaces must not make a different entry.
   function keyUrl(u) { return String(u ?? "").trim().replace(/\/+$/, ""); }
   property bool turnHasKey: false
+  property string judgeKey: ""
+  property string turnKey: ""
+  // the judge on another endpoint needs that endpoint's key (looked up only when auto-approval is on)
   function startTurn(key) {
     if (!pending) { busy = false; return; }
+    turnKey = key;
+    if (autoApprove && keyUrl(judgeModel.baseUrl) !== keyUrl(baseUrl)) {
+      judgeKeyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(judgeModel.baseUrl)];
+      judgeKeyLookup.running = true;
+      return;
+    }
+    launch(key, key);
+  }
+  property Process judgeKeyLookup: Process {
+    property string out: ""
+    stdout: StdioCollector { onStreamFinished: judgeKeyLookup.out = text.trim() }
+    onExited: s.launch(s.turnKey, judgeKeyLookup.out)
+  }
+  function launch(key, jkey) {
+    if (!pending) { busy = false; return; }
     turnHasKey = !!key;
+    judgeKey = jkey || "";
     const req = Object.assign({}, pending, { config: config(key, "") });
-    pending = null;
+    pending = null; judgeKey = ""; turnKey = "";
     agent.request = JSON.stringify(req);
     agent.command = agentCmd(["turn"]);
     agent.running = true;
@@ -359,9 +393,19 @@ QtObject {
       api.tools.call(e.name, e.args ?? {}, { confirmed: e.confirmed === true, caller: "AI" },
                      r => answer(Object.assign({ id: e.id }, r)));
       break;
+    case "judging": {   // the judge model is looking at this call
+      activity = "Checking with the judge";
+      patch(items.findIndex(it => it.kind === "tool" && it.id === e.call), { judging: true });
+      break;
+    }
+    case "auto": {      // the judge allowed it: it runs without a card
+      patch(items.findIndex(it => it.kind === "tool" && it.id === e.call), { judging: false, judge: e.judge });
+      break;
+    }
     case "approve":
       activity = "Waiting for approval";
-      approval = { id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null,
+      patch(items.findIndex(it => it.kind === "tool" && it.id === e.call), { judging: false });
+      approval = { id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, judge: e.judge ?? null,
                    command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd ? "   (in " + e.args.cwd + ")" : "") : "" };
       if (!panelOpen) api.openPanel("Chat");
       break;
@@ -552,6 +596,46 @@ QtObject {
       }
       s.status = j?.models ? "Connected · " + j.models.length + " models · " + key
                            : "Cannot connect · " + key + (err ? " · " + err : "");
+    }
+  }
+
+  // Check now for the judge: one sample call through `judge-test`; remembers whether logprobs came back
+  function setAutoApprove(on) { api.set("autoApprove", on); }
+  function judgeCheck() {
+    judgeStatus = "Checking…";
+    judgeCk.out = "";
+    judgeCk.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(judgeModel.baseUrl)];
+    judgeCk.running = true;
+  }
+  property Process judgeCk: Process {
+    property string out: ""
+    stdout: StdioCollector { onStreamFinished: judgeCk.out = text.trim() }
+    onExited: {
+      let k = judgeCk.out;
+      if (!k) { keyFile.reload(); k = keyFile.text().trim(); }
+      const c = s.judgeConfig(k); c.enabled = true;
+      judgeProc.who = s.judgeModel.provider + "/" + s.judgeModel.id;
+      judgeProc.request = JSON.stringify({ judge: c });
+      judgeProc.command = s.agentCmd(["judge-test", "--config", "-"]);
+      judgeProc.running = true;
+    }
+  }
+  property Process judgeProc: Process {
+    property string request: ""
+    property string who: ""
+    stdinEnabled: true
+    onStarted: { write(request); request = ""; stdinEnabled = false; }
+    onRunningChanged: if (!running) stdinEnabled = true
+    stderr: StdioCollector { id: judgeErr }
+    stdout: StdioCollector { id: judgeOut }
+    onExited: {
+      let j = null;
+      try { j = JSON.parse(judgeOut.text); } catch (x) {}
+      if (!j) { s.judgeStatus = "Failed · " + judgeErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 140); return; }
+      const c = Object.assign({}, s.catalogs); c["@logprobs"] = Object.assign({}, c["@logprobs"], { [judgeProc.who]: j.p !== null && j.p !== undefined });
+      s.catalogs = c; s.saveCatalogs();
+      s.judgeStatus = (j.safe ? "safe" : "unsafe") + (j.p !== null && j.p !== undefined ? " " + Math.round(j.p * 100) + "%" : " (no logprobs)")
+        + " · " + (j.ms / 1000).toFixed(1) + " s";
     }
   }
 

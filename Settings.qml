@@ -92,6 +92,19 @@ Column {
       }
     }
   }
+  component JItem: Rectangle {
+    id: ji
+    property string label
+    property string sub
+    property bool chosen
+    signal picked()
+    width: parent?.width ?? 0; height: 26; radius: 6
+    color: chosen ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12) : jia.containsMouse ? root.ink(0.05) : "transparent"
+    Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
+      text: (ji.chosen ? "✓ " : "") + ji.label + (ji.sub ? "  · " + ji.sub : "")
+      font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
+    MouseArea { id: jia; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ji.picked() }
+  }
   component Section: Text {
     topPadding: 10
     font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; font.letterSpacing: 0.6
@@ -232,6 +245,85 @@ Column {
   FieldRow { title: "Max steps"; note: "Model rounds per turn before it must wrap up (10-40)"; mono: false
     value: String(root.st?.maxSteps ?? 15)
     onSaved: v => { const n = parseInt(v); if (n) root.api.set("maxSteps", Math.max(10, Math.min(40, n))); } }
+
+  Section { text: "Auto approval" }
+  Row {
+    width: root.width; height: 48; spacing: 10
+    Label { title: "Auto-approve with a judge model"; note: "Calls that would ask go to the judge first. Locking, power and shell writes always ask"; width: root.width - 60; anchors.verticalCenter: parent.verticalCenter }
+    Rectangle {
+      readonly property bool on: root.st?.autoApprove ?? false
+      anchors.verticalCenter: parent.verticalCenter
+      width: 40; height: 24; radius: 12
+      color: on ? root.t.accent : root.ink(0.18)
+      Rectangle { y: 3; x: parent.on ? 19 : 3; width: 18; height: 18; radius: 9; color: "white" }
+      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.st.setAutoApprove(!parent.on) }
+    }
+  }
+  Row {
+    id: jrow
+    property bool open: false
+    width: root.width; height: 48; spacing: 10
+    Label { title: "Judge model"; note: "A small, fast model keeps the wait short"; anchors.verticalCenter: parent.verticalCenter }
+    Rectangle {
+      anchors.verticalCenter: parent.verticalCenter
+      width: Math.min(jt.implicitWidth + 20, root.width - 180); height: 26; radius: 7
+      color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, jma.containsMouse || jrow.open ? 0.2 : 0.12)
+      Text { id: jt; x: 10; width: parent.width - 20; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
+        text: (root.st?.judgeSame ?? true ? "Same as chat (" + (root.st?.model ?? "") + ")" : root.st.judgeModel.id + " · " + root.st.judgeModel.provider) + (jrow.open ? " ▴" : " ▾")
+        font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
+      MouseArea { id: jma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { jrow.open = !jrow.open; jq.text = ""; } }
+    }
+  }
+  Column {   // the judge model list: same models as the chat chip, by provider, with a filter
+    id: jlist
+    visible: jrow.open
+    x: 180; width: root.width - 180
+    spacing: 1
+    readonly property var shown: {
+      const w = jq.text.toLowerCase().split(/\s+/).filter(x => x);
+      return (root.st?.chatModels ?? []).filter(m => w.every(x => (m.id + " " + m.provider).toLowerCase().includes(x)));
+    }
+    Rectangle {
+      width: jlist.width; height: 26; radius: 7
+      color: root.t.card ?? "white"; border.color: jq.activeFocus ? root.t.accent : root.ink(0.12)
+      TextInput {   // allow-raw: filter field inside a plugin (irori's Field is not exported to plugins)
+        id: jq
+        x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; clip: true
+        font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg
+        Text { visible: !jq.text; text: "Search models"; font: jq.font; color: root.t.fgDim }
+      }
+    }
+    JItem { label: "Same as chat"; sub: root.st?.model ?? ""; chosen: root.st?.judgeRef == null
+      onPicked: { root.api.set("judgeModel", null); jrow.open = false; } }
+    Repeater {
+      model: jlist.shown
+      delegate: JItem {
+        required property var modelData
+        label: modelData.id
+        sub: modelData.provider + (root.st?.judgeHasLp(modelData) ? " · logprobs" : "")
+        chosen: root.st?.judgeRef?.provider === modelData.provider && root.st?.judgeRef?.id === modelData.id
+        onPicked: { root.api.set("judgeModel", { provider: modelData.provider, id: modelData.id }); jrow.open = false; }
+      }
+    }
+  }
+  Row {
+    width: root.width; height: 44; spacing: 10
+    Label { title: "Use probabilities"; note: "logprobs. Auto: falls back when the server sends none. Off: only a plain \"safe\""; anchors.verticalCenter: parent.verticalCenter }
+    Seg { anchors.verticalCenter: parent.verticalCenter; value: root.st?.judgeLogprobs ?? "auto"
+      options: [{ l: "Auto", v: "auto" }, { l: "On", v: "on" }, { l: "Off", v: "off" }]
+      onPicked: v => root.api.set("judgeLogprobs", v) }
+  }
+  FieldRow { visible: (root.st?.judgeLogprobs ?? "auto") !== "off"
+    title: "Allow when safe ≥"; note: "Percent, 50-99"; mono: false
+    value: String(root.st?.judgeThreshold ?? 70)
+    onSaved: v => { const n = parseInt(v); if (n) root.api.set("judgeThreshold", Math.max(50, Math.min(99, n))); } }
+  Row {
+    width: root.width; height: 36; spacing: 10
+    Label { title: "Test"; anchors.verticalCenter: parent.verticalCenter }
+    Btn { text: "Check now"; width: 90; anchors.verticalCenter: parent.verticalCenter; onClicked: root.st.judgeCheck() }
+    Text { anchors.verticalCenter: parent.verticalCenter; width: root.width - 290; elide: Text.ElideRight; text: root.st?.judgeStatus ?? ""
+      font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
+  }
 
   Section { text: "Shell" }
   Row {
