@@ -305,34 +305,6 @@ fn bwrap() -> &'static str {
     option_env!("IRORI_AGENT_BWRAP").unwrap_or("bwrap")
 }
 
-/// Seita (2026-12-20): a line whose only writes are redirections into files that don't exist yet
-/// (it creates them, overwrites nothing) may go to the judge model instead of always carding.
-pub fn creates_only(line: &Line, cwd: &str) -> bool {
-    let mut any = false;
-    for c in &line.cmds {
-        let (w, rest): (Vec<_>, Vec<_>) = c.redirs.iter().cloned().partition(|(op, f)| *op != "<" && *op != "2>&1" && f != "/dev/null");
-        if writes(&Cmd { words: c.words.clone(), redirs: rest }).is_some() {
-            return false;
-        }
-        for (_, f) in w {
-            let f = if let Some(r) = f.strip_prefix('~') { format!("{}{r}", home()) } else { f };
-            if std::path::Path::new(cwd).join(&f).symlink_metadata().is_ok() {
-                return false;
-            }
-            any = true;
-        }
-    }
-    any
-}
-
-fn cwd_of(args: &Value) -> String {
-    match args["cwd"].as_str().filter(|s| !s.is_empty()) {
-        Some(c) if c.starts_with('~') => format!("{}{}", home(), &c[1..]),
-        Some(c) => c.to_string(),
-        None => home(),
-    }
-}
-
 pub fn home() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".into())
 }
@@ -398,7 +370,6 @@ pub fn card_into(ev: &mut Value, allow: &Option<Vec<String>>, name: &str, args: 
     let judge = Judge::new(allow.clone());
     let mut card = RunShell { judge }.card(args);
     card["allow"] = json!(Judge::new(allow.clone()).allow);
-    card["creates_only"] = json!(args["command"].as_str().and_then(|c| parse(c).ok()).is_some_and(|l| creates_only(&l, &cwd_of(args))));
     ev["shell"] = card;
 }
 
@@ -426,7 +397,11 @@ impl Tool<Turn> for RunShell {
     async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
         let line = parse(req_str(&args, "command")?)?;
         let sandbox = self.judge.judge(&line) == Verdict::Auto;
-        let cwd = cwd_of(&args);
+        let cwd = match args["cwd"].as_str().filter(|s| !s.is_empty()) {
+            Some(c) if c.starts_with('~') => format!("{}{}", home(), &c[1..]),
+            Some(c) => c.to_string(),
+            None => home(),
+        };
         Ok(exec(&render(&line), &cwd, sandbox).await?.into())
     }
 }
@@ -454,17 +429,6 @@ mod tests {
         for s in ["ls; rm x", "sleep 1 &", "echo $(id)", "echo `id`", "echo \"$(id)\"", "ls\nrm x", "(ls)", "ls |", "| ls", "echo 'x"] {
             assert!(parse(s).is_err(), "{s}");
         }
-    }
-
-    #[test]
-    fn creating_new_files_only() {
-        let d = std::env::temp_dir();
-        let cwd = d.to_str().unwrap();
-        std::fs::write(d.join("irori-exists.txt"), "").unwrap();
-        assert!(creates_only(&parse("echo hi > irori-new-x9.txt").unwrap(), cwd));
-        assert!(!creates_only(&parse("echo hi > irori-exists.txt").unwrap(), cwd));
-        assert!(!creates_only(&parse("rm a > irori-new-x9.txt").unwrap(), cwd));
-        assert!(!creates_only(&parse("ls").unwrap(), cwd));
     }
 
     #[test]
