@@ -48,7 +48,7 @@ and backquotes are refused and nothing is expanded. When every program is in the
 `grep`, `df`, ... see `agent/src/shell.rs`) it runs without asking, inside bubblewrap with `/` read-only. Anything
 else runs first in an isolated copy (bubblewrap 0.11+: `/` read-only, the home folder and the cwd as overlayfs, no
 network, its own process list, and no daemon sockets in `/run` or nix). If it wrote files, the panel lists them on an Apply / Discard card and only Apply copies them to the real
-files; if it wrote nothing the result comes back without a card. A command that writes elsewhere
+files; A folder to be deleted shows its file count and is kept if anything inside changed after the card appeared. if it wrote nothing the result comes back without a card. A command that writes elsewhere
 ("Read-only file system") asks to run for real instead. `rg --pre` and `sort --compress-program` run other programs and
 count as writes. Programs that need the network (`curl`, `git`, `nix`,
 ...) or the system (`sudo`, `systemctl`, `hyprctl` ...) can't be isolated and ask before running, as does everything

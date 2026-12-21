@@ -532,6 +532,7 @@ Column {
         model: (ask.apply ?? []).slice(0, 20)
         Small { required property var modelData; width: ask.width; wrapMode: Text.WrapAnywhere; font.family: root.t.mono; color: root.t.fg
           text: (modelData.kind === "created" ? "Created  " : modelData.kind === "deleted" ? "Deleted  " : "Changed  ") + modelData.path
+            + (modelData.files != null ? "/  (" + modelData.files + (modelData.files === 1 ? " file)" : " files)") : "")
             + (modelData.kind === "deleted" ? "" : "  (" + (modelData.size < 1024 ? modelData.size + " B" : Math.round(modelData.size / 1024) + " KB") + ")") }
       }
       Small { visible: (ask.apply?.length ?? 0) > 20; color: root.t.fgDim; text: "…and " + ((ask.apply?.length ?? 0) - 20) + " more" }
