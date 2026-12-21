@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
+import "Highlight.js" as H
 
 // The AI panel: chat, history and settings in one column (design: docs in the irori AI design doc).
 // Keys (input focused): Enter send, Shift+Enter newline, Esc stop / close, Ctrl+N new, Ctrl+O history,
@@ -24,6 +25,12 @@ Column {
   readonly property string sizeKey: smaller[st?.textSize] ? st.textSize : "textSm"
   readonly property int body: t[sizeKey] ?? t.textSm
   readonly property int small: t[smaller[sizeKey]] ?? t.textXs
+  // Code colors: the accent's hue turned by 0 / 120 / 240 degrees, so they follow the wallpaper and the color mode
+  function hex(c) { return String(Qt.rgba(c.r, c.g, c.b, 1)); }
+  function turn(c, d) { return hex(Qt.hsla((c.hslHue + d) % 1, c.hslSaturation, c.hslLightness, 1)); }
+  readonly property var codeColors: ({ kw: hex(t.accent), str: turn(t.accent, 1 / 3), num: turn(t.accent, 2 / 3), com: hex(t.fgDim) })
+  // colored RichText for code in a known language, else null (plain text)
+  function hl(code, lang) { return H.html(code, lang, codeColors); }
   width: 440
   spacing: 10
 
@@ -186,20 +193,70 @@ Column {
       readonly property var it: parent?.it ?? ({})
       width: parent?.width ?? 0
       spacing: 2
-      Text {
-        width: ac.width
-        rightPadding: 16
-        wrapMode: Text.Wrap
-        textFormat: Text.MarkdownText
-        // a single newline is a line break here, not a space (models write "five lines" with plain newlines)
-        text: (ac.it.text ?? "").replace(/([^\n])\n(?!\n)/g, "$1  \n")
-        font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
-        onLinkActivated: link => Qt.openUrlExternally(link)
+      readonly property var segs: H.segments(ac.it.text ?? "")
+      Repeater {
+        model: ac.segs.length
+        delegate: Loader {
+          id: sl
+          required property int index
+          readonly property var seg: ac.segs[index] ?? ({ code: false, text: "" })
+          width: ac.width
+          sourceComponent: seg.code ? codeBlockC : mdC
+        }
       }
       Text {   // which model and provider answered (only for replies made since profiles exist)
         visible: !!ac.it.via
         text: ac.it.via ?? ""
         font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fgDim
+      }
+    }
+  }
+  Component {
+    id: mdC
+    Text {
+      readonly property var seg: parent?.seg ?? ({ text: "" })
+      width: parent?.width ?? 0
+      rightPadding: 16
+      wrapMode: Text.Wrap
+      textFormat: Text.MarkdownText
+      // a single newline is a line break here, not a space (models write "five lines" with plain newlines)
+      text: seg.text.replace(/([^\n])\n(?!\n)/g, "$1  \n")
+      font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
+      onLinkActivated: link => Qt.openUrlExternally(link)
+    }
+  }
+  Component {
+    id: codeBlockC
+    Rectangle {
+      id: cb
+      readonly property var seg: parent?.seg ?? ({ text: "", lang: "" })
+      // colored only once the closing ``` has arrived (a block still streaming stays plain)
+      readonly property var colored: seg.closed ? root.hl(seg.text, seg.lang) : null
+      width: parent?.width ?? 0
+      height: ccol.implicitHeight + 16
+      radius: 10
+      color: root.ink(0.035)
+      border.color: root.ink(0.06)
+      Column {
+        id: ccol
+        x: 12; y: 8; width: parent.width - 24
+        spacing: 4
+        Item {
+          width: ccol.width; height: cbtn.height
+          Text { anchors.verticalCenter: parent.verticalCenter; text: cb.seg.lang ?? ""
+            font.family: root.t.mono; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.fgDim }
+          Btn { id: cbtn; anchors.right: parent.right; label: "Copy"; height: 24; onClicked: root.st.copyText(cb.seg.text) }
+        }
+        TextEdit {   // allow-raw: read-only selectable text (plugins can't use irori's Field)
+          width: ccol.width
+          readOnly: true
+          selectByMouse: true
+          wrapMode: TextEdit.WrapAnywhere
+          textFormat: cb.colored ? TextEdit.RichText : TextEdit.PlainText
+          text: cb.colored ?? cb.seg.text
+          font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fg
+          selectionColor: root.t.accent; selectedTextColor: root.t.onAccent
+        }
       }
     }
   }
@@ -370,7 +427,10 @@ Column {
           text: "Auto-approved · judge: " + (dc.it.judge?.model ?? "") + (dc.it.judge?.p != null ? " (" + Math.round(dc.it.judge.p * 100) + "% safe)" : " (said safe)") }
         Text { visible: !!dc.it.judge?.reason; width: dcol.width; wrapMode: Text.Wrap; text: dc.it.judge?.reason ?? ""
           font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
-        Mono { text: dc.argText || "(none)" }
+        Mono { // run_code's code is JS: colored once, the card exists only while open
+          readonly property var colored: dc.it.name === "run_code" && typeof dc.argv?.code === "string" ? root.hl(dc.argText, "js") : null
+          textFormat: colored ? TextEdit.RichText : TextEdit.PlainText
+          text: colored ?? (dc.argText || "(none)") }
         Head { text: "Result" + (dc.it.images ? " · image ×" + dc.it.images : "") }
         Mono { text: dc.it.ok === undefined ? "(running…)" : dc.resText || "(empty)"; color: dc.it.ok === false ? root.warn : root.t.fg }
         Text { visible: dc.long; text: dc.all ? "Show less" : "Show all (" + dc.lines.length + " lines)"

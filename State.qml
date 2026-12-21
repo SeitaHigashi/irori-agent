@@ -668,6 +668,7 @@ QtObject {
     try { r = JSON.parse(r); } catch (x) {}
     Quickshell.execDetached(["wl-copy", "--", JSON.stringify({ tool: it.name, args: a, result: r ?? null }, null, 2)]);
   }
+  function copyText(t) { Quickshell.execDetached(["wl-copy", "--", t]); }
   function copyLast() {
     flushReveal();
     const a = items.slice().reverse().find(it => it.kind === "assistant");
