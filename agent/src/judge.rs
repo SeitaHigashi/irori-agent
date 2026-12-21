@@ -134,7 +134,8 @@ impl Judge {
 /// `answers.verdict` of a systemone / decisions reply.
 fn read_decision(v: &Value) -> Result<Verdict> {
     let a = &v["answers"]["verdict"];
-    let p = a["probabilities"]["safe"].as_f64().ok_or_else(|| anyhow!("decision model sent no probabilities: {}", gotoku::text::truncate(&v.to_string(), 200)))?;
+    let p =
+        a["probabilities"]["safe"].as_f64().ok_or_else(|| anyhow!("decision model sent no probabilities: {}", gotoku::text::truncate(&v.to_string(), 200)))?;
     Ok(Verdict { safe: a["choice"] == "safe", p: Some(p), reason: String::new(), ms: 0 })
 }
 
@@ -198,7 +199,8 @@ mod tests {
     #[test]
     fn reads_a_decision_model() {
         let v = read_decision(&json!({"answers": {"verdict": {"type": "choice", "choice": "unsafe",
-            "probabilities": {"safe": 0.006, "unsafe": 0.994}, "confidence": 0.994}}})).unwrap();
+            "probabilities": {"safe": 0.006, "unsafe": 0.994}, "confidence": 0.994}}}))
+        .unwrap();
         assert!(!v.safe && !v.allows(0.5));
         assert_eq!(v.p, Some(0.006));
     }
