@@ -177,7 +177,10 @@ QtObject {
     command: ["sh", "-c", 'du -sb "$1" 2>/dev/null | cut -f1', "sh", s.scratchRoot]
     stdout: StdioCollector { onStreamFinished: s.scratchUsed = parseInt(text) || 0 }
   }
-  Component.onCompleted: clearScratch("")   // leftovers of an earlier run
+  Component.onCompleted: {   // leftovers of an earlier run (a killed turn leaves its isolation folders too)
+    clearScratch("");
+    Quickshell.execDetached(["rm", "-rf", scratchRoot.replace(/scratch$/, "shell")]);
+  }
 
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"
   // the plugin's own build (Nix puts it in bin/), else irori-agent from PATH
