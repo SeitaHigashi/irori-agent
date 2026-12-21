@@ -16,6 +16,7 @@
 //!
 //! The words are quoted again and run with `sh -c` (in the sandbox or not), so no expansion happens.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -459,8 +460,34 @@ pub struct Change {
     pub size: u64,
     root: usize,
     rel: PathBuf,
-    /// The real file's mtime (ns) when the change was listed; Apply skips a file that moved on since.
-    base: Option<i64>,
+    /// Files in a folder to be deleted, for the card.
+    pub files: Option<u64>,
+    /// [`state`] of the real path when the change was listed; Apply skips a path that moved on since.
+    base: Option<u64>,
+}
+
+/// A fingerprint of what is at `p` (None: nothing) and how many non-folders it holds. `deep` covers
+/// everything inside a folder, so a delete only goes ahead on exactly what the card showed.
+fn state(p: &Path, deep: bool) -> Option<(u64, u64)> {
+    fn add(p: &Path, m: &std::fs::Metadata, deep: bool, h: &mut DefaultHasher) -> u64 {
+        (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.size(), m.mode()).hash(h);
+        if !m.is_dir() {
+            return 1;
+        }
+        let mut names: Vec<PathBuf> = if deep { std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect() } else { Vec::new() };
+        names.sort();
+        names
+            .iter()
+            .filter_map(|c| {
+                c.file_name().hash(h);
+                std::fs::symlink_metadata(c).ok().map(|m| add(c, &m, deep, h))
+            })
+            .sum()
+    }
+    let m = std::fs::symlink_metadata(p).ok()?;
+    let mut h = DefaultHasher::new();
+    let files = add(p, &m, deep, &mut h);
+    Some((h.finish(), files))
 }
 
 impl Overlay {
@@ -535,15 +562,22 @@ impl Overlay {
     /// Copies the changes to the real files (deletions first). Returns what it skipped, with why.
     pub fn apply(&self, changes: &[Change]) -> Vec<String> {
         let mut skipped = Vec::new();
-        let mtime = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| m.mtime() * 1_000_000_000 + m.mtime_nsec());
+        // deletions that did not happen: nothing may be written where the old thing still is
+        let mut kept: Vec<&Path> = Vec::new();
         let mut order: Vec<&Change> = changes.iter().collect();
         // deletions first; folder permissions last, so a folder made read-only doesn't block what goes into it
         let is_dir = |c: &Change| std::fs::symlink_metadata(self.upper(c.root).join(&c.rel)).is_ok_and(|m| m.is_dir());
         order.sort_by_key(|c| if c.kind == "deleted" { 0 } else if c.kind == "changed" && is_dir(c) { 2 } else { 1 });
         for c in order {
+            if kept.iter().any(|k| c.path.starts_with(k)) {
+                continue;
+            }
             // a folder's mtime moves with our own writes into it, and only its permissions are applied
-            if !(c.kind == "changed" && is_dir(c)) && mtime(&c.path) != c.base {
+            if !(c.kind == "changed" && is_dir(c)) && state(&c.path, c.kind == "deleted").map(|s| s.0) != c.base {
                 skipped.push(format!("{}: changed since the command ran", c.path.display()));
+                if c.kind == "deleted" {
+                    kept.push(&c.path);
+                }
                 continue;
             }
             let from = self.upper(c.root).join(&c.rel);
@@ -573,6 +607,9 @@ impl Overlay {
                 }
             })();
             if let Err(e) = r {
+                if c.kind == "deleted" {
+                    kept.push(&c.path);
+                }
                 skipped.push(format!("{}: {e}", c.path.display()));
             }
         }
@@ -619,13 +656,11 @@ fn walk(dir: &Path, rel: &Path, root: &Path, i: usize, gone: bool, out: &mut Vec
         let m = std::fs::symlink_metadata(dir.join(&rel))?;
         let real = root.join(&rel);
         let mut real_meta = if gone { None } else { std::fs::symlink_metadata(&real).ok() };
-        let change = |kind: &'static str, size: u64, old: &Option<std::fs::Metadata>| Change {
-            kind,
-            path: real.clone(),
-            size,
-            root: i,
-            rel: rel.clone(),
-            base: old.as_ref().map(|m| m.mtime() * 1_000_000_000 + m.mtime_nsec()),
+        let change = |kind: &'static str, size: u64, old: &Option<std::fs::Metadata>| {
+            let deleted = kind == "deleted";
+            let s = old.as_ref().and_then(|_| state(&real, deleted));
+            let files = s.filter(|_| deleted && old.as_ref().is_some_and(|m| m.is_dir())).map(|s| s.1);
+            Change { kind, path: real.clone(), size, root: i, rel: rel.clone(), files, base: s.map(|s| s.0) }
         };
         let ft = m.file_type();
         if ft.is_char_device() && m.rdev() == 0 {
@@ -724,7 +759,7 @@ impl RunShell {
         if let Some(sc) = &self.scratch {
             io.emit(sc.event()).await;
         }
-        let list: Vec<Value> = changes.iter().map(|c| json!({"kind": c.kind, "path": c.path, "size": c.size})).collect();
+        let list: Vec<Value> = changes.iter().map(|c| json!({"kind": c.kind, "path": c.path, "size": c.size, "files": c.files})).collect();
         if changes.is_empty() {
             res["changes"] = json!([]);
             return Ok(res);
@@ -936,6 +971,28 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_that_changed_under_the_card_is_not_deleted() {
+        let real = tmp("real3");
+        std::fs::create_dir_all(real.join("build/sub")).unwrap();
+        std::fs::write(real.join("build/sub/old"), "x").unwrap();
+        let ov = Overlay { dir: tmp("ov3"), roots: vec![real.clone()], scratch: None };
+        let up = ov.upper(0);
+        // "build" is now a file: the folder goes, the file takes its place
+        std::fs::create_dir_all(&up).unwrap();
+        std::fs::write(up.join("build"), "n").unwrap();
+        let cs = ov.changes().unwrap();
+        assert_eq!(cs.iter().find(|c| c.kind == "deleted").unwrap().files, Some(1));
+        // same folder mtime, another file deep inside
+        std::fs::write(real.join("build/sub/late"), "y").unwrap();
+        assert_eq!(ov.apply(&cs).len(), 1);
+        assert!(real.join("build/sub/old").exists() && real.join("build/sub/late").exists());
+        assert!(ov.apply(&ov.changes().unwrap()).is_empty());
+        assert_eq!(std::fs::read_to_string(real.join("build")).unwrap(), "n");
+        drop(ov);
+        let _ = std::fs::remove_dir_all(real);
+    }
+
+    #[test]
     fn lists_and_applies_an_upper_layer() {
         let real = tmp("real");
         std::fs::write(real.join("keep.txt"), "old").unwrap();
@@ -957,7 +1014,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(real.join("sub/a.txt")).unwrap(), "hello");
         assert_eq!(real.join("gone.txt").exists(), !wh);
         // a file that moved on since the listing is skipped
-        let cs2 = vec![Change { kind: "changed", path: real.join("keep.txt"), size: 1, root: 0, rel: "keep.txt".into(), base: Some(1) }];
+        let cs2 = vec![Change { kind: "changed", path: real.join("keep.txt"), size: 1, root: 0, rel: "keep.txt".into(), files: None, base: Some(1) }];
         assert_eq!(ov.apply(&cs2).len(), 1);
         drop(ov);
         assert!(!dir.exists());
