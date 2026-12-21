@@ -363,7 +363,8 @@ const SYSTEM: &[&str] = &[
 pub fn isolatable(line: &Line) -> bool {
     line.cmds.iter().all(|c| {
         let p = program(c);
-        !NET.contains(&p) && !SYSTEM.contains(&p) && !p.starts_with("mkfs.")
+        // a git that only reads (see `writes`) needs no network
+        (!NET.contains(&p) || (p == "git" && writes(c).is_none())) && !SYSTEM.contains(&p) && !p.starts_with("mkfs.")
     })
 }
 
@@ -424,7 +425,7 @@ impl Overlay {
 
     /// bubblewrap arguments: `/` read-only, the roots as overlays, no network.
     fn args(&self, cwd: &str, script: &str) -> Vec<String> {
-        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--unshare-net", "--die-with-parent"]
+        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0"]
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -705,7 +706,7 @@ mod tests {
     #[test]
     fn isolation_skips_network_and_system_programs() {
         for (cmd, ok) in [("mkdir -p x && touch x/a", true), ("cp a b", true), ("echo hi > f", true), ("curl -O http://x", false), ("git commit -m x", false),
-                          ("sudo rm x", false), ("systemctl stop foo", false), ("ls | tee y", true), ("hyprctl dispatch exit", false)] {
+                          ("sudo rm x", false), ("systemctl stop foo", false), ("ls | tee y", true), ("git status", true), ("git log -3 | head", true), ("git commit -m x", false), ("git fetch", false), ("git push", false), ("hyprctl dispatch exit", false)] {
             assert_eq!(isolatable(&parse(cmd).unwrap()), ok, "{cmd}");
         }
     }
