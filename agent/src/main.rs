@@ -70,6 +70,8 @@ struct Config {
     tool_mode: String,
     /// Offer run_shell.
     shell: bool,
+    /// Size limit (MB) of the conversation's /tmp inside the shell isolation.
+    scratch_mb: u64,
     /// Programs run_shell runs without asking; None = shell::PRESET.
     shell_allow: Option<Vec<String>>,
     /// Auto-approval by a judge model (off unless set).
@@ -95,6 +97,7 @@ impl Default for Config {
             tool_budget: 1500,
             tool_mode: "auto".into(),
             shell: true,
+            scratch_mb: 256,
             shell_allow: None,
             judge: Default::default(),
         }
@@ -440,7 +443,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             now_ms: now,
         }));
         if cfg.shell {
-            v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()), io: Some(io.clone()) }));
+            v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)) }));
         }
         v
     };
@@ -560,6 +563,12 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         EndReason::NoToolCall => "no_tool_call",
         EndReason::MaxSteps => "max_steps",
     };
+    if cfg.shell {
+        let sc = shell::Scratch::new(&conv, cfg.scratch_mb);
+        if sc.used() > 0 {
+            io.emit(sc.event()).await;
+        }
+    }
     io.emit(json!({"ev": "end", "reason": end, "steps": out.steps, "context": ctx_tokens, "repairs": out.repairs, "blocked": out.blocked, "masked": out.masked, "conversation": conv,
                    "usage": {"prompt": out.usage.prompt_tokens, "completion": out.usage.completion_tokens, "total": out.usage.total_tokens}}))
         .await;

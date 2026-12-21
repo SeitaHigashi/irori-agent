@@ -166,6 +166,19 @@ QtObject {
              threshold: judgeThreshold / 100 };
   }
 
+  // the shell isolation's /tmp: one folder per conversation in memory, size limit in MB (Settings > Shell)
+  readonly property string scratchRoot: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori/scratch"
+  readonly property int scratchMb: Math.max(16, Math.min(4096, Number(api.settings.scratchMb) || 256))
+  property real scratchUsed: 0
+  function scratchDir(conv) { return scratchRoot + "/" + String(conv).replace(/[^A-Za-z0-9_-]/g, "_"); }
+  function clearScratch(conv) { Quickshell.execDetached(["rm", "-rf", conv ? scratchDir(conv) : scratchRoot]); scratchUsed = 0; }
+  function refreshScratch() { scratchDu.running = true; }
+  property Process scratchDu: Process {   // the folders' size, only when asked (Settings open, Clear)
+    command: ["sh", "-c", 'du -sb "$1" 2>/dev/null | cut -f1', "sh", s.scratchRoot]
+    stdout: StdioCollector { onStreamFinished: s.scratchUsed = parseInt(text) || 0 }
+  }
+  Component.onCompleted: clearScratch("")   // leftovers of an earlier run
+
   readonly property string runDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori-ai"
   // the plugin's own build (Nix puts it in bin/), else irori-agent from PATH
   function agentCmd(args) {
@@ -261,6 +274,7 @@ QtObject {
 
   function newConversation() {
     if (busy) return;
+    if (conversation) clearScratch(conversation);
     conversation = ""; items = []; tokens = 0; attachments = []; unread = false;
     revealAt = -1; revealFull = ""; planAt = -1;
   }
@@ -284,7 +298,7 @@ QtObject {
   function config(key, brave) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
       system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode, max_steps: maxSteps,
-      shell: shell, shell_allow: shellAllow, judge: judgeConfig(judgeKey) };
+      shell: shell, scratch_mb: scratchMb, shell_allow: shellAllow, judge: judgeConfig(judgeKey) };
   }
 
   // 1. key for this base URL (Secret Service; ~/.config/irori/ai-key as a fallback on machines without one)
@@ -356,6 +370,7 @@ QtObject {
     try { e = JSON.parse(line); } catch (x) { return; }
     switch (e.ev) {
     case "start": conversation = e.conversation; break;
+    case "scratch": scratchUsed = e.used; break;   // after run_shell / the turn: how full the shell's /tmp is
     case "step": stepN = e.n; stepMax = e.max; endOfReply(); activity = "Thinking"; break;
     case "reasoning":   // thinking, and plain text outside reply
       if (streamAt >= 0) endOfReply();
