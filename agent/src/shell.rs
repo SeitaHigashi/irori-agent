@@ -9,8 +9,16 @@
 //! - a write (see [`writes`]) or any other program: the panel asks first. Writes can never be allowed
 //!   for good; other programs can ("Don't ask again" adds them to the allow list in Settings).
 //!
+//! - Since the overlayfs change, anything else that can be isolated (no network program, nothing that
+//!   talks to the system) runs first in bubblewrap with `/` read-only, the home folder and the cwd as
+//!   overlayfs and no network; what it wrote is listed on an "Apply" card, and only Apply copies it to the
+//!   real files (see [`Overlay`]). Commands that can't be isolated keep the pre-run card.
+//!
 //! The words are quoted again and run with `sh -c` (in the sandbox or not), so no expansion happens.
 
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -18,6 +26,7 @@ use async_trait::async_trait;
 use gotoku::tool::{function, req_str, Output, Tool};
 use serde_json::{json, Value};
 
+use crate::proto::Io;
 use crate::Turn;
 
 /// Programs that only read: the default allow list.
@@ -311,7 +320,7 @@ pub fn home() -> String {
 
 /// Runs a rendered line; `sandbox` = read-only `/` (writable empty /tmp).
 pub async fn exec(script: &str, cwd: &str, sandbox: bool) -> Result<Value> {
-    let mut cmd = if sandbox {
+    let cmd = if sandbox {
         let mut c = tokio::process::Command::new(bwrap());
         c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--die-with-parent", "--chdir", cwd, "--", "sh", "-c", script]);
         c
@@ -320,10 +329,15 @@ pub async fn exec(script: &str, cwd: &str, sandbox: bool) -> Result<Value> {
         c.args(["-c", script]).current_dir(cwd);
         c
     };
+    finish(cmd, sandbox).await
+}
+
+/// Runs `cmd` with the shared limits and shapes its output.
+async fn finish(mut cmd: tokio::process::Command, sandbox: bool) -> Result<Value> {
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = match tokio::time::timeout(TIMEOUT, cmd.output()).await {
         Err(_) => bail!("timed out after {} s", TIMEOUT.as_secs()),
-        Ok(Err(e)) if sandbox && e.kind() == std::io::ErrorKind::NotFound => bail!("bubblewrap (bwrap) is not installed, so the read-only sandbox can't run"),
+        Ok(Err(e)) if sandbox && e.kind() == std::io::ErrorKind::NotFound => bail!("bubblewrap (bwrap) is not installed, so the sandbox can't run"),
         Ok(r) => r?,
     };
     Ok(json!({
@@ -331,6 +345,187 @@ pub async fn exec(script: &str, cwd: &str, sandbox: bool) -> Result<Value> {
         "stdout": clip(&String::from_utf8_lossy(&out.stdout), MAX_OUTPUT),
         "stderr": clip(&String::from_utf8_lossy(&out.stderr), MAX_OUTPUT / 4),
     }))
+}
+
+/// Programs that need the network: they can't run in the isolation (no network there).
+const NET: &[&str] = &[
+    "curl", "wget", "git", "ssh", "scp", "sftp", "rsync", "nix", "nix-shell", "nix-build", "npm", "npx", "pnpm", "yarn", "pip", "pip3",
+    "cargo", "go", "docker", "podman", "ping", "nc", "ncat", "telnet", "ftp", "apt", "apt-get", "dig", "nslookup", "host",
+];
+/// Programs whose effect is outside files (the system, the session, other processes): isolation can't hold them.
+const SYSTEM: &[&str] = &[
+    "sudo", "doas", "su", "pkexec", "run0", "mount", "umount", "kill", "pkill", "killall", "reboot", "shutdown", "poweroff", "mkfs",
+    "fdisk", "parted", "wipefs", "nixos-rebuild", "home-manager", "crontab", "systemctl", "loginctl", "hyprctl", "qs", "wl-copy",
+    "notify-send", "dbus-send", "busctl", "gdbus", "wpctl", "brightnessctl", "nmcli", "bluetoothctl",
+];
+
+/// True when every program of the line can run in the isolation.
+pub fn isolatable(line: &Line) -> bool {
+    line.cmds.iter().all(|c| {
+        let p = program(c);
+        !NET.contains(&p) && !SYSTEM.contains(&p) && !p.starts_with("mkfs.")
+    })
+}
+
+/// bubblewrap 0.11+ with unprivileged overlayfs: tried once per process.
+pub fn overlay_available() -> bool {
+    static OK: OnceLock<bool> = OnceLock::new();
+    *OK.get_or_init(|| {
+        std::process::Command::new(bwrap())
+            .args(["--ro-bind", "/", "/", "--overlay-src", "/etc", "--tmp-overlay", "/etc", "--unshare-net", "--", "sh", "-c", ":"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+/// The most the upper layer may hold before a result is refused (it lives in memory).
+const MAX_UPPER: u64 = 256 << 20;
+
+/// One isolated run: upper layers for the home folder (and the cwd outside it), deleted on drop.
+pub struct Overlay {
+    dir: PathBuf,
+    roots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    /// "created", "changed" or "deleted"
+    pub kind: &'static str,
+    pub path: PathBuf,
+    pub size: u64,
+    root: usize,
+    rel: PathBuf,
+    /// The real file's mtime (ns) when the change was listed; Apply skips a file that moved on since.
+    base: Option<i64>,
+}
+
+impl Overlay {
+    pub fn new(cwd: &str) -> Result<Self> {
+        let home = PathBuf::from(home());
+        let mut roots = vec![home.clone()];
+        let cwd = PathBuf::from(cwd);
+        if !cwd.starts_with(&home) && cwd != Path::new("/") {
+            roots.push(cwd);
+        }
+        let base = std::env::var("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = base.join("irori").join("shell").join(format!("{id}-{}", std::process::id()));
+        for i in 0..roots.len() {
+            std::fs::create_dir_all(dir.join(format!("u{i}")))?;
+            std::fs::create_dir_all(dir.join(format!("w{i}")))?;
+        }
+        Ok(Self { dir, roots })
+    }
+
+    fn upper(&self, i: usize) -> PathBuf {
+        self.dir.join(format!("u{i}"))
+    }
+
+    /// bubblewrap arguments: `/` read-only, the roots as overlays, no network.
+    fn args(&self, cwd: &str, script: &str) -> Vec<String> {
+        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--unshare-net", "--die-with-parent"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        for (i, r) in self.roots.iter().enumerate() {
+            let r = r.to_string_lossy().to_string();
+            a.extend(["--overlay-src".into(), r.clone(), "--overlay".into(), self.upper(i).to_string_lossy().into(), self.dir.join(format!("w{i}")).to_string_lossy().into(), r]);
+        }
+        a.extend(["--chdir".into(), cwd.into(), "--".into(), "sh".into(), "-c".into(), script.into()]);
+        a
+    }
+
+    pub async fn run(&self, script: &str, cwd: &str) -> Result<Value> {
+        let mut c = tokio::process::Command::new(bwrap());
+        c.args(self.args(cwd, script));
+        finish(c, true).await
+    }
+
+    /// What the run wrote, from the upper layers: files and symlinks (created / changed), whiteouts (deleted).
+    pub fn changes(&self) -> Result<Vec<Change>> {
+        let mut out = Vec::new();
+        let mut total = 0u64;
+        for (i, root) in self.roots.iter().enumerate() {
+            walk(&self.upper(i), Path::new(""), root, i, &mut out, &mut total)?;
+        }
+        if total > MAX_UPPER {
+            bail!("the command wrote {} MB, more than the {} MB limit; nothing was applied", total >> 20, MAX_UPPER >> 20);
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
+    /// Copies the changes to the real files (deletions first). Returns what it skipped, with why.
+    pub fn apply(&self, changes: &[Change]) -> Vec<String> {
+        let mut skipped = Vec::new();
+        let mtime = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| m.mtime() * 1_000_000_000 + m.mtime_nsec());
+        let mut order: Vec<&Change> = changes.iter().collect();
+        order.sort_by_key(|c| c.kind != "deleted");
+        for c in order {
+            if mtime(&c.path) != c.base {
+                skipped.push(format!("{}: changed since the command ran", c.path.display()));
+                continue;
+            }
+            let from = self.upper(c.root).join(&c.rel);
+            let r: std::io::Result<()> = (|| match c.kind {
+                "deleted" => match std::fs::symlink_metadata(&c.path)? {
+                    m if m.is_dir() => std::fs::remove_dir_all(&c.path),
+                    _ => std::fs::remove_file(&c.path),
+                },
+                _ => {
+                    if let Some(p) = c.path.parent() {
+                        std::fs::create_dir_all(p)?;
+                    }
+                    let m = std::fs::symlink_metadata(&from)?;
+                    if m.is_dir() {
+                        std::fs::create_dir_all(&c.path)
+                    } else if m.file_type().is_symlink() {
+                        let _ = std::fs::remove_file(&c.path);
+                        std::os::unix::fs::symlink(std::fs::read_link(&from)?, &c.path)
+                    } else {
+                        std::fs::copy(&from, &c.path).map(|_| ())
+                    }
+                }
+            })();
+            if let Err(e) = r {
+                skipped.push(format!("{}: {e}", c.path.display()));
+            }
+        }
+        skipped
+    }
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn walk(dir: &Path, rel: &Path, root: &Path, i: usize, out: &mut Vec<Change>, total: &mut u64) -> Result<()> {
+    for e in std::fs::read_dir(dir.join(rel))? {
+        let e = e?;
+        let rel = rel.join(e.file_name());
+        let m = std::fs::symlink_metadata(dir.join(&rel))?;
+        let real = root.join(&rel);
+        let real_meta = std::fs::symlink_metadata(&real).ok();
+        let base = real_meta.as_ref().map(|m| m.mtime() * 1_000_000_000 + m.mtime_nsec());
+        let mut push = |kind: &'static str, size: u64| out.push(Change { kind, path: real.clone(), size, root: i, rel: rel.clone(), base });
+        let ft = m.file_type();
+        if ft.is_char_device() && m.rdev() == 0 {
+            push("deleted", 0);
+        } else if ft.is_dir() {
+            let before = out.len();
+            walk(dir, &rel, root, i, out, total)?;
+            if real_meta.is_none() && out.len() == before {
+                out.push(Change { kind: "created", path: real.clone(), size: 0, root: i, rel: rel.clone(), base });
+            }
+        } else {
+            *total += m.len();
+            push(if real_meta.is_some() { "changed" } else { "created" }, m.len());
+        }
+    }
+    Ok(())
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -345,11 +540,17 @@ fn clip(s: &str, max: usize) -> String {
 
 pub struct RunShell {
     pub judge: Judge,
+    /// The panel, for the Apply card of an isolated run (None: never isolate).
+    pub io: Option<Io>,
 }
 
 impl RunShell {
     fn verdict(&self, args: &Value) -> Option<Verdict> {
         parse(args["command"].as_str()?).ok().map(|l| self.judge.judge(&l))
+    }
+    /// Runs first in the isolation (and asks to apply after) instead of asking before.
+    fn isolated(&self, args: &Value, line: &Line) -> bool {
+        self.io.is_some() && !matches!(self.judge.judge(line), Verdict::Auto) && isolatable(line) && overlay_available() && args["command"].is_string()
     }
     /// For the panel's card: what the command writes and what "Don't ask again" would allow.
     pub fn card(&self, args: &Value) -> Value {
@@ -368,9 +569,39 @@ pub fn card_into(ev: &mut Value, allow: &Option<Vec<String>>, name: &str, args: 
         return;
     }
     let judge = Judge::new(allow.clone());
-    let mut card = RunShell { judge }.card(args);
+    let mut card = RunShell { judge, io: None }.card(args);
     card["allow"] = json!(Judge::new(allow.clone()).allow);
     ev["shell"] = card;
+}
+
+impl RunShell {
+    /// Runs in the isolation, then asks the panel to apply what it wrote.
+    async fn run_isolated(&self, script: &str, cwd: &str, args: &Value) -> Result<Value> {
+        let io = self.io.as_ref().expect("isolated() checked io");
+        let ov = Overlay::new(cwd)?;
+        let mut res = ov.run(script, cwd).await?;
+        let changes = ov.changes()?;
+        res["isolated"] = json!(true);
+        let list: Vec<Value> = changes.iter().map(|c| json!({"kind": c.kind, "path": c.path, "size": c.size})).collect();
+        if changes.is_empty() {
+            res["changes"] = json!([]);
+            return Ok(res);
+        }
+        let ev = json!({"ev": "approve", "call": "", "name": NAME, "args": args, "shell": {"apply": list}});
+        let ok = io.ask(ev).await.map(|a| a["ok"].as_bool().unwrap_or(false)).unwrap_or(false);
+        res["changes"] = json!(list.iter().take(50).collect::<Vec<_>>());
+        if ok {
+            let skipped = ov.apply(&changes);
+            res["applied"] = json!(true);
+            if !skipped.is_empty() {
+                res["skipped"] = json!(skipped);
+            }
+        } else {
+            res["applied"] = json!(false);
+            res["note"] = json!("The user discarded the changes: nothing was written to the real files.");
+        }
+        Ok(res)
+    }
 }
 
 #[async_trait]
@@ -381,7 +612,7 @@ impl Tool<Turn> for RunShell {
             &format!(
                 "Run a command on the user's PC and get its output (exit, stdout, stderr). Commands may be joined with |, || \
                  and &&; ; & $( ) and backquotes are not supported, and there is no variable or glob expansion. These run \
-                 without asking: {}. Anything else, and anything that writes, waits for the user's OK. {} s limit, {} chars of output.",
+                 without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. {} s limit, {} chars of output.",
                 self.judge.allow.join(", "),
                 TIMEOUT.as_secs(),
                 MAX_OUTPUT
@@ -392,7 +623,10 @@ impl Tool<Turn> for RunShell {
     }
     fn needs_approval(&self, args: &Value) -> bool {
         // a line that doesn't parse is refused in call() without asking
-        matches!(self.verdict(args), Some(Verdict::Ask { .. }))
+        match args["command"].as_str().and_then(|c| parse(c).ok()) {
+            Some(line) => !matches!(self.judge.judge(&line), Verdict::Auto) && !self.isolated(args, &line),
+            None => false,
+        }
     }
     async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
         let line = parse(req_str(&args, "command")?)?;
@@ -402,6 +636,9 @@ impl Tool<Turn> for RunShell {
             Some(c) => c.to_string(),
             None => home(),
         };
+        if self.isolated(&args, &line) {
+            return Ok(self.run_isolated(&render(&line), &cwd, &args).await?.into());
+        }
         Ok(exec(&render(&line), &cwd, sandbox).await?.into())
     }
 }
@@ -455,5 +692,49 @@ mod tests {
         assert_eq!(r["stdout"], "hi\nfallback\n");
         assert_eq!(r["exit"], 0);
         assert!(clip(&"x".repeat(10), 4).starts_with("xxxx\n… (6"));
+    }
+
+    #[test]
+    fn isolation_skips_network_and_system_programs() {
+        for (cmd, ok) in [("mkdir -p x && touch x/a", true), ("cp a b", true), ("echo hi > f", true), ("curl -O http://x", false), ("git commit -m x", false),
+                          ("sudo rm x", false), ("systemctl stop foo", false), ("ls | tee y", true), ("hyprctl dispatch exit", false)] {
+            assert_eq!(isolatable(&parse(cmd).unwrap()), ok, "{cmd}");
+        }
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("irori-shell-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn lists_and_applies_an_upper_layer() {
+        let real = tmp("real");
+        std::fs::write(real.join("keep.txt"), "old").unwrap();
+        std::fs::write(real.join("gone.txt"), "x").unwrap();
+        let dir = tmp("ov");
+        let ov = Overlay { dir: dir.clone(), roots: vec![real.clone()] };
+        std::fs::create_dir_all(ov.upper(0).join("sub")).unwrap();
+        std::fs::write(ov.upper(0).join("keep.txt"), "new").unwrap();
+        std::fs::write(ov.upper(0).join("sub/a.txt"), "hello").unwrap();
+        // a whiteout needs mknod (root or a user namespace); skipped where it can't be made
+        let wh = std::process::Command::new("mknod").arg(ov.upper(0).join("gone.txt")).args(["c", "0", "0"]).status().is_ok_and(|s| s.success());
+        let cs = ov.changes().unwrap();
+        let kinds: Vec<_> = cs.iter().map(|c| (c.path.strip_prefix(&real).unwrap().to_str().unwrap().to_string(), c.kind)).collect();
+        assert!(kinds.contains(&("keep.txt".into(), "changed")));
+        assert!(kinds.contains(&("sub/a.txt".into(), "created")));
+        assert_eq!(kinds.contains(&("gone.txt".into(), "deleted")), wh);
+        assert!(ov.apply(&cs).is_empty());
+        assert_eq!(std::fs::read_to_string(real.join("keep.txt")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(real.join("sub/a.txt")).unwrap(), "hello");
+        assert_eq!(real.join("gone.txt").exists(), !wh);
+        // a file that moved on since the listing is skipped
+        let cs2 = vec![Change { kind: "changed", path: real.join("keep.txt"), size: 1, root: 0, rel: "keep.txt".into(), base: Some(1) }];
+        assert_eq!(ov.apply(&cs2).len(), 1);
+        drop(ov);
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(real);
     }
 }
