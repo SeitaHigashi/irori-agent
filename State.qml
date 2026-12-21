@@ -674,6 +674,41 @@ QtObject {
     if (Object.keys(hlCache).length >= 64) hlCache = {};
     hlCache[key] = html;
   }
+  // ---- whole conversation as Markdown (Copy all / Save) ----
+  property string flash: ""          // "Copied" / "Saved: path", shown 3 s in the bottom row
+  property Timer flashT: Timer { interval: 3000; onTriggered: s.flash = "" }
+  function showFlash(t) { flash = t; flashT.restart(); }
+  function title() { return items.find(it => it.kind === "user")?.text.split("\n")[0] || "New chat"; }
+  function markdown() {
+    flushReveal();
+    const out = ["# " + title(), "", Qt.formatDateTime(new Date(), "yyyy-MM-dd hh:mm") + " · " + model + " (" + providerName + ")"];
+    let last = "";
+    for (const it of items) {
+      const head = it.kind === "user" ? "You" : it.kind === "reasoning" ? last : "AI";
+      if (head !== last) { out.push("", "## " + head, ""); last = head; }
+      switch (it.kind) {
+      case "user": out.push(it.text + (it.images ? "\n\n[screenshot ×" + it.images + "]" : "")); break;
+      case "assistant": out.push(it.text, ""); break;
+      case "tool": out.push((it.sub ? "  " : "") + "- " + describe(it.name, it.args) + " `" + it.name + "`"); break;
+      case "plan": for (const st of it.steps ?? []) out.push("- [" + (st.status === "done" ? "x" : " ") + "] " + st.text); break;
+      case "error": case "note": out.push("", "> " + it.text); break;
+      }
+    }
+    return out.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+  }
+  function copyAll() { if (items.length) { copyText(markdown()); showFlash("Copied"); } }
+  function saveAll() {
+    if (!items.length) return;
+    const slug = title().toLowerCase().replace(/[\s\/\\:*?"<>|#.]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "chat";
+    saveProc.command = ["sh", "-c", 'd="$HOME/Documents/irori-ai"; mkdir -p "$d" || exit 1; f="$d/$1.md"; n=2; '
+      + 'while [ -e "$f" ]; do f="$d/$1-$n.md"; n=$((n+1)); done; printf %s "$2" > "$f" && printf %s "$f"',
+      "sh", Qt.formatDateTime(new Date(), "yyyy-MM-dd-hhmm") + "-" + slug, markdown()];
+    saveProc.running = true;
+  }
+  property Process saveProc: Process {
+    stdout: StdioCollector { id: saveOut }
+    onExited: code => s.showFlash(code === 0 ? "Saved: " + saveOut.text.replace(Quickshell.env("HOME"), "~") : "Could not save")
+  }
   function copyText(t) { Quickshell.execDetached(["wl-copy", "--", t]); }
   function copyLast() {
     flushReveal();

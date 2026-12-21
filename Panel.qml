@@ -6,7 +6,7 @@ import "Fences.js" as F
 
 // The AI panel: chat, history and settings in one column (design: docs in the irori AI design doc).
 // Keys (input focused): Enter send, Shift+Enter newline, Esc stop / close, Ctrl+N new, Ctrl+O history,
-// Ctrl+1 / Ctrl+2 attach the screen / the focused window, Ctrl+Y copy the last answer,
+// Ctrl+1 / Ctrl+2 attach the screen / the focused window, Ctrl+Y copy the last answer, Ctrl+Shift+Y copy all, Ctrl+S save as Markdown,
 // Ctrl+A auto-approval on/off, Ctrl+P next model (the chip at the bottom lists the switched-on models of all providers).
 // While a tool waits for approval: Enter runs it, Esc declines.
 // It exists only while open; the conversation lives in State.
@@ -114,7 +114,8 @@ Column {
     width: parent.width
     spacing: 6
     Text {
-      width: parent.width - 3 * 32
+      width: parent.width - (canExport ? 5 : 3) * 32
+      readonly property bool canExport: root.view === "chat" && (root.st?.items.length ?? 0) > 0
       anchors.verticalCenter: parent.verticalCenter
       elide: Text.ElideRight
       font.family: root.t.font; font.pixelSize: root.t.textMd; font.weight: Font.DemiBold
@@ -122,6 +123,8 @@ Column {
       text: root.view === "history" ? "History" : root.view === "settings" ? "AI · Settings"
         : (root.st?.items.find(it => it.kind === "user")?.text.split("\n")[0] || "New chat")
     }
+    IconBtn { visible: root.view === "chat" && (root.st?.items.length ?? 0) > 0; code: 0xF018F; tip: "Copy all as Markdown (Ctrl+Shift+Y)"; onClicked: root.st.copyAll() }   // content-copy
+    IconBtn { visible: root.view === "chat" && (root.st?.items.length ?? 0) > 0; code: 0xF0193; tip: "Save as Markdown (Ctrl+S)"; onClicked: root.st.saveAll() }           // content-save
     IconBtn { code: 0xF0415; tip: "New chat (Ctrl+N)"; onClicked: { root.st.newConversation(); root.view = "chat"; } }  // plus
     IconBtn { code: 0xF02DA; on: root.view === "history"; tip: "History (Ctrl+O)"; onClicked: root.toggleView("history") }   // history
     IconBtn { code: 0xF0493; on: root.view === "settings"; tip: "Settings"; onClicked: root.toggleView("settings") }          // cog
@@ -704,7 +707,7 @@ Column {
     }
     Small { width: parent.width - kh.implicitWidth - chip.width - (effBtn.visible ? effBtn.width + 8 : 0) - autoBtn.width - 24; elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
-      text: (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
+      text: root.st?.flash ? root.st.flash : (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
     Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc to stop" : "Enter send · Esc close" }
   }
 
@@ -729,7 +732,8 @@ Column {
     case Qt.Key_O: toggleView("history"); e.accepted = true; break;
     case Qt.Key_1: st.attach("screen"); e.accepted = true; break;
     case Qt.Key_2: st.attach("window"); e.accepted = true; break;
-    case Qt.Key_Y: st.copyLast(); e.accepted = true; break;
+    case Qt.Key_Y: (e.modifiers & Qt.ShiftModifier) ? st.copyAll() : st.copyLast(); e.accepted = true; break;
+    case Qt.Key_S: st.saveAll(); e.accepted = true; break;
     case Qt.Key_P: st.nextModel(); e.accepted = true; break;
     case Qt.Key_A: st.setAutoApprove(!st.autoApprove); e.accepted = true; break;
     }
