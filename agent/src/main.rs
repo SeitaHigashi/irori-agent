@@ -15,6 +15,7 @@ mod sources;
 mod store;
 mod tools;
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -217,11 +218,13 @@ struct Panel {
     /// run_shell's allow list, for the approval card.
     shell_allow: Option<Vec<String>>,
     judge: Option<judge::Judge>,
+    /// Set when a call reads from this PC.
+    read: sources::ReadPc,
 }
 
 impl Panel {
     fn new(io: Io, max_steps: usize, shell_allow: Option<Vec<String>>, judge: Option<judge::Judge>) -> Self {
-        Self { io, shell_allow, judge, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps }
+        Self { io, shell_allow, judge, read: Default::default(), said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps }
     }
     /// The round about to start: the panel's status line shows it.
     fn step(&self) {
@@ -318,6 +321,9 @@ impl Hooks for Panel {
     fn on_tool_start(&mut self, c: &ToolCall, args: &Value) {
         let i = self.started;
         self.started += 1;
+        if sources::reads_pc(&c.function.name) {
+            self.read.store(true, Relaxed);
+        }
         match c.function.name.as_str() {
             "reply" => {
                 // whatever did not stream (a server that sends whole replies)
@@ -432,6 +438,8 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         said.push(req.text.clone());
         judge::Judge::new(cfg.judge.clone(), said, defs.clone())
     });
+    let read = sources::ReadPc::default();
+    read.store(store.has_read(&conv)? || !req.attachments.is_empty(), Relaxed);
     let own = {
         let mut v = gotoku::web::tools(Arc::new(Web::new(cfg.brave_key.clone().filter(|k| !k.is_empty()), "irori-agent/0.1")?));
         v.extend(gotoku::memory::tools(MemoryScope {
@@ -445,7 +453,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         if cfg.shell {
             v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)) }));
         }
-        v
+        v.into_iter().map(|t| sources::guard(t, &read)).collect::<Vec<_>>()
     };
     let fits = defs.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget;
     let code_mode = match cfg.tool_mode.as_str() {
@@ -473,6 +481,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         let mut rc = code::RunCode::new(io.clone(), catalog);
         rc.shell_allow = cfg.shell_allow.clone();
         rc.judge = judge.clone();
+        rc.read = read.clone();
         tools.add(rc);
     } else {
         let irori = tools::select(io, defs, &req.text, cfg.tool_budget);
@@ -521,6 +530,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
 
     let max_steps = cfg.max_steps.clamp(1, 40);
     let mut panel = Panel::new(io.clone(), max_steps, cfg.shell_allow.clone(), judge);
+    panel.read = read.clone();
     panel.step();
     let mut turn = Turn { looks: 0, images: !req.attachments.is_empty() };
     let lc = LoopConfig {
@@ -566,9 +576,15 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     };
     let Some(result) = result else {
         close_calls(&mut msgs);
+        if read.load(Relaxed) {
+            store.mark_read(&conv)?;
+        }
         store.append(&conv, &msgs[first_new..], now_ms())?;
         return Ok(());
     };
+    if read.load(Relaxed) {
+        store.mark_read(&conv)?;
+    }
     // save what happened even when the LLM failed midway
     store.append(&conv, &msgs[first_new..], now_ms())?;
     let out = result?;

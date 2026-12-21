@@ -49,11 +49,13 @@ pub struct RunCode {
     pub shell_allow: Option<Vec<String>>,
     /// Auto-approval before a card (see crate::judge).
     pub judge: Option<crate::judge::Judge>,
+    /// Set when a call reads from this PC.
+    pub read: crate::sources::ReadPc,
 }
 
 impl RunCode {
     pub fn new(io: Io, catalog: Catalog) -> Self {
-        Self { io, catalog, runs: AtomicUsize::new(0), shell_allow: None, judge: None }
+        Self { io, catalog, runs: AtomicUsize::new(0), shell_allow: None, judge: None, read: Default::default() }
     }
 }
 
@@ -124,6 +126,9 @@ impl RunCode {
                 self.io.emit(json!({"ev": "result", "id": id, "name": shown, "ok": false, "result": v.to_string(), "images": 0})).await;
                 return v;
             }
+        }
+        if crate::sources::reads_pc(name) {
+            self.read.store(true, Ordering::Relaxed);
         }
         let v = match src.call(name, args).await {
             Ok(o) => o.value,

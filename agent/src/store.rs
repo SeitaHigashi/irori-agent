@@ -53,6 +53,9 @@ impl Store {
                  at INTEGER NOT NULL,
                  PRIMARY KEY (conversation, seq)
              );
+             CREATE TABLE IF NOT EXISTS read_pc (
+                 conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE
+             );
              PRAGMA foreign_keys = ON;",
         )?;
         Ok(Self { conn })
@@ -76,6 +79,16 @@ impl Store {
         }
         self.conn.execute("UPDATE conversations SET updated_at = ?2 WHERE id = ?1", params![id, now_ms])?;
         Ok(())
+    }
+
+    /// Remembers that the conversation read something from this PC (see `sources::ReadPc`).
+    pub fn mark_read(&self, id: &str) -> Result<()> {
+        self.conn.execute("INSERT OR IGNORE INTO read_pc (conversation) VALUES (?1)", params![id])?;
+        Ok(())
+    }
+
+    pub fn has_read(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM read_pc WHERE conversation = ?1)", params![id], |r| r.get(0))?)
     }
 
     /// The last `limit` messages, oldest first, starting at a user message so tool results never lose their call.
