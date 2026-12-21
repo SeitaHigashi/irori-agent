@@ -46,8 +46,12 @@ the agent runs with its own tools only.
 shell: words, quotes, the joins `|`, `||`, `&&` and the redirections `>`, `>>`, `<`, `2>`, `2>&1`; `;`, `&`, `$( )`
 and backquotes are refused and nothing is expanded. When every program is in the allow list (default: `ls`, `cat`,
 `grep`, `df`, ... see `agent/src/shell.rs`) it runs without asking, inside bubblewrap with `/` read-only. Anything
-else asks in the panel first, and so does every command that writes (`rm`, `cp`, `sed -i`, `git commit`, `>` ...),
-which can't be allowed for good. "Always allow" on the card adds the other programs to the list. 10 s, 4,000 chars.
+else runs first in an isolated copy (bubblewrap 0.11+: `/` read-only, the home folder and the cwd as overlayfs, no
+network). If it wrote files, the panel lists them on an Apply / Discard card and only Apply copies them to the real
+files; if it wrote nothing the result comes back without a card. Programs that need the network (`curl`, `git`, `nix`,
+...) or the system (`sudo`, `systemctl`, `hyprctl` ...) can't be isolated and ask before running, as does everything
+when overlayfs isn't available. Writes can't be allowed for good; "Always allow" adds other programs to the list.
+10 s, 4,000 chars, 256 MB of changes.
 
 ### Code mode
 
@@ -84,7 +88,7 @@ confirm card first goes to a judge model (`judgeModel`): a decision model only, 
 `architecture.output_modalities` ["decisions"] (OpenRouter's TypeSafe Jev, llama-swap v262+ with llama.cpp decision
 models such as `d1-2b`), or listed by hand in the provider's `decision` ids. It sees only the user's messages and the
 call, is asked one typed question on `<base URL>/systemone` (OpenRouter: also `/api/alpha/decisions`), and the call runs
-when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Destructive tools and shell commands that write always ask; the judge still looks at them and its say shows on the card.
+when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Destructive tools always ask, and so does applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
 
 Keys: an API key is optional (local servers need none). Save it from the panel's settings (Secret
 Service, per base URL), or `secret-tool store --label="irori AI" service irori-ai url <base URL>`;

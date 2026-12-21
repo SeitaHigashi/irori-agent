@@ -523,9 +523,18 @@ Column {
       x: 12; y: 12; width: parent.width - 24
       spacing: 8
       readonly property var sh: root.st?.approval?.shell ?? null
-      Text { text: ac.sh ? "Run this command?" : "Run this?"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
+      readonly property var apply: ac.sh?.apply ?? null
+      Text { text: ac.apply ? "Apply " + ac.apply.length + " change" + (ac.apply.length === 1 ? "" : "s") + "?" : ac.sh ? "Run this command?" : "Run this?"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
       Small { color: root.t.fg; font.family: root.t.mono
         text: ac.sh ? root.st.approval.command : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
+      Small { visible: !!ac.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
+      Repeater {   // what the isolated run wrote (first 20)
+        model: (ac.apply ?? []).slice(0, 20)
+        Small { required property var modelData; width: ac.width; wrapMode: Text.WrapAnywhere; font.family: root.t.mono; color: root.t.fg
+          text: (modelData.kind === "created" ? "Created  " : modelData.kind === "deleted" ? "Deleted  " : "Changed  ") + modelData.path
+            + (modelData.kind === "deleted" ? "" : "  (" + (modelData.size < 1024 ? modelData.size + " B" : Math.round(modelData.size / 1024) + " KB") + ")") }
+      }
+      Small { visible: (ac.apply?.length ?? 0) > 20; color: root.t.fgDim; text: "…and " + ((ac.apply?.length ?? 0) - 20) + " more" }
       Small {   // why the judge didn't let it through
         readonly property var j: root.st?.approval?.judge ?? null
         visible: !!j; color: root.warn
@@ -536,9 +545,9 @@ Column {
         text: "Changes files or the system: " + (ac.sh?.writes ?? []).join(", ") }
       Row {
         spacing: 8
-        Btn { label: "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
+        Btn { label: ac.apply ? "Apply (Enter)" : "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
         Btn { visible: (ac.sh?.remember ?? []).length > 0; label: "Always allow " + (ac.sh?.remember ?? []).join(", "); onClicked: root.st.approveAlways() }
-        Btn { label: "Cancel (Esc)"; onClicked: root.st.approve(false) }
+        Btn { label: ac.apply ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.st.approve(false) }
       }
     }
   }

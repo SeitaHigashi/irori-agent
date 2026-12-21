@@ -440,7 +440,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             now_ms: now,
         }));
         if cfg.shell {
-            v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()) }));
+            v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()), io: Some(io.clone()) }));
         }
         v
     };
