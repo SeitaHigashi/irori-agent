@@ -581,6 +581,14 @@ impl RunShell {
         let ov = Overlay::new(cwd)?;
         let mut res = ov.run(script, cwd).await?;
         let changes = ov.changes()?;
+        // the sandbox itself failed (e.g. a mount under $HOME that overlayfs can't stack on): ask first, run as before
+        if changes.is_empty() && res["exit"] == 1 && res["stderr"].as_str().is_some_and(|e| e.starts_with("bwrap:")) {
+            let ev = json!({"ev": "approve", "call": "", "name": NAME, "args": args, "shell": self.card(args)});
+            if !io.ask(ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false)) {
+                bail!("the user did not allow the command");
+            }
+            return exec(script, cwd, false).await;
+        }
         res["isolated"] = json!(true);
         let list: Vec<Value> = changes.iter().map(|c| json!({"kind": c.kind, "path": c.path, "size": c.size})).collect();
         if changes.is_empty() {
@@ -611,7 +619,7 @@ impl Tool<Turn> for RunShell {
             NAME,
             &format!(
                 "Run a command on the user's PC and get its output (exit, stdout, stderr). Commands may be joined with |, || \
-                 and &&; ; & $( ) and backquotes are not supported, and there is no variable or glob expansion. These run \
+                 and &&; ; & $( ) and backquotes are not supported, and there is no variable, glob or ~ expansion (use absolute paths). These run \
                  without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. {} s limit, {} chars of output.",
                 self.judge.allow.join(", "),
                 TIMEOUT.as_secs(),
