@@ -47,8 +47,9 @@ shell: words, quotes, the joins `|`, `||`, `&&` and the redirections `>`, `>>`, 
 and backquotes are refused and nothing is expanded. When every program is in the allow list (default: `ls`, `cat`,
 `grep`, `df`, ... see `agent/src/shell.rs`) it runs without asking, inside bubblewrap with `/` read-only. Anything
 else runs first in an isolated copy (bubblewrap 0.11+: `/` read-only, the home folder and the cwd as overlayfs, no
-network). If it wrote files, the panel lists them on an Apply / Discard card and only Apply copies them to the real
-files; if it wrote nothing the result comes back without a card. Programs that need the network (`curl`, `git`, `nix`,
+network, its own process list, and no daemon sockets in `/run` or nix). If it wrote files, the panel lists them on an Apply / Discard card and only Apply copies them to the real
+files; if it wrote nothing the result comes back without a card. `rg --pre` and `sort --compress-program` run other programs and
+count as writes. Programs that need the network (`curl`, `git`, `nix`,
 ...) or the system (`sudo`, `systemctl`, `hyprctl` ...) can't be isolated and ask before running, as does everything
 when overlayfs isn't available. Writes can't be allowed for good; "Always allow" adds other programs to the list.
 10 s, 4,000 chars, 256 MB of changes.

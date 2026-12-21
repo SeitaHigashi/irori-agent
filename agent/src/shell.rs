@@ -11,7 +11,7 @@
 //!
 //! - Since the overlayfs change, anything else that can be isolated (no network program, nothing that
 //!   talks to the system) runs first in bubblewrap with `/` read-only, the home folder and the cwd as
-//!   overlayfs and no network; what it wrote is listed on an "Apply" card, and only Apply copies it to the
+//!   overlayfs, no network, its own process list and no daemon sockets; what it wrote is listed on an "Apply" card, and only Apply copies it to the
 //!   real files (see [`Overlay`]). Commands that can't be isolated keep the pre-run card.
 //!
 //! The words are quoted again and run with `sh -c` (in the sandbox or not), so no expansion happens.
@@ -235,7 +235,9 @@ pub fn writes(c: &Cmd) -> Option<String> {
     let w = match p {
         "sed" | "perl" => args.iter().any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place" || a.starts_with("--in-place=")),
         "find" => has(&["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]),
-        "sort" => args.iter().any(|a| a == "-o" || (a.starts_with("-o") && !a.starts_with("--")) || a.starts_with("--output")),
+        // --compress-program (also abbreviated) and rg --pre run another program
+        "sort" => args.iter().any(|a| a == "-o" || (a.starts_with("-o") && !a.starts_with("--")) || a.starts_with("--output") || a.starts_with("--co")),
+        "rg" => has(&["--pre"]),
         "curl" | "wget" => p == "wget" || has(&["-o", "-O", "--output", "--remote-name", "-T", "--upload-file", "-d", "--data", "-X", "-F"]),
         "git" => !matches!(sub, "status" | "log" | "show" | "diff" | "branch" | "remote" | "rev-parse" | "ls-files" | "blame" | "grep" | "describe" | "tag" | "config" | "shortlog"),
         "systemctl" | "loginctl" | "journalctl" => {
@@ -362,7 +364,23 @@ const SYSTEM: &[&str] = &[
     "sudo", "doas", "su", "pkexec", "run0", "mount", "umount", "kill", "pkill", "killall", "reboot", "shutdown", "poweroff", "mkfs",
     "fdisk", "parted", "wipefs", "nixos-rebuild", "home-manager", "crontab", "systemctl", "loginctl", "hyprctl", "qs", "wl-copy",
     "notify-send", "dbus-send", "busctl", "gdbus", "wpctl", "brightnessctl", "nmcli", "bluetoothctl",
+    // talk to a daemon over a socket the isolation hides
+    "systemd-run", "pactl", "playerctl", "awww", "swww", "xdg-open", "gio", "gsettings", "dconf", "secret-tool", "makoctl",
 ];
+
+/// Cuts the isolation off from everything that isn't a file: the network, other processes, and the daemons'
+/// sockets in /run (systemd, D-Bus, Hyprland, docker) and nix. A read-only bind alone lets a command connect to them.
+fn sealed() -> Vec<String> {
+    let mut a = vec!["--unshare-net", "--unshare-pid", "--unshare-ipc", "--tmpfs", "/run"];
+    // what /run holds that commands read: NixOS's programs and drivers, removable drives
+    for p in ["/run/current-system", "/run/opengl-driver", "/run/media"] {
+        a.extend(["--ro-bind-try", p, p]);
+    }
+    if Path::new("/nix/var/nix/daemon-socket").is_dir() {
+        a.extend(["--tmpfs", "/nix/var/nix/daemon-socket"]);
+    }
+    a.into_iter().map(String::from).collect()
+}
 
 /// True when every program of the line can run in the isolation.
 pub fn isolatable(line: &Line) -> bool {
@@ -378,7 +396,9 @@ pub fn overlay_available() -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
     *OK.get_or_init(|| {
         std::process::Command::new(bwrap())
-            .args(["--ro-bind", "/", "/", "--overlay-src", "/etc", "--tmp-overlay", "/etc", "--unshare-net", "--", "sh", "-c", ":"])
+            .args(["--ro-bind", "/", "/", "--proc", "/proc", "--overlay-src", "/etc", "--tmp-overlay", "/etc"])
+            .args(sealed())
+            .args(["--", "sh", "-c", ":"])
             .stdin(std::process::Stdio::null())
             .output()
             .is_ok_and(|o| o.status.success())
@@ -471,12 +491,13 @@ impl Overlay {
         self.dir.join(format!("u{i}"))
     }
 
-    /// bubblewrap arguments: `/` read-only, the roots as overlays, no network.
+    /// bubblewrap arguments: `/` read-only, the roots as overlays, [`sealed`].
     fn args(&self, cwd: &str, script: &str) -> Vec<String> {
-        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0"]
+        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0"]
             .iter()
             .map(|s| s.to_string())
             .collect();
+        a.extend(sealed());
         match &self.scratch {
             Some(sc) => a.extend(["--bind".into(), sc.dir.to_string_lossy().into(), "/tmp".into()]),
             None => a.extend(["--tmpfs".into(), "/tmp".into()]),
@@ -608,12 +629,15 @@ impl RunShell {
     fn isolated(&self, args: &Value, line: &Line) -> bool {
         self.io.is_some() && !matches!(self.judge.judge(line), Verdict::Auto) && isolatable(line) && overlay_available() && args["command"].is_string()
     }
-    /// For the panel's card: what the command writes and what "Don't ask again" would allow.
+    /// For the panel's card: what the command writes, what "Don't ask again" would add, and the list it adds to.
     pub fn card(&self, args: &Value) -> Value {
-        match self.verdict(args) {
+        let mut card = match self.verdict(args) {
             Some(Verdict::Ask { writes, remember }) => json!({"writes": writes, "remember": remember}),
             _ => json!({}),
-        }
+        };
+        // without it "Always allow" replaces the whole list with `remember`
+        card["allow"] = json!(self.judge.allow);
+        card
     }
 }
 
@@ -624,10 +648,7 @@ pub fn card_into(ev: &mut Value, allow: &Option<Vec<String>>, name: &str, args: 
     if name != NAME && name != "agent.run_shell" {
         return;
     }
-    let judge = Judge::new(allow.clone());
-    let mut card = RunShell { judge, io: None, scratch: None }.card(args);
-    card["allow"] = json!(Judge::new(allow.clone()).allow);
-    ev["shell"] = card;
+    ev["shell"] = RunShell { judge: Judge::new(allow.clone()), io: None, scratch: None }.card(args);
 }
 
 impl RunShell {
@@ -764,8 +785,37 @@ mod tests {
     #[test]
     fn isolation_skips_network_and_system_programs() {
         for (cmd, ok) in [("mkdir -p x && touch x/a", true), ("cp a b", true), ("echo hi > f", true), ("curl -O http://x", false), ("git commit -m x", false),
-                          ("sudo rm x", false), ("systemctl stop foo", false), ("ls | tee y", true), ("git status", true), ("git log -3 | head", true), ("git commit -m x", false), ("git fetch", false), ("git push", false), ("hyprctl dispatch exit", false)] {
+                          ("sudo rm x", false), ("systemctl stop foo", false), ("ls | tee y", true), ("git status", true), ("git log -3 | head", true), ("git commit -m x", false), ("git fetch", false), ("git push", false), ("hyprctl dispatch exit", false), ("systemd-run --user rm x", false)] {
             assert_eq!(isolatable(&parse(cmd).unwrap()), ok, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn programs_that_run_others_count_as_writes() {
+        for s in ["sort --compress-program=sh x", "sort --compress-prog sh x", "rg --pre sh x", "rg --pre=sh x"] {
+            assert!(matches!(v(s), Verdict::Ask { writes, .. } if !writes.is_empty()), "{s}");
+        }
+        assert_eq!(v("sort -r x | rg --pretty y"), Verdict::Auto);
+    }
+
+    #[test]
+    fn the_card_carries_the_allow_list() {
+        let sh = RunShell { judge: Judge::new(Some(vec!["ls".into()])), io: None, scratch: None };
+        assert_eq!(sh.card(&json!({"command": "journalctl"}))["allow"], json!(["ls"]));
+    }
+
+    /// Runs real bubblewrap; skipped where it can't start (no user namespaces).
+    #[test]
+    fn sealed_hides_processes_and_run() {
+        let run = |script: &str| std::process::Command::new(bwrap()).args(["--ro-bind", "/", "/", "--proc", "/proc"]).args(sealed()).args(["--", "sh", "-c", script]).output();
+        if !run(":").is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let out = run(&format!("kill -0 {} || echo no-process; ls /run", std::process::id())).unwrap();
+        let out = String::from_utf8_lossy(&out.stdout);
+        assert!(out.contains("no-process"), "{out}");
+        for hidden in ["user", "dbus", "systemd", "docker.sock"] {
+            assert!(!out.lines().any(|l| l == hidden), "/run/{hidden} is visible");
         }
     }
 
