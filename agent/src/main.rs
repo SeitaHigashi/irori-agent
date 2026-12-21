@@ -530,31 +530,45 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         context_budget: ctx_tokens.map(|n| n.saturating_sub(2048).max(1024)),
         ..Default::default()
     };
-    let mut result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await;
-    // Out of rounds without a word to the user (seen with orfree/hybrid: 15 web fetches, no answer):
-    // one last round where reply is the only tool, so the user gets what was found so far.
-    if let Ok(out) = &result {
-        if out.end == EndReason::MaxSteps && !panel.said {
-            msgs.push(Message::new("user", WRAP_UP));
-            panel.max_steps += 1;
-            panel.step();
-            let mut last = Toolbox::<Turn>::new();
-            last.add(ReplyTool);
-            // one round: the reply is the answer, no second round just to call done
-            let wrap = LoopConfig { max_steps: 1, coach: false, ..Default::default() };
-            match run(&llm, &mut msgs, &last, &mut turn, &mut panel, &wrap).await {
-                Ok(w) => {
-                    let mut o = out.clone();
-                    o.steps += w.steps;
-                    o.usage.prompt_tokens += w.usage.prompt_tokens;
-                    o.usage.completion_tokens += w.usage.completion_tokens;
-                    o.usage.total_tokens += w.usage.total_tokens;
-                    result = Ok(o);
+    // Stop in the panel sends SIGTERM: drop the loop (its commands die with it) but keep what it did
+    let mut stopped = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let rounds = async {
+        let mut result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await;
+        // Out of rounds without a word to the user (seen with orfree/hybrid: 15 web fetches, no answer):
+        // one last round where reply is the only tool, so the user gets what was found so far.
+        if let Ok(out) = &result {
+            if out.end == EndReason::MaxSteps && !panel.said {
+                msgs.push(Message::new("user", WRAP_UP));
+                panel.max_steps += 1;
+                panel.step();
+                let mut last = Toolbox::<Turn>::new();
+                last.add(ReplyTool);
+                // one round: the reply is the answer, no second round just to call done
+                let wrap = LoopConfig { max_steps: 1, coach: false, ..Default::default() };
+                match run(&llm, &mut msgs, &last, &mut turn, &mut panel, &wrap).await {
+                    Ok(w) => {
+                        let mut o = out.clone();
+                        o.steps += w.steps;
+                        o.usage.prompt_tokens += w.usage.prompt_tokens;
+                        o.usage.completion_tokens += w.usage.completion_tokens;
+                        o.usage.total_tokens += w.usage.total_tokens;
+                        result = Ok(o);
+                    }
+                    Err(e) => result = Err(e),
                 }
-                Err(e) => result = Err(e),
             }
         }
-    }
+        result
+    };
+    let result = tokio::select! {
+        r = rounds => Some(r),
+        _ = stopped.recv() => None,
+    };
+    let Some(result) = result else {
+        close_calls(&mut msgs);
+        store.append(&conv, &msgs[first_new..], now_ms())?;
+        return Ok(());
+    };
     // save what happened even when the LLM failed midway
     store.append(&conv, &msgs[first_new..], now_ms())?;
     let out = result?;
@@ -573,6 +587,23 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                    "usage": {"prompt": out.usage.prompt_tokens, "completion": out.usage.completion_tokens, "total": out.usage.total_tokens}}))
         .await;
     Ok(())
+}
+
+/// Gives every tool call without a result one: a server refuses a history with an unanswered call.
+fn close_calls(msgs: &mut Vec<Message>) {
+    let Some(i) = msgs.iter().rposition(|m| m.tool_calls.is_some()) else { return };
+    let open: Vec<String> = msgs[i]
+        .tool_calls
+        .iter()
+        .flatten()
+        .filter(|c| !msgs[i + 1..].iter().any(|m| m.tool_call_id.as_deref() == Some(c.id.as_str())))
+        .map(|c| c.id.clone())
+        .collect();
+    for (n, id) in open.iter().enumerate() {
+        // right after the calls' other results, before anything the loop added later
+        let at = i + 1 + msgs[i + 1..].iter().take_while(|m| m.role == "tool").count().max(n);
+        msgs.insert(at, Message::tool_result(id, r#"{"error":"the user stopped the turn"}"#.into()));
+    }
 }
 
 /// An optional `--config '{...}'` (state_dir, base_url, api_key for `models`).
@@ -714,6 +745,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_turn_answers_its_open_calls() {
+        let call = |id: &str| serde_json::from_value::<gotoku::ToolCall>(json!({"id": id, "type": "function", "function": {"name": "x", "arguments": "{}"}})).unwrap();
+        let mut asked = Message::new("assistant", "");
+        asked.tool_calls = Some(vec![call("a"), call("b"), call("c")]);
+        let mut msgs = vec![Message::new("user", "q"), asked, Message::tool_result("a", "{}".into())];
+        close_calls(&mut msgs);
+        let ids: Vec<_> = msgs.iter().filter_map(|m| m.tool_call_id.clone()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(msgs.len(), 5);
+    }
 
     #[test]
     fn reasoning_info_reads_openrouter() {
