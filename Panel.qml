@@ -1,7 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
-import "Highlight.js" as H
+import Quickshell.Io
+import "Fences.js" as F
 
 // The AI panel: chat, history and settings in one column (design: docs in the irori AI design doc).
 // Keys (input focused): Enter send, Shift+Enter newline, Esc stop / close, Ctrl+N new, Ctrl+O history,
@@ -29,8 +30,29 @@ Column {
   function hex(c) { return String(Qt.rgba(c.r, c.g, c.b, 1)); }
   function turn(c, d) { return hex(Qt.hsla((c.hslHue + d) % 1, c.hslSaturation, c.hslLightness, 1)); }
   readonly property var codeColors: ({ kw: hex(t.accent), str: turn(t.accent, 1 / 3), num: turn(t.accent, 2 / 3), com: hex(t.fgDim) })
-  // colored RichText for code in a known language, else null (plain text)
-  function hl(code, lang) { return H.html(code, lang, codeColors); }
+  // Colored RichText for a piece of code: `irori-agent highlight` (tree-sitter) runs once per code + language
+  // and the answer is kept in State.hlCache. html stays "" for a language it doesn't know (the code shows plain).
+  component Hl: Process {
+    id: hp
+    property string code
+    property string lang
+    property bool want: true
+    property string html: ""
+    readonly property string key: lang + "\u0001" + code
+    function start() {
+      if (!want || !lang || !code) return;
+      const hit = root.st.hlCache[key];
+      if (hit !== undefined) { html = hit; return; }
+      const c = root.codeColors;
+      command = root.st.agentCmd(["highlight", lang, c.kw, c.str, c.num, c.com]);
+      running = true;
+    }
+    onWantChanged: start()
+    Component.onCompleted: start()
+    stdinEnabled: true
+    onStarted: { write(code); stdinEnabled = false; }
+    stdout: StdioCollector { onStreamFinished: { hp.html = text; root.st.cacheHl(hp.key, text); } }
+  }
   width: 440
   spacing: 10
 
@@ -193,7 +215,7 @@ Column {
       readonly property var it: parent?.it ?? ({})
       width: parent?.width ?? 0
       spacing: 2
-      readonly property var segs: H.segments(ac.it.text ?? "")
+      readonly property var segs: F.segments(ac.it.text ?? "")
       Repeater {
         model: ac.segs.length
         delegate: Loader {
@@ -231,7 +253,8 @@ Column {
       id: cb
       readonly property var seg: parent?.seg ?? ({ text: "", lang: "" })
       // colored only once the closing ``` has arrived (a block still streaming stays plain)
-      readonly property var colored: seg.closed ? root.hl(seg.text, seg.lang) : null
+      readonly property string colored: hl.html
+      Hl { id: hl; code: cb.seg.text; lang: cb.seg.lang ?? ""; want: !!cb.seg.closed }
       width: parent?.width ?? 0
       height: ccol.implicitHeight + 16
       radius: 10
@@ -253,7 +276,7 @@ Column {
           selectByMouse: true
           wrapMode: TextEdit.WrapAnywhere
           textFormat: cb.colored ? TextEdit.RichText : TextEdit.PlainText
-          text: cb.colored ?? cb.seg.text
+          text: cb.colored || cb.seg.text
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fg
           selectionColor: root.t.accent; selectedTextColor: root.t.onAccent
         }
@@ -396,6 +419,7 @@ Column {
         const rest = Object.assign({}, v); delete rest.log;
         return v.log.replace(/\n$/, "") + (Object.keys(rest).length ? "\n" + JSON.stringify(rest, null, 2) : "");
       }
+      Hl { id: dh; code: dc.argText; lang: "js"; want: dc.it.name === "run_code" && typeof dc.argv?.code === "string" }
       readonly property var lines: resultText(it.result).split("\n")
       readonly property bool long: lines.length > 12
       readonly property string resText: all || !long ? lines.join("\n") : lines.slice(0, 12).join("\n")
@@ -428,9 +452,8 @@ Column {
         Text { visible: !!dc.it.judge?.reason; width: dcol.width; wrapMode: Text.Wrap; text: dc.it.judge?.reason ?? ""
           font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
         Mono { // run_code's code is JS: colored once, the card exists only while open
-          readonly property var colored: dc.it.name === "run_code" && typeof dc.argv?.code === "string" ? root.hl(dc.argText, "js") : null
-          textFormat: colored ? TextEdit.RichText : TextEdit.PlainText
-          text: colored ?? (dc.argText || "(none)") }
+          textFormat: dh.html ? TextEdit.RichText : TextEdit.PlainText
+          text: dh.html || dc.argText || "(none)" }
         Head { text: "Result" + (dc.it.images ? " · image ×" + dc.it.images : "") }
         Mono { text: dc.it.ok === undefined ? "(running…)" : dc.resText || "(empty)"; color: dc.it.ok === false ? root.warn : root.t.fg }
         Text { visible: dc.long; text: dc.all ? "Show less" : "Show all (" + dc.lines.length + " lines)"

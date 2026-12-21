@@ -668,6 +668,12 @@ QtObject {
     try { r = JSON.parse(r); } catch (x) {}
     Quickshell.execDetached(["wl-copy", "--", JSON.stringify({ tool: it.name, args: a, result: r ?? null }, null, 2)]);
   }
+  // colored code from `irori-agent highlight`, by language + code (a few dozen at most)
+  property var hlCache: ({})
+  function cacheHl(key, html) {
+    if (Object.keys(hlCache).length >= 64) hlCache = {};
+    hlCache[key] = html;
+  }
   function copyText(t) { Quickshell.execDetached(["wl-copy", "--", t]); }
   function copyLast() {
     flushReveal();

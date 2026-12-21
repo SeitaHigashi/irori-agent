@@ -7,6 +7,7 @@
 
 mod code;
 mod desktop;
+mod highlight;
 mod judge;
 mod proto;
 mod shell;
@@ -415,8 +416,16 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     // irori's tools (the panel lists them); how the model reaches them depends on tool_mode
     let defs = tools::fetch(io).await;
     let judge = cfg.judge.enabled.then(|| {
-        let mut said: Vec<String> = store.history(&conv, cfg.history).unwrap_or_default().iter()
-            .filter(|m| m.role == "user").filter_map(|m| match &m.content { Some(Content::Text(t)) => Some(t.clone()), _ => None }).collect();
+        let mut said: Vec<String> = store
+            .history(&conv, cfg.history)
+            .unwrap_or_default()
+            .iter()
+            .filter(|m| m.role == "user")
+            .filter_map(|m| match &m.content {
+                Some(Content::Text(t)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
         said.push(req.text.clone());
         judge::Judge::new(cfg.judge.clone(), said, defs.clone())
     });
@@ -628,12 +637,20 @@ async fn main_inner() -> Result<()> {
                           "decision": decision}));
             Ok(())
         }
+        "highlight" => {
+            // irori-agent highlight <lang> <keyword> <string> <number> <comment>, code on stdin
+            let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
+            let mut code = String::new();
+            tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::stdin(), &mut code).await?;
+            print!("{}", highlight::html(&code, &arg(1), &[arg(2), arg(3), arg(4), arg(5)])?);
+            Ok(())
+        }
         "judge-test" => {
             let cfg = cli_config(&args)?;
             print(&judge::test(cfg.judge).await?);
             Ok(())
         }
-        _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models | judge-test   [--config JSON]"),
+        _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models | judge-test | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
     }
 }
 
