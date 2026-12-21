@@ -318,11 +318,16 @@ pub fn home() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".into())
 }
 
-/// Runs a rendered line; `sandbox` = read-only `/` (writable empty /tmp).
-pub async fn exec(script: &str, cwd: &str, sandbox: bool) -> Result<Value> {
+/// Runs a rendered line; `sandbox` = read-only `/`, with `/tmp` = the conversation's scratch folder (read-only) if there is one, else an empty tmpfs.
+pub async fn exec(script: &str, cwd: &str, sandbox: bool, scratch: Option<&Path>) -> Result<Value> {
     let cmd = if sandbox {
         let mut c = tokio::process::Command::new(bwrap());
-        c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--die-with-parent", "--chdir", cwd, "--", "sh", "-c", script]);
+        c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+        match scratch.filter(|d| d.is_dir()) {
+            Some(d) => c.arg("--ro-bind").arg(d).arg("/tmp"),
+            None => c.args(["--tmpfs", "/tmp"]),
+        };
+        c.args(["--die-with-parent", "--chdir", cwd, "--", "sh", "-c", script]);
         c
     } else {
         let mut c = tokio::process::Command::new("sh");
@@ -638,7 +643,7 @@ impl RunShell {
             if !io.ask(ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false)) {
                 bail!("the user did not allow the command");
             }
-            return exec(script, cwd, false).await;
+            return exec(script, cwd, false, None).await;
         }
         res["isolated"] = json!(true);
         if let Some(sc) = &self.scratch {
@@ -701,7 +706,7 @@ impl Tool<Turn> for RunShell {
         if self.isolated(&args, &line) {
             return Ok(self.run_isolated(&render(&line), &cwd, &args).await?.into());
         }
-        Ok(exec(&render(&line), &cwd, sandbox).await?.into())
+        Ok(exec(&render(&line), &cwd, sandbox, self.scratch.as_ref().map(|s| s.dir.as_path())).await?.into())
     }
 }
 
@@ -750,7 +755,7 @@ mod tests {
 
     #[tokio::test]
     async fn runs_and_clips() {
-        let r = exec(&render(&parse("echo hi && false || echo fallback").unwrap()), "/", false).await.unwrap();
+        let r = exec(&render(&parse("echo hi && false || echo fallback").unwrap()), "/", false, None).await.unwrap();
         assert_eq!(r["stdout"], "hi\nfallback\n");
         assert_eq!(r["exit"], 0);
         assert!(clip(&"x".repeat(10), 4).starts_with("xxxx\n… (6"));

@@ -349,7 +349,7 @@ Column {
     visible: root.st?.shell ?? true
     width: root.width; height: 48; spacing: 10
     Component.onCompleted: root.st?.refreshScratch()
-    Label { title: "Scratch memory"; note: "The shell's /tmp for this conversation, kept in memory. Cleared by a new conversation or on start"; width: root.width - 320; anchors.verticalCenter: parent.verticalCenter }
+    Label { title: "Scratch memory"; note: "The shell's /tmp for this conversation, in memory"; width: root.width - 320; anchors.verticalCenter: parent.verticalCenter }
     Text { anchors.verticalCenter: parent.verticalCenter; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fg
       text: ((root.st?.scratchUsed ?? 0) / 1048576).toFixed(1) + " of " + (root.st?.scratchMb ?? 256) + " MB" }
     Btn { anchors.verticalCenter: parent.verticalCenter; text: "Clear"; onClicked: root.st.clearScratch("") }
