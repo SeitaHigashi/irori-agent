@@ -424,8 +424,8 @@ Column {
       }
       Hl { id: dh; code: dc.argText; lang: "js"; want: dc.it.name === "run_code" && typeof dc.argv?.code === "string" }
       readonly property var lines: resultText(it.result).split("\n")
-      readonly property bool long: lines.length > 12
-      readonly property string resText: all || !long ? lines.join("\n") : lines.slice(0, 12).join("\n")
+      readonly property bool folded: lines.length > 12
+      readonly property string resText: all || !folded ? lines.join("\n") : lines.slice(0, 12).join("\n")
       width: parent?.width ?? 0
       height: dcol.implicitHeight + 16
       radius: 10
@@ -459,7 +459,7 @@ Column {
           text: dh.html || dc.argText || "(none)" }
         Head { text: "Result" + (dc.it.images ? " · image ×" + dc.it.images : "") }
         Mono { text: dc.it.ok === undefined ? "(running…)" : dc.resText || "(empty)"; color: dc.it.ok === false ? root.warn : root.t.fg }
-        Text { visible: dc.long; text: dc.all ? "Show less" : "Show all (" + dc.lines.length + " lines)"
+        Text { visible: dc.folded; text: dc.all ? "Show less" : "Show all (" + dc.lines.length + " lines)"
           font.family: root.t.font; font.pixelSize: root.small; color: root.t.accent
           MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dc.all = !dc.all } }   // allow-raw: inline link
       }
