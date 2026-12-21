@@ -380,13 +380,49 @@ pub fn overlay_available() -> bool {
     })
 }
 
-/// The most the upper layer may hold before a result is refused (it lives in memory).
-const MAX_UPPER: u64 = 256 << 20;
+/// The conversation's /tmp inside the isolation: a folder in memory ($XDG_RUNTIME_DIR), kept between commands, with a size limit.
+#[derive(Clone)]
+pub struct Scratch {
+    pub dir: PathBuf,
+    /// Bytes: the folder may not be this full when a command starts, and an Apply may not be bigger.
+    pub limit: u64,
+}
+
+impl Scratch {
+    pub fn new(conversation: &str, mb: u64) -> Self {
+        let name: String = conversation.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        Self { dir: runtime_dir().join("irori").join("scratch").join(name), limit: mb.clamp(16, 4096) << 20 }
+    }
+    pub fn used(&self) -> u64 {
+        dir_size(&self.dir)
+    }
+    /// What the panel shows: `{used, limit}` in bytes.
+    pub fn event(&self) -> Value {
+        json!({"ev": "scratch", "used": self.used(), "limit": self.limit})
+    }
+}
+
+fn runtime_dir() -> PathBuf {
+    std::env::var("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir())
+}
+
+/// Bytes of the files under `dir` (links not followed); 0 when it isn't there.
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
 
 /// One isolated run: upper layers for the home folder (and the cwd outside it), deleted on drop.
 pub struct Overlay {
     dir: PathBuf,
     roots: Vec<PathBuf>,
+    scratch: Option<Scratch>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -402,21 +438,28 @@ pub struct Change {
 }
 
 impl Overlay {
-    pub fn new(cwd: &str) -> Result<Self> {
+    pub fn new(cwd: &str, scratch: Option<Scratch>) -> Result<Self> {
         let home = PathBuf::from(home());
         let mut roots = vec![home.clone()];
         let cwd = PathBuf::from(cwd);
         if !cwd.starts_with(&home) && cwd != Path::new("/") {
             roots.push(cwd);
         }
-        let base = std::env::var("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+        let base = runtime_dir();
+        if let Some(sc) = &scratch {
+            let used = sc.used();
+            if used > sc.limit {
+                bail!("the scratch folder (/tmp) is full: {} MB of {} MB. The user can clear it in Settings > Shell or start a new conversation", used >> 20, sc.limit >> 20);
+            }
+            std::fs::create_dir_all(&sc.dir)?;
+        }
         let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let dir = base.join("irori").join("shell").join(format!("{id}-{}", std::process::id()));
         for i in 0..roots.len() {
             std::fs::create_dir_all(dir.join(format!("u{i}")))?;
             std::fs::create_dir_all(dir.join(format!("w{i}")))?;
         }
-        Ok(Self { dir, roots })
+        Ok(Self { dir, roots, scratch })
     }
 
     fn upper(&self, i: usize) -> PathBuf {
@@ -425,10 +468,14 @@ impl Overlay {
 
     /// bubblewrap arguments: `/` read-only, the roots as overlays, no network.
     fn args(&self, cwd: &str, script: &str) -> Vec<String> {
-        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0"]
+        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0"]
             .iter()
             .map(|s| s.to_string())
             .collect();
+        match &self.scratch {
+            Some(sc) => a.extend(["--bind".into(), sc.dir.to_string_lossy().into(), "/tmp".into()]),
+            None => a.extend(["--tmpfs".into(), "/tmp".into()]),
+        }
         for (i, r) in self.roots.iter().enumerate() {
             let r = r.to_string_lossy().to_string();
             a.extend(["--overlay-src".into(), r.clone(), "--overlay".into(), self.upper(i).to_string_lossy().into(), self.dir.join(format!("w{i}")).to_string_lossy().into(), r]);
@@ -450,8 +497,9 @@ impl Overlay {
         for (i, root) in self.roots.iter().enumerate() {
             walk(&self.upper(i), Path::new(""), root, i, &mut out, &mut total)?;
         }
-        if total > MAX_UPPER {
-            bail!("the command wrote {} MB, more than the {} MB limit; nothing was applied", total >> 20, MAX_UPPER >> 20);
+        let max = self.scratch.as_ref().map_or(256 << 20, |s| s.limit);
+        if total > max {
+            bail!("the command wrote {} MB, more than the {} MB limit; nothing was applied", total >> 20, max >> 20);
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
@@ -543,6 +591,8 @@ pub struct RunShell {
     pub judge: Judge,
     /// The panel, for the Apply card of an isolated run (None: never isolate).
     pub io: Option<Io>,
+    /// The conversation's /tmp (None: an empty one per command).
+    pub scratch: Option<Scratch>,
 }
 
 impl RunShell {
@@ -570,7 +620,7 @@ pub fn card_into(ev: &mut Value, allow: &Option<Vec<String>>, name: &str, args: 
         return;
     }
     let judge = Judge::new(allow.clone());
-    let mut card = RunShell { judge, io: None }.card(args);
+    let mut card = RunShell { judge, io: None, scratch: None }.card(args);
     card["allow"] = json!(Judge::new(allow.clone()).allow);
     ev["shell"] = card;
 }
@@ -579,7 +629,7 @@ impl RunShell {
     /// Runs in the isolation, then asks the panel to apply what it wrote.
     async fn run_isolated(&self, script: &str, cwd: &str, args: &Value) -> Result<Value> {
         let io = self.io.as_ref().expect("isolated() checked io");
-        let ov = Overlay::new(cwd)?;
+        let ov = Overlay::new(cwd, self.scratch.clone())?;
         let mut res = ov.run(script, cwd).await?;
         let changes = ov.changes()?;
         // the sandbox itself failed (e.g. a mount under $HOME that overlayfs can't stack on): ask first, run as before
@@ -591,6 +641,9 @@ impl RunShell {
             return exec(script, cwd, false).await;
         }
         res["isolated"] = json!(true);
+        if let Some(sc) = &self.scratch {
+            io.emit(sc.event()).await;
+        }
         let list: Vec<Value> = changes.iter().map(|c| json!({"kind": c.kind, "path": c.path, "size": c.size})).collect();
         if changes.is_empty() {
             res["changes"] = json!([]);
@@ -711,6 +764,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn scratch_counts_bytes_and_refuses_when_full() {
+        let sc = Scratch { dir: tmp("scratch"), limit: 16 << 20 };
+        assert_eq!(sc.used(), 0);
+        std::fs::create_dir_all(sc.dir.join("a")).unwrap();
+        std::fs::write(sc.dir.join("a/f"), vec![0u8; 1000]).unwrap();
+        assert_eq!(sc.used(), 1000);
+        assert_eq!(sc.event()["limit"], 16u64 << 20);
+        assert!(Overlay::new("/", Some(sc.clone())).is_ok());
+        let full = Scratch { limit: 0, ..sc.clone() };
+        assert!(Overlay::new("/", Some(full)).is_err());
+        assert!(Scratch::new("a/../b", 4).dir.ends_with("a____b"));
+        assert_eq!(Scratch::new("x", 4).limit, 16 << 20);
+        let _ = std::fs::remove_dir_all(sc.dir);
+    }
+
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("irori-shell-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -724,7 +793,7 @@ mod tests {
         std::fs::write(real.join("keep.txt"), "old").unwrap();
         std::fs::write(real.join("gone.txt"), "x").unwrap();
         let dir = tmp("ov");
-        let ov = Overlay { dir: dir.clone(), roots: vec![real.clone()] };
+        let ov = Overlay { dir: dir.clone(), roots: vec![real.clone()], scratch: None };
         std::fs::create_dir_all(ov.upper(0).join("sub")).unwrap();
         std::fs::write(ov.upper(0).join("keep.txt"), "new").unwrap();
         std::fs::write(ov.upper(0).join("sub/a.txt"), "hello").unwrap();

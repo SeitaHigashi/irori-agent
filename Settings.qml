@@ -345,6 +345,22 @@ Column {
     Btn { text: "Reset"; width: 70; onClicked: root.api.set("shellAllow", null) }
   }
 
+  Row {
+    visible: root.st?.shell ?? true
+    width: root.width; height: 48; spacing: 10
+    Component.onCompleted: root.st?.refreshScratch()
+    Label { title: "Scratch memory"; note: "The shell's /tmp for this conversation, kept in memory. Cleared by a new conversation or on start"; width: root.width - 320; anchors.verticalCenter: parent.verticalCenter }
+    Text { anchors.verticalCenter: parent.verticalCenter; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fg
+      text: ((root.st?.scratchUsed ?? 0) / 1048576).toFixed(1) + " of " + (root.st?.scratchMb ?? 256) + " MB" }
+    Btn { anchors.verticalCenter: parent.verticalCenter; text: "Clear"; onClicked: root.st.clearScratch("") }
+  }
+  FieldRow {
+    visible: root.st?.shell ?? true
+    title: "Scratch limit (MB)"; note: "16 to 4096. A full /tmp stops isolated commands; also the biggest change you can Apply"
+    value: String(root.st?.scratchMb ?? 256)
+    onSaved: v => root.api.set("scratchMb", Math.max(16, Math.min(4096, parseInt(v) || 256)))
+  }
+
   Section { text: "Display" }
   Row {
     width: root.width; height: 44; spacing: 10

@@ -711,7 +711,17 @@ Column {
       MouseArea { id: ama; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: chip toggle
         onClicked: root.st.setAutoApprove(!autoBtn.on) }
     }
-    Small { width: parent.width - kh.implicitWidth - chip.width - (effBtn.visible ? effBtn.width + 8 : 0) - autoBtn.width - 24; elide: Text.ElideRight; wrapMode: Text.NoWrap
+    Rectangle {   // how full the shell's /tmp is (only when something is in it); warn colour past 80 %
+      id: scrBtn
+      visible: (root.st?.scratchUsed ?? 0) > 0
+      readonly property real used: (root.st?.scratchUsed ?? 0) / 1048576
+      width: visible ? sct.implicitWidth + 16 : 0; height: 22; radius: 7
+      color: root.ink(0.06)
+      Text { id: sct; anchors.centerIn: parent
+        text: "Scratch " + (scrBtn.used < 10 ? scrBtn.used.toFixed(1) : Math.round(scrBtn.used)) + " / " + (root.st?.scratchMb ?? 256) + " MB"
+        font.family: root.t.font; font.pixelSize: root.t.textXs; color: scrBtn.used > 0.8 * (root.st?.scratchMb ?? 256) ? root.warn : root.t.fg }
+    }
+    Small { width: parent.width - kh.implicitWidth - chip.width - (effBtn.visible ? effBtn.width + 8 : 0) - autoBtn.width - scrBtn.width - 24; elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
       text: (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
     Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc to stop" : "Enter send · Esc close" }
