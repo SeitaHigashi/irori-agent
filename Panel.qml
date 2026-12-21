@@ -514,40 +514,40 @@ Column {
   Rectangle {
     visible: root.view === "chat" && !!root.st?.approval
     width: parent.width
-    height: ac.implicitHeight + 24
+    height: ask.implicitHeight + 24
     radius: 12
     color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.08)
     border.color: root.t.accent
     Column {
-      id: ac
+      id: ask
       x: 12; y: 12; width: parent.width - 24
       spacing: 8
       readonly property var sh: root.st?.approval?.shell ?? null
-      readonly property var apply: ac.sh?.apply ?? null
-      Text { text: ac.apply ? "Apply " + ac.apply.length + " change" + (ac.apply.length === 1 ? "" : "s") + "?" : ac.sh ? "Run this command?" : "Run this?"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
+      readonly property var apply: ask.sh?.apply ?? null
+      Text { text: ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : "Run this?"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
       Small { color: root.t.fg; font.family: root.t.mono
-        text: ac.sh ? root.st.approval.command : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
-      Small { visible: !!ac.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
+        text: ask.sh ? root.st.approval.command : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
+      Small { visible: !!ask.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
       Repeater {   // what the isolated run wrote (first 20)
-        model: (ac.apply ?? []).slice(0, 20)
-        Small { required property var modelData; width: ac.width; wrapMode: Text.WrapAnywhere; font.family: root.t.mono; color: root.t.fg
+        model: (ask.apply ?? []).slice(0, 20)
+        Small { required property var modelData; width: ask.width; wrapMode: Text.WrapAnywhere; font.family: root.t.mono; color: root.t.fg
           text: (modelData.kind === "created" ? "Created  " : modelData.kind === "deleted" ? "Deleted  " : "Changed  ") + modelData.path
             + (modelData.kind === "deleted" ? "" : "  (" + (modelData.size < 1024 ? modelData.size + " B" : Math.round(modelData.size / 1024) + " KB") + ")") }
       }
-      Small { visible: (ac.apply?.length ?? 0) > 20; color: root.t.fgDim; text: "…and " + ((ac.apply?.length ?? 0) - 20) + " more" }
+      Small { visible: (ask.apply?.length ?? 0) > 20; color: root.t.fgDim; text: "…and " + ((ask.apply?.length ?? 0) - 20) + " more" }
       Small {   // why the judge didn't let it through
         readonly property var j: root.st?.approval?.judge ?? null
         visible: !!j; color: root.warn
         text: !j ? "" : j.error ? "Judge: " + j.error
           : "Judge: " + (j.p != null ? Math.round(j.p * 100) + "% safe, below " + root.st.judgeThreshold + "%" : j.safe ? "safe" : "unsafe")
             + (j.reason ? ". \"" + j.reason + "\"" : "") }
-      Small { visible: (ac.sh?.writes ?? []).length > 0; color: root.t.fg
-        text: "Changes files or the system: " + (ac.sh?.writes ?? []).join(", ") }
+      Small { visible: (ask.sh?.writes ?? []).length > 0; color: root.t.fg
+        text: "Changes files or the system: " + (ask.sh?.writes ?? []).join(", ") }
       Row {
         spacing: 8
-        Btn { label: ac.apply ? "Apply (Enter)" : "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
-        Btn { visible: (ac.sh?.remember ?? []).length > 0; label: "Always allow " + (ac.sh?.remember ?? []).join(", "); onClicked: root.st.approveAlways() }
-        Btn { label: ac.apply ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.st.approve(false) }
+        Btn { label: ask.apply ? "Apply (Enter)" : "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
+        Btn { visible: (ask.sh?.remember ?? []).length > 0; label: "Always allow " + (ask.sh?.remember ?? []).join(", "); onClicked: root.st.approveAlways() }
+        Btn { label: ask.apply ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.st.approve(false) }
       }
     }
   }
@@ -764,9 +764,9 @@ Column {
     width: parent.width
     height: 520
     clip: true
-    contentHeight: hl.implicitHeight
+    contentHeight: hist.implicitHeight
     Column {
-      id: hl
+      id: hist
       width: parent.width
       spacing: 2
       Small { visible: (root.st?.history.length ?? 0) === 0; text: "No chats yet." + ((root.st?.historyDays ?? 0) > 0 ? " Chats older than " + root.st.historyDays + " days are deleted." : "") }
@@ -775,7 +775,7 @@ Column {
         delegate: Rectangle {
           id: hr
           required property var modelData
-          width: hl.width; height: 40; radius: 8
+          width: hist.width; height: 40; radius: 8
           color: hm.containsMouse ? root.ink(0.06) : "transparent"
           MouseArea { id: hm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
             onClicked: { root.st.open(hr.modelData.id); root.view = "chat"; input.forceActiveFocus(); } }
