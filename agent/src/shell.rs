@@ -22,71 +22,20 @@ use crate::Turn;
 
 /// Programs that only read: the default allow list.
 pub const PRESET: &[&str] = &[
-    "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "date", "whoami", "id", "uname", "uptime", "df", "du", "free", "ps", "which",
-    "file", "stat", "sort", "uniq", "cut", "tr", "nproc", "lsblk",
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "date", "whoami", "id", "uname", "uptime", "df",
+    "du", "free", "ps", "which", "file", "stat", "sort", "uniq", "cut", "tr", "nproc", "lsblk",
 ];
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_OUTPUT: usize = 4000;
 
 /// Programs that change files or the system whatever their arguments.
 const WRITERS: &[&str] = &[
-    "rm",
-    "rmdir",
-    "mv",
-    "cp",
-    "dd",
-    "tee",
-    "touch",
-    "mkdir",
-    "chmod",
-    "chown",
-    "chgrp",
-    "ln",
-    "truncate",
-    "install",
-    "rsync",
-    "shred",
-    "unlink",
-    "sudo",
-    "doas",
-    "su",
-    "pkexec",
-    "run0",
-    "mount",
-    "umount",
-    "kill",
-    "pkill",
-    "killall",
-    "reboot",
-    "shutdown",
-    "poweroff",
-    "patch",
-    "mkfs",
-    "fdisk",
-    "parted",
-    "wipefs",
-    "nixos-rebuild",
-    "home-manager",
-    "crontab",
+    "rm", "rmdir", "mv", "cp", "dd", "tee", "touch", "mkdir", "chmod", "chown", "chgrp", "ln", "truncate", "install", "rsync",
+    "shred", "unlink", "sudo", "doas", "su", "pkexec", "run0", "mount", "umount", "kill", "pkill", "killall", "reboot",
+    "shutdown", "poweroff", "patch", "mkfs", "fdisk", "parted", "wipefs", "nixos-rebuild", "home-manager", "crontab",
     // run other commands, so what they do can't be judged here
-    "sh",
-    "bash",
-    "zsh",
-    "fish",
-    "dash",
-    "env",
-    "xargs",
-    "nohup",
-    "timeout",
-    "nice",
-    "exec",
-    "eval",
-    "python",
-    "python3",
-    "perl",
-    "ruby",
-    "node",
-    "lua",
+    "sh", "bash", "zsh", "fish", "dash", "env", "xargs", "nohup", "timeout", "nice", "exec", "eval", "python", "python3",
+    "perl", "ruby", "node", "lua",
 ];
 
 #[derive(Debug, PartialEq, Clone)]
@@ -168,12 +117,7 @@ fn lex(s: &str) -> Result<Vec<Tok>> {
             }
             '|' => {
                 flush!();
-                out.push(Tok::Join(if it.peek() == Some(&'|') {
-                    it.next();
-                    "||"
-                } else {
-                    "|"
-                }));
+                out.push(Tok::Join(if it.peek() == Some(&'|') { it.next(); "||" } else { "|" }));
             }
             '&' => {
                 if it.peek() == Some(&'&') {
@@ -284,50 +228,14 @@ pub fn writes(c: &Cmd) -> Option<String> {
         "find" => has(&["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]),
         "sort" => args.iter().any(|a| a == "-o" || (a.starts_with("-o") && !a.starts_with("--")) || a.starts_with("--output")),
         "curl" | "wget" => p == "wget" || has(&["-o", "-O", "--output", "--remote-name", "-T", "--upload-file", "-d", "--data", "-X", "-F"]),
-        "git" => !matches!(
-            sub,
-            "status" | "log" | "show" | "diff" | "branch" | "remote" | "rev-parse" | "ls-files" | "blame" | "grep" | "describe" | "tag" | "config" | "shortlog"
-        ),
+        "git" => !matches!(sub, "status" | "log" | "show" | "diff" | "branch" | "remote" | "rev-parse" | "ls-files" | "blame" | "grep" | "describe" | "tag" | "config" | "shortlog"),
         "systemctl" | "loginctl" | "journalctl" => {
-            p != "journalctl"
-                && !matches!(
-                    sub,
-                    "status"
-                        | "show"
-                        | "cat"
-                        | "is-active"
-                        | "is-enabled"
-                        | "is-failed"
-                        | "list-units"
-                        | "list-unit-files"
-                        | "list-timers"
-                        | "list-sessions"
-                        | "list-users"
-                        | "show-session"
-                        | ""
-                )
+            p != "journalctl" && !matches!(sub, "status" | "show" | "cat" | "is-active" | "is-enabled" | "is-failed" | "list-units" | "list-unit-files" | "list-timers" | "list-sessions" | "list-users" | "show-session" | "")
                 || has(&["--vacuum-size", "--vacuum-time", "--vacuum-files", "--rotate", "--flush"])
         }
         "nix" => !matches!(sub, "eval" | "search" | "show-config" | "path-info" | "why-depends" | "log" | "flake" | "derivation") || has(&["update", "lock"]),
-        "hyprctl" => matches!(
-            sub,
-            "dispatch"
-                | "keyword"
-                | "eval"
-                | "reload"
-                | "kill"
-                | "setcursor"
-                | "output"
-                | "plugin"
-                | "notify"
-                | "dismissnotify"
-                | "switchxkblayout"
-                | "seterror"
-                | "setprop"
-        ),
-        "awk" | "gawk" => args
-            .iter()
-            .any(|a| a.contains("system(") || a.contains("| getline") || a.contains("print >") || a.contains("printf >") || a == "-i" || a == "inplace"),
+        "hyprctl" => matches!(sub, "dispatch" | "keyword" | "eval" | "reload" | "kill" | "setcursor" | "output" | "plugin" | "notify" | "dismissnotify" | "switchxkblayout" | "seterror" | "setprop"),
+        "awk" | "gawk" => args.iter().any(|a| a.contains("system(") || a.contains("| getline") || a.contains("print >") || a.contains("printf >") || a == "-i" || a == "inplace"),
         _ => false,
     };
     w.then(|| format!("{p} {sub}").trim().to_string())
@@ -531,19 +439,7 @@ mod tests {
         assert_eq!(v("ls 2>/dev/null"), Verdict::Auto);
         assert_eq!(v("journalctl -n 5 | tail"), Verdict::Ask { writes: vec![], remember: vec!["journalctl".into()] });
         assert!(matches!(v("ls > out.txt"), Verdict::Ask { remember, writes } if remember.is_empty() && writes == vec!["> out.txt"]));
-        for s in [
-            "rm -rf x",
-            "/bin/rm x",
-            "find . -delete",
-            r"find . -exec rm {} \;",
-            "sed -i s/a/b/ f",
-            "git commit -m x",
-            "systemctl stop foo",
-            "cat x | tee y",
-            "sort -o y x",
-            "bash -c ls",
-            "sudo ls",
-        ] {
+        for s in ["rm -rf x", "/bin/rm x", "find . -delete", r"find . -exec rm {} \;", "sed -i s/a/b/ f", "git commit -m x", "systemctl stop foo", "cat x | tee y", "sort -o y x", "bash -c ls", "sudo ls"] {
             assert!(matches!(v(s), Verdict::Ask { remember, writes } if remember.is_empty() && !writes.is_empty()), "{s}");
         }
         assert!(matches!(v("systemctl status foo"), Verdict::Ask { writes, .. } if writes.is_empty()));
