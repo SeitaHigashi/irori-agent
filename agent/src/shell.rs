@@ -16,7 +16,8 @@
 //!
 //! The words are quoted again and run with `sh -c` (in the sandbox or not), so no expansion happens.
 
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -493,7 +494,7 @@ impl Overlay {
 
     /// bubblewrap arguments: `/` read-only, the roots as overlays, [`sealed`].
     fn args(&self, cwd: &str, script: &str) -> Vec<String> {
-        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0"]
+        let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--setenv", "GIT_OPTIONAL_LOCKS", "0", "--setenv", "LC_MESSAGES", "C", "--unsetenv", "LANGUAGE"]
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -521,7 +522,7 @@ impl Overlay {
         let mut out = Vec::new();
         let mut total = 0u64;
         for (i, root) in self.roots.iter().enumerate() {
-            walk(&self.upper(i), Path::new(""), root, i, &mut out, &mut total)?;
+            walk(&self.upper(i), Path::new(""), root, i, false, &mut out, &mut total)?;
         }
         let max = self.scratch.as_ref().map_or(256 << 20, |s| s.limit);
         if total > max {
@@ -536,9 +537,12 @@ impl Overlay {
         let mut skipped = Vec::new();
         let mtime = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| m.mtime() * 1_000_000_000 + m.mtime_nsec());
         let mut order: Vec<&Change> = changes.iter().collect();
-        order.sort_by_key(|c| c.kind != "deleted");
+        // deletions first; folder permissions last, so a folder made read-only doesn't block what goes into it
+        let is_dir = |c: &Change| std::fs::symlink_metadata(self.upper(c.root).join(&c.rel)).is_ok_and(|m| m.is_dir());
+        order.sort_by_key(|c| if c.kind == "deleted" { 0 } else if c.kind == "changed" && is_dir(c) { 2 } else { 1 });
         for c in order {
-            if mtime(&c.path) != c.base {
+            // a folder's mtime moves with our own writes into it, and only its permissions are applied
+            if !(c.kind == "changed" && is_dir(c)) && mtime(&c.path) != c.base {
                 skipped.push(format!("{}: changed since the command ran", c.path.display()));
                 continue;
             }
@@ -553,8 +557,13 @@ impl Overlay {
                         std::fs::create_dir_all(p)?;
                     }
                     let m = std::fs::symlink_metadata(&from)?;
+                    // copy() follows a link and would write into its target, which the card never showed
+                    if std::fs::symlink_metadata(&c.path).is_ok_and(|r| r.is_symlink()) {
+                        std::fs::remove_file(&c.path)?;
+                    }
                     if m.is_dir() {
-                        std::fs::create_dir_all(&c.path)
+                        std::fs::create_dir_all(&c.path)?;
+                        std::fs::set_permissions(&c.path, m.permissions())
                     } else if m.file_type().is_symlink() {
                         let _ = std::fs::remove_file(&c.path);
                         std::os::unix::fs::symlink(std::fs::read_link(&from)?, &c.path)
@@ -573,31 +582,73 @@ impl Overlay {
 
 impl Drop for Overlay {
     fn drop(&mut self) {
+        unlock(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
-fn walk(dir: &Path, rel: &Path, root: &Path, i: usize, out: &mut Vec<Change>, total: &mut u64) -> Result<()> {
+/// overlayfs leaves its work folder at mode 000 (and a command may do the same to its own), which
+/// remove_dir_all can't open: make every folder ours again first.
+fn unlock(dir: &Path) {
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            unlock(&e.path());
+        }
+    }
+}
+
+extern "C" {
+    fn lgetxattr(path: *const std::ffi::c_char, name: *const std::ffi::c_char, value: *mut u8, size: usize) -> isize;
+}
+
+/// The mark overlayfs leaves on a folder that was removed and made again: the real one's files are gone.
+fn opaque(dir: &Path) -> bool {
+    let Ok(p) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
+    let mut v = [0u8; 1];
+    // SAFETY: two NUL-terminated strings and a buffer of the size given
+    let n = unsafe { lgetxattr(p.as_ptr(), c"user.overlay.opaque".as_ptr(), v.as_mut_ptr(), v.len()) };
+    n == 1 && v[0] == b'y'
+}
+
+/// `gone`: the real folder here is being removed, so everything inside is new.
+fn walk(dir: &Path, rel: &Path, root: &Path, i: usize, gone: bool, out: &mut Vec<Change>, total: &mut u64) -> Result<()> {
     for e in std::fs::read_dir(dir.join(rel))? {
         let e = e?;
         let rel = rel.join(e.file_name());
         let m = std::fs::symlink_metadata(dir.join(&rel))?;
         let real = root.join(&rel);
-        let real_meta = std::fs::symlink_metadata(&real).ok();
-        let base = real_meta.as_ref().map(|m| m.mtime() * 1_000_000_000 + m.mtime_nsec());
-        let mut push = |kind: &'static str, size: u64| out.push(Change { kind, path: real.clone(), size, root: i, rel: rel.clone(), base });
+        let mut real_meta = if gone { None } else { std::fs::symlink_metadata(&real).ok() };
+        let change = |kind: &'static str, size: u64, old: &Option<std::fs::Metadata>| Change {
+            kind,
+            path: real.clone(),
+            size,
+            root: i,
+            rel: rel.clone(),
+            base: old.as_ref().map(|m| m.mtime() * 1_000_000_000 + m.mtime_nsec()),
+        };
         let ft = m.file_type();
         if ft.is_char_device() && m.rdev() == 0 {
-            push("deleted", 0);
-        } else if ft.is_dir() {
+            out.push(change("deleted", 0, &real_meta));
+            continue;
+        }
+        // a folder made again, or one that became a file (or the other way round): remove the old one first
+        let replaced = real_meta.as_ref().is_some_and(|r| r.is_dir() != ft.is_dir() || (ft.is_dir() && opaque(&dir.join(&rel))));
+        if replaced {
+            out.push(change("deleted", 0, &real_meta));
+            real_meta = None;
+        }
+        if ft.is_dir() {
             let before = out.len();
-            walk(dir, &rel, root, i, out, total)?;
-            if real_meta.is_none() && out.len() == before {
-                out.push(Change { kind: "created", path: real.clone(), size: 0, root: i, rel: rel.clone(), base });
+            walk(dir, &rel, root, i, gone || replaced, out, total)?;
+            match &real_meta {
+                None if replaced || out.len() == before => out.push(change("created", 0, &None)),
+                Some(r) if r.mode() != m.mode() => out.push(change("changed", 0, &real_meta)),
+                _ => {}
             }
         } else {
             *total += m.len();
-            push(if real_meta.is_some() { "changed" } else { "created" }, m.len());
+            out.push(change(if real_meta.is_some() { "changed" } else { "created" }, m.len(), &real_meta));
         }
     }
     Ok(())
@@ -658,8 +709,11 @@ impl RunShell {
         let ov = Overlay::new(cwd, self.scratch.clone())?;
         let mut res = ov.run(script, cwd).await?;
         let changes = ov.changes()?;
-        // the sandbox itself failed (e.g. a mount under $HOME that overlayfs can't stack on): ask first, run as before
-        if changes.is_empty() && res["exit"] == 1 && res["stderr"].as_str().is_some_and(|e| e.starts_with("bwrap:")) {
+        // the sandbox itself failed (e.g. a mount under $HOME that overlayfs can't stack on), or the command writes
+        // outside the overlays (nothing was written): ask first, run as before
+        let err = res["stderr"].as_str().unwrap_or_default();
+        let outside = res["exit"] != 0 && err.contains("Read-only file system");
+        if changes.is_empty() && (outside || (res["exit"] == 1 && err.starts_with("bwrap:"))) {
             let ev = json!({"ev": "approve", "call": "", "name": NAME, "args": args, "shell": self.card(args)});
             if !io.ask(ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false)) {
                 bail!("the user did not allow the command");
@@ -840,6 +894,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    extern "C" {
+        fn lsetxattr(path: *const std::ffi::c_char, name: *const std::ffi::c_char, value: *const u8, size: usize, flags: i32) -> i32;
+    }
+
+    #[test]
+    fn replaced_folders_links_and_modes_apply_as_they_ran() {
+        let real = tmp("real2");
+        std::fs::create_dir_all(real.join("build")).unwrap();
+        std::fs::write(real.join("build/old"), "x").unwrap();
+        std::fs::create_dir_all(real.join("priv")).unwrap();
+        std::fs::write(real.join("target"), "keep").unwrap();
+        std::os::unix::fs::symlink(real.join("target"), real.join("link")).unwrap();
+        let ov = Overlay { dir: tmp("ov2"), roots: vec![real.clone()], scratch: None };
+        let up = ov.upper(0);
+        std::fs::create_dir_all(up.join("build")).unwrap();
+        std::fs::write(up.join("build/new"), "n").unwrap();
+        std::fs::create_dir_all(up.join("priv")).unwrap();
+        std::fs::set_permissions(up.join("priv"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(real.join("priv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(up.join("link"), "now a file").unwrap();
+        let path = std::ffi::CString::new(up.join("build").as_os_str().as_bytes()).unwrap();
+        // user xattrs on tmpfs need Linux 6.6; skip that part where they don't work
+        let marked = unsafe { lsetxattr(path.as_ptr(), c"user.overlay.opaque".as_ptr(), b"y".as_ptr(), 1, 0) } == 0;
+        // a work folder as overlayfs leaves it
+        std::fs::create_dir_all(ov.dir.join("w0/work")).unwrap();
+        std::fs::set_permissions(ov.dir.join("w0/work"), std::fs::Permissions::from_mode(0)).unwrap();
+
+        assert!(ov.apply(&ov.changes().unwrap()).is_empty());
+        assert_eq!(real.join("build/old").exists(), !marked);
+        assert!(real.join("build/new").exists());
+        assert_eq!(std::fs::metadata(real.join("priv")).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_to_string(real.join("target")).unwrap(), "keep");
+        assert_eq!(std::fs::read_to_string(real.join("link")).unwrap(), "now a file");
+        let dir = ov.dir.clone();
+        drop(ov);
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(real);
     }
 
     #[test]
