@@ -131,8 +131,18 @@ pub async fn ask(io: &Io, mut ev: Value) -> Result<Value> {
     }
     now.work.phase(now.key, Phase::Asking).await;
     let r = io.ask(ev).await;
+    // kept here too, so a call stopped later still shows who let it run
+    let yes = r.as_ref().is_ok_and(|a| a["ok"] == true);
+    set_why(io, json!({"by": if yes { "you" } else { "declined" }}));
     now.work.phase(now.key, Phase::Running).await;
     r
+}
+
+/// Records why the call this runs in was let through.
+pub fn set_why(io: &Io, why: Value) {
+    if let Ok(Some(call)) = NOW.try_with(|n| n.work.get(n.key, |u| u.call.clone())) {
+        io.set_why(&call, why);
+    }
 }
 
 impl Work {
@@ -388,6 +398,9 @@ impl Work {
             ch.borrow_and_update();
             let (ready, open) = self.late_counts();
             if open == 0 || (!all && ready > 0) {
+                if told {
+                    self.io.emit(json!({"ev": "idle", "on": false})).await;
+                }
                 return;
             }
             if !std::mem::replace(&mut told, true) {
@@ -587,6 +600,33 @@ pub mod tests {
         assert!(late.contains(TURN_STOPPED) && !late.contains(r#""ok""#), "{late}");
         tokio::time::sleep(ms(20)).await;
         assert!(seen.lock().unwrap().iter().any(|e| e["ev"] == "withdraw"));
+    }
+
+    /// Asks from inside its call, as the shell does.
+    struct Inside(Io);
+    #[async_trait]
+    impl Tool<Turn> for Inside {
+        fn schema(&self) -> Value {
+            function("run_shell", "", json!({}), &[])
+        }
+        async fn call(&self, _: &mut Turn, _: Value) -> Result<Output> {
+            ask(&self.0, json!({"ev": "approve"})).await?;
+            tokio::time::sleep(ms(5000)).await;
+            Ok(json!({}).into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_command_still_says_who_allowed_it() {
+        let (io, seen) = panel(|_| Some((ms(5), true)));
+        let w = work(io.clone());
+        w.begin("a");
+        assert_eq!(w.direct(Arc::new(Inside(io.clone())), json!({})).await["status"], "running");
+        io.answer(json!({"stop": "a"}));
+        w.wait(true).await;
+        assert_eq!(w.whys()["a"]["by"], "you");
+        tokio::time::sleep(ms(20)).await;
+        assert_eq!(seen.lock().unwrap().iter().filter(|e| e["ev"] == "idle").last().map_or(json!(false), |e| e["on"].clone()), false);
     }
 
     #[tokio::test]

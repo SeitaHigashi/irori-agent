@@ -22,7 +22,7 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 | `text` / `reasoning` | the `reply` tool's text as it streams / thinking (and any plain text outside `reply`) |
 | `tool` / `result` | a tool call and its outcome (one row in the chat; calls from `run_code` carry `in` and `of`, its call id) |
 | `phase` | how an unfinished call stands: `queued`, `asking` (its card is up), `running` |
-| `idle` | the model has nothing else to do until a card is answered or a call finishes |
+| `idle` | the model has nothing else to do until a card is answered or a call finishes (`on: false`: over) |
 | `capture` | "take a screenshot" (`what`: window / screen); the panel steps aside, runs grim, answers `{"id", "path"}` |
 | `tools` | "list irori's AI tools"; the panel answers `{"id", "tools": [...]}` from `api.tools.list()` (MCP-shaped definitions) |
 | `call_tool` | "run this irori tool" (`name`, `args`, `confirmed`); the panel answers `{"id", ok, text?, data?, error?}` from `api.tools.call()` |

@@ -273,6 +273,7 @@ QtObject {
 
   function describe(name, a) {
     a = a || {};
+    name = name.replace(/^agent__/, "");
     switch (name) {
     case "look_screen": return a.what === "screen" ? "Looking at the screen" : "Looking at the window";
     case "irori__windows": case "active_window": case "list_windows": return "Checking windows";
@@ -446,7 +447,7 @@ QtObject {
     }
     case "phase":       // queued | asking | running
       patch(rowOf(e.call), { phase: e.phase, since: Date.now(), judging: false }); break;
-    case "idle": idle = true; break;
+    case "idle": idle = e.on !== false; break;
     case "withdraw":    // nobody waits for this answer any more
       dropApproval(e.id); break;
     case "result": {

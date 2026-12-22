@@ -869,6 +869,7 @@ impl RunShell {
     /// Runs in the isolation, then asks the panel to apply what it wrote.
     async fn run_isolated(&self, script: &str, cwd: &str, args: &Value) -> Result<Value> {
         let io = self.io.as_ref().expect("isolated() checked io");
+        crate::work::set_why(io, json!({"by": "isolated"}));
         let ov = Overlay::new(cwd, self.scratch.clone())?;
         let mut res = ov.run(script, cwd).await?;
         let changes = ov.changes()?;
