@@ -4,6 +4,8 @@
 //! "[スクショ]" placeholder per image, so the history stays small and the next turn does not
 //! resend old pictures.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use gotoku::{Content, Message, Part};
 use rusqlite::{params, Connection};
@@ -58,6 +60,8 @@ impl Store {
              );
              PRAGMA foreign_keys = ON;",
         )?;
+        // added later: why a tool call ran, on its result's row (the model never sees it)
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN why TEXT", []);
         Ok(Self { conn })
     }
 
@@ -68,13 +72,20 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn append(&self, id: &str, msgs: &[Message], now_ms: i64) -> Result<()> {
+        self.append_with(id, msgs, &HashMap::new(), now_ms)
+    }
+
+    /// `whys`: call id → why it ran, kept beside the call's result.
+    pub fn append_with(&self, id: &str, msgs: &[Message], whys: &HashMap<String, Value>, now_ms: i64) -> Result<()> {
         let next: i64 = self.conn.query_row("SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE conversation = ?1", params![id], |r| r.get(0))?;
         for (i, m) in msgs.iter().enumerate() {
             let m2 = strip_images(m);
             self.conn.execute(
-                "INSERT INTO messages (conversation, seq, json, reasoning, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, next + i as i64, serde_json::to_string(&m2)?, m.reasoning, now_ms],
+                "INSERT INTO messages (conversation, seq, json, reasoning, at, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, next + i as i64, serde_json::to_string(&m2)?, m.reasoning, now_ms,
+                        m.tool_call_id.as_ref().and_then(|c| whys.get(c)).map(Value::to_string)],
             )?;
         }
         self.conn.execute("UPDATE conversations SET updated_at = ?2 WHERE id = ?1", params![id, now_ms])?;
@@ -138,6 +149,22 @@ impl Store {
         let from = v.len().saturating_sub(limit);
         let start = v[from..].iter().position(|m| m.role == "user").map(|i| from + i).or_else(|| v.iter().rposition(|m| m.role == "user"));
         Ok(v.split_off(start.unwrap_or(v.len())))
+    }
+
+    /// The conversation as the panel draws it, each tool row with why it ran.
+    pub fn show(&self, id: &str) -> Result<Vec<Value>> {
+        let mut out = display(&self.history(id, 10_000)?);
+        let mut st = self.conn.prepare("SELECT json, why FROM messages WHERE conversation = ?1 AND why IS NOT NULL ORDER BY seq DESC")?;
+        let rows = st.query_map(params![id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (j, why) = row?;
+            let call = serde_json::from_str::<Message>(&j)?.tool_call_id.unwrap_or_default();
+            // newest first: some servers reuse call ids across turns
+            if let Some(r) = out.iter_mut().rev().find(|r| r["kind"] == "tool" && r["id"] == call.as_str() && r["why"].is_null()) {
+                r["why"] = serde_json::from_str(&why)?;
+            }
+        }
+        Ok(out)
     }
 
     /// Newest first: `{id, title, updated_at}`.
@@ -317,5 +344,19 @@ mod tests {
         assert_eq!(s.prune(3).unwrap(), 1);
         assert!(s.list().unwrap().is_empty());
         assert!(!s.delete("c1").unwrap());
+    }
+
+    #[test]
+    fn why_comes_back_with_the_tool_row() {
+        let s = Store::open(":memory:").unwrap();
+        s.ensure("c", "q", 1).unwrap();
+        let mut call = Message::new("assistant", "");
+        let c = gotoku::testing::call("irori__status", json!({}));
+        let cid = c.id.clone();
+        call.tool_calls = Some(vec![c]);
+        let whys = HashMap::from([(cid.clone(), json!({"by": "you"}))]);
+        s.append_with("c", &[Message::new("user", "q"), call, Message::tool_result(&cid, "{}".into())], &whys, 2).unwrap();
+        let rows = s.show("c").unwrap();
+        assert_eq!(rows.iter().find(|r| r["kind"] == "tool").unwrap()["why"]["by"], "you");
     }
 }

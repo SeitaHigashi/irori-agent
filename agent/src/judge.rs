@@ -140,7 +140,7 @@ fn read_decision(v: &Value) -> Result<Verdict> {
 }
 
 /// call_tool's target, else the tool itself: (irori-style name, arguments).
-fn target(name: &str, args: &Value) -> (String, Value) {
+pub fn target(name: &str, args: &Value) -> (String, Value) {
     if name == "call_tool" {
         let n = args["name"].as_str().unwrap_or_default().replacen("__", ".", 1);
         return (n, args["arguments"].clone());
@@ -160,6 +160,7 @@ pub async fn approve(io: &Io, judge: &Option<Judge>, call: &str, name: &str, arg
                 let info = v.to_json(&j.cfg.model);
                 if !must_ask && v.allows(j.cfg.threshold) {
                     io.emit(json!({"ev": "auto", "call": call, "judge": info})).await;
+                    io.set_why(call, json!({"by": "judge", "judge": info}));
                     return true;
                 }
                 ev["judge"] = info;
@@ -168,10 +169,10 @@ pub async fn approve(io: &Io, judge: &Option<Judge>, call: &str, name: &str, arg
             Err(_) => ev["judge"] = json!({"error": format!("no answer in {} s", TIMEOUT.as_secs())}),
         }
     }
-    match io.ask(ev).await {
-        Ok(a) => a["ok"].as_bool().unwrap_or(false),
-        Err(_) => false,
-    }
+    let judge = ev["judge"].clone();
+    let ok = io.ask(ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false));
+    io.set_why(call, json!({"by": if ok { "you" } else { "declined" }, "judge": judge}));
+    ok
 }
 
 /// Settings' Check now: one sample call, as the user sees it in the panel.

@@ -788,6 +788,8 @@ impl RunShell {
 }
 
 pub const NAME: &str = "run_shell";
+/// The error when the user refused the card of a command that could not be isolated.
+pub const NOT_ALLOWED: &str = "the user did not allow the command";
 
 /// Adds `shell: {writes, remember, allow}` to an approval event for run_shell (direct or `agent.run_shell`).
 pub fn card_into(ev: &mut Value, allow: &Option<Vec<String>>, name: &str, args: &Value) {
@@ -811,9 +813,11 @@ impl RunShell {
         if changes.is_empty() && (outside || (res["exit"] == 1 && err.starts_with("bwrap:"))) {
             let ev = json!({"ev": "approve", "call": "", "name": NAME, "args": args, "shell": self.card(args)});
             if !io.ask(ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false)) {
-                bail!("the user did not allow the command");
+                bail!(NOT_ALLOWED);
             }
-            return exec(script, cwd, false, None).await;
+            let mut res = exec(script, cwd, false, None).await?;
+            res["asked"] = json!(true);
+            return Ok(res);
         }
         res["isolated"] = json!(true);
         if let Some(sc) = &self.scratch {

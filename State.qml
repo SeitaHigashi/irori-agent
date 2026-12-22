@@ -408,7 +408,7 @@ QtObject {
     case "result": {
       activity = "Thinking";
       const i = items.findIndex(it => it.kind === "tool" && it.id === e.id);
-      patch(i, { ok: e.ok, result: e.result, images: e.images ?? 0 });
+      patch(i, { ok: e.ok, result: e.result, images: e.images ?? 0, why: e.why ?? null, judging: false });
       break;
     }
     case "plan":        // one card per question, rewritten by each plan call

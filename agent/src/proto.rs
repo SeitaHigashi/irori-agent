@@ -20,11 +20,13 @@ pub struct Io {
     out: Arc<tokio::sync::Mutex<Out>>,
     waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
     next: Arc<Mutex<u64>>,
+    /// Call id → how its approval went (see [`crate::why`]).
+    why: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 impl Io {
     pub fn new(out: impl AsyncWrite + Send + Unpin + 'static) -> Self {
-        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default() }
+        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default() }
     }
 
     /// Writes one event line. A closed stdout (the panel went away) is ignored: the turn still finishes and is saved.
@@ -34,6 +36,14 @@ impl Io {
         let mut o = self.out.lock().await;
         let _ = o.write_all(line.as_bytes()).await;
         let _ = o.flush().await;
+    }
+
+    pub fn set_why(&self, call: &str, why: Value) {
+        self.why.lock().unwrap().insert(call.into(), why);
+    }
+
+    pub fn take_why(&self, call: &str) -> Option<Value> {
+        self.why.lock().unwrap().remove(call)
     }
 
     /// Sends `ev` with a fresh `id` and waits for the answer with the same id.

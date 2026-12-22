@@ -1,0 +1,54 @@
+//! Why a tool call ran (or did not), for the chip on its row: `{by: judge|allowed|isolated|you|declined, note?, judge?}`.
+
+use serde_json::{json, Value};
+
+/// `recorded`: what [`crate::judge::approve`] decided, None when nothing had to be asked.
+pub fn of(recorded: Option<Value>, name: &str, args: &Value, result: &Value, defs: &[Value]) -> Value {
+    if name.ends_with("run_shell") {
+        // the isolated run and its cards are inside the tool, so its result tells
+        if result["isolated"] == true {
+            return match (result["changes"].as_array().is_some_and(|c| !c.is_empty()), result["applied"] == true) {
+                (false, _) => json!({"by": "isolated"}),
+                (true, true) => json!({"by": "you", "note": "You applied its changes"}),
+                (true, false) => json!({"by": "declined", "note": "You discarded its changes"}),
+            };
+        }
+        if result["asked"] == true {
+            return json!({"by": "you"});
+        }
+        if result["error"] == crate::shell::NOT_ALLOWED {
+            return json!({"by": "declined"});
+        }
+    }
+    if let Some(w) = recorded {
+        return w;
+    }
+    let (target, _) = crate::judge::target(name, args);
+    let note = match defs.iter().find(|d| d["name"].as_str() == Some(target.as_str())) {
+        Some(d) if d["annotations"]["readOnlyHint"] == true => "Read-only tool",
+        Some(_) => "Set to Auto in Settings > AI tools",
+        None if name.ends_with("run_shell") => "Every command is on the allowed list",
+        None if name.ends_with("web_fetch") => "Nothing from this PC had been read yet",
+        None => "Built into the agent",
+    };
+    json!({"by": "allowed", "note": note})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_who_let_it_run() {
+        let defs = vec![json!({"name": "irori.status", "annotations": {"readOnlyHint": true}}), json!({"name": "irori.volume_set"})];
+        let by = |r: Option<Value>, n: &str, res: Value| of(r, n, &json!({}), &res, &defs);
+        assert_eq!(by(None, "irori__status", json!({}))["note"], "Read-only tool");
+        assert_eq!(by(None, "irori__volume_set", json!({}))["note"], "Set to Auto in Settings > AI tools");
+        assert_eq!(by(None, "search_memory", json!({}))["note"], "Built into the agent");
+        assert_eq!(by(Some(json!({"by": "judge"})), "irori__volume_set", json!({}))["by"], "judge");
+        assert_eq!(by(None, "run_shell", json!({"isolated": true, "changes": []}))["by"], "isolated");
+        assert_eq!(by(None, "run_shell", json!({"isolated": true, "changes": [1], "applied": true}))["by"], "you");
+        assert_eq!(by(None, "agent.run_shell", json!({"isolated": true, "changes": [1], "applied": false}))["by"], "declined");
+        assert_eq!(by(None, "run_shell", json!({"error": crate::shell::NOT_ALLOWED}))["by"], "declined");
+    }
+}
