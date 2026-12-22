@@ -336,7 +336,7 @@ Column {
           onClicked: { const o = Object.assign({}, root.openGroups); o[grp.key] = !o[grp.key]; root.openGroups = o; } }
       }
       Repeater {
-        model: grp.open ? grp.rows : grp.rows.filter((r, i) => i >= grp.rows.length - 2 || r.ok === undefined)   // open calls always show
+        model: grp.open ? grp.rows : grp.rows.filter((r, i) => i >= grp.rows.length - 2 || r.ok === undefined || r.id === grp.rows[grp.rows.length - 2].of)   // also open calls, and the program of the shown ones
         delegate: Loader {
           required property var modelData
           property var it: modelData
@@ -393,7 +393,13 @@ Column {
           anchors.verticalCenter: parent.verticalCenter
           width: tc.width - 30 - tr.x - nm.implicitWidth - (jt.visible ? jt.width + 8 : 0) - (sr.visible ? sr.width + 8 : 0) - (stopBtn.visible ? stopBtn.width + 8 : 0)
           elide: Text.ElideRight
-          text: tc.open_ && tc.it.name === "run_code" ? "Running code" : tc.names[tc.it.name] ?? tc.it.name
+          text: {   // past tense only once it is done
+            const n = tc.it.name.replace(/^agent__/, "");
+            if (!tc.open_) return tc.names[n] ?? n;
+            if (n === "run_code") return "Running code";
+            if (tc.it.phase === "running") return root.st.describe(n, JSON.parse(tc.it.args || "{}"));
+            return n === "irori__volume_set" ? "Change the volume" : n === "web_fetch" ? "Read a web page" : n.replace("__", ".");
+          }
           font.family: root.t.font; font.pixelSize: root.body; color: root.t.fgDim
         }
         Rectangle {   // who let it run (design doc "実行が許可された理由の表示"); a declined row has its ✕ only
