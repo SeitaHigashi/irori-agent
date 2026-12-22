@@ -173,6 +173,11 @@ fn lex(s: &str) -> Result<Vec<Tok>> {
             }
             ';' | '\n' | '\r' => bail!("{c:?} is not supported: only |, || and && join commands"),
             '`' => bail!("command substitution (`) is not supported"),
+            // `~` or `~/…` at the start of an unquoted word, as sh would; words are quoted again in render()
+            '~' if !word && matches!(it.peek(), None | Some(' ' | '\t' | '/' | '|' | '&' | '<' | '>')) => {
+                word = true;
+                cur.push_str(&home());
+            }
             '$' if it.peek() == Some(&'(') => bail!("command substitution $( ) is not supported"),
             '(' | ')' => bail!("subshells ( ) are not supported"),
             c => {
@@ -836,6 +841,14 @@ mod tests {
         assert_eq!(l.cmds[3].redirs, vec![("2>&1", String::new()), (">", "out".into())]);
         assert_eq!(render(&parse("echo 'it''s' \"$HOME\"").unwrap()), "echo its '$HOME'");
         assert_eq!(parse("ls 2> /dev/null").unwrap().cmds[0].redirs, vec![("2>", "/dev/null".into())]);
+    }
+
+    #[test]
+    fn tilde_is_the_home_folder() {
+        let h = home();
+        let line = parse("touch ~/a ~ '~/q' \"~\" x~ ~bob > ~/log").unwrap();
+        assert_eq!(line.cmds[0].words, ["touch", &format!("{h}/a"), &h, "~/q", "~", "x~", "~bob"]);
+        assert_eq!(line.cmds[0].redirs, [(">", format!("{h}/log"))]);
     }
 
     #[test]
