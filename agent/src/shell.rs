@@ -50,7 +50,10 @@ pub const PRESET: &[&str] = &[
 /// Flags without a value that may stand between a program and its subcommand. Any other flag there could
 /// take the next word as its value (`systemctl -t status stop x`), so the command asks.
 const PLAIN_FLAGS: &[&str] = &["--user", "--system", "--no-pager", "-j"];
-pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// Long commands are fine: the model goes on meanwhile, and the row in the panel has a Stop button.
+pub const TIMEOUT: Duration = Duration::from_secs(600);
+/// Bytes of a stream kept in memory while a command runs.
+const KEPT: usize = 64 << 10;
 pub const MAX_OUTPUT: usize = 4000;
 
 /// Programs that change files or the system whatever their arguments.
@@ -401,19 +404,64 @@ pub async fn exec(script: &str, cwd: &str, sandbox: bool, scratch: Option<&Path>
     finish(cmd, sandbox).await
 }
 
+/// Kills a command and everything it started, unless it ended by itself.
+struct Group(Option<i32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        if let Some(pid) = self.0 {
+            // SAFETY: plain syscall; the group is the child's own (process_group(0) below)
+            unsafe { kill(-pid, 9) };
+        }
+    }
+}
+
+/// Reads to the end but keeps only the first [`KEPT`] bytes.
+async fn drain(mut r: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<(Vec<u8>, bool)> {
+    use tokio::io::AsyncReadExt;
+    let (mut kept, mut buf, mut more) = (Vec::new(), vec![0u8; 8192], false);
+    loop {
+        let n = r.read(&mut buf).await?;
+        if n == 0 {
+            return Ok((kept, more));
+        }
+        let take = n.min(KEPT - kept.len());
+        kept.extend_from_slice(&buf[..take]);
+        more |= take < n;
+    }
+}
+
 /// Runs `cmd` with the shared limits and shapes its output.
 async fn finish(mut cmd: tokio::process::Command, sandbox: bool) -> Result<Value> {
-    cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let out = match tokio::time::timeout(TIMEOUT, cmd.output()).await {
-        Err(_) => bail!("timed out after {} s", TIMEOUT.as_secs()),
-        Ok(Err(e)) if sandbox && e.kind() == std::io::ErrorKind::NotFound => bail!("bubblewrap (bwrap) is not installed, so the sandbox can't run"),
-        Ok(r) => r?,
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
+    let mut child = match cmd.spawn() {
+        Err(e) if sandbox && e.kind() == std::io::ErrorKind::NotFound => bail!("bubblewrap (bwrap) is not installed, so the sandbox can't run"),
+        r => r?,
     };
-    Ok(json!({
-        "exit": out.status.code(),
-        "stdout": clip(&String::from_utf8_lossy(&out.stdout), MAX_OUTPUT),
-        "stderr": clip(&String::from_utf8_lossy(&out.stderr), MAX_OUTPUT / 4),
-    }))
+    let mut group = Group(child.id().map(|p| p as i32));
+    let (o, e) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    let Ok(r) = tokio::time::timeout(TIMEOUT, async { tokio::try_join!(drain(o), drain(e), child.wait()) }).await else {
+        bail!("timed out after {} min", TIMEOUT.as_secs() / 60);
+    };
+    let (o, e, status) = r?;
+    group.0 = None;
+    let show = |(b, more): (Vec<u8>, bool), max: usize| {
+        let mut s = clip(&String::from_utf8_lossy(&b), max);
+        if more {
+            s.push_str(&format!("\n(it wrote more than {} KB; the rest was dropped)", KEPT >> 10));
+        }
+        s
+    };
+    Ok(json!({"exit": status.code(), "stdout": show(o, MAX_OUTPUT), "stderr": show(e, MAX_OUTPUT / 4)}))
+}
+
+/// Whether every program of the command is on the allow list, so it runs read-only without asking.
+pub fn reads(allow: &Option<Vec<String>>, args: &Value) -> bool {
+    args["command"].as_str().and_then(|c| parse(c).ok()).is_some_and(|l| Judge::new(allow.clone()).judge(&l) == Verdict::Auto)
 }
 
 /// Programs that need the network: they can't run in the isolation (no network there).
@@ -601,7 +649,25 @@ impl Overlay {
     pub async fn run(&self, script: &str, cwd: &str) -> Result<Value> {
         let mut c = tokio::process::Command::new(bwrap());
         c.args(self.args(cwd, script));
-        finish(c, true).await
+        // it may write for minutes: end it once it passes what could be applied anyway
+        let max = self.max();
+        let full = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if dir_size(&self.dir) > max {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            r = finish(c, true) => r,
+            _ = full => bail!("stopped: the command wrote more than the {} MB limit; nothing was applied", max >> 20),
+        }
+    }
+
+    /// Bytes one command may write.
+    fn max(&self) -> u64 {
+        self.scratch.as_ref().map_or(256 << 20, |s| s.limit)
     }
 
     /// What the run wrote, from the upper layers: files and symlinks (created / changed), whiteouts (deleted).
@@ -611,7 +677,7 @@ impl Overlay {
         for (i, root) in self.roots.iter().enumerate() {
             walk(&self.upper(i), Path::new(""), root, i, false, &mut out, &mut total)?;
         }
-        let max = self.scratch.as_ref().map_or(256 << 20, |s| s.limit);
+        let max = self.max();
         if total > max {
             bail!("the command wrote {} MB, more than the {} MB limit; nothing was applied", total >> 20, max >> 20);
         }
@@ -812,7 +878,7 @@ impl RunShell {
         let outside = res["exit"] != 0 && err.contains("Read-only file system");
         if changes.is_empty() && (outside || (res["exit"] == 1 && err.starts_with("bwrap:"))) {
             let ev = json!({"ev": "approve", "call": "", "name": NAME, "args": args, "shell": self.card(args)});
-            if !io.ask(ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false)) {
+            if !crate::work::ask(io, ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false)) {
                 bail!(NOT_ALLOWED);
             }
             let mut res = exec(script, cwd, false, None).await?;
@@ -829,7 +895,7 @@ impl RunShell {
             return Ok(res);
         }
         let ev = json!({"ev": "approve", "call": "", "name": NAME, "args": args, "shell": {"apply": list}});
-        let ok = io.ask(ev).await.map(|a| a["ok"].as_bool().unwrap_or(false)).unwrap_or(false);
+        let ok = crate::work::ask(io, ev).await.map(|a| a["ok"].as_bool().unwrap_or(false)).unwrap_or(false);
         res["changes"] = json!(list.iter().take(50).collect::<Vec<_>>());
         if ok {
             let skipped = ov.apply(&changes);
@@ -853,9 +919,9 @@ impl Tool<Turn> for RunShell {
             &format!(
                 "Run a command on the user's PC and get its output (exit, stdout, stderr). Commands may be joined with |, || \
                  and &&; ; & $( ) and backquotes are not supported, and there is no variable, glob or ~ expansion (use absolute paths). These run \
-                 without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. {} s limit, {} chars of output.",
+                 without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. {} min limit, {} chars of output.",
                 self.judge.allow.join(", "),
-                TIMEOUT.as_secs(),
+                TIMEOUT.as_secs() / 60,
                 MAX_OUTPUT
             ),
             json!({"command": {"type": "string"}, "cwd": {"type": "string", "description": "working folder, default home"}}),
@@ -965,6 +1031,23 @@ mod tests {
         assert_eq!(r["stdout"], "hi\nfallback\n");
         assert_eq!(r["exit"], 0);
         assert!(clip(&"x".repeat(10), 4).starts_with("xxxx\n… (6"));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_command_kills_what_it_started() {
+        let f = tmp("group").join("late");
+        let script = format!("(sleep 0.5; touch {0}) & wait; touch {0}", f.display());
+        let run = tokio::spawn(async move { exec(&script, "/", false, None).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        run.abort();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(!f.exists());
+    }
+
+    #[tokio::test]
+    async fn endless_output_is_not_kept() {
+        let r = exec("head -c 1000000 /dev/zero | tr '\\0' x", "/", false, None).await.unwrap();
+        assert!(r["stdout"].as_str().unwrap().ends_with("the rest was dropped)"));
     }
 
     #[test]
