@@ -1,7 +1,7 @@
 //! The JSON Lines protocol with irori's State.qml.
 //!
 //! stdout: one event per line, `{"ev": ...}`. stdin: the request on the first line, then answers
-//! to `approve` and `capture` events, `{"id": "<event id>", ...}`. Closing stdin or killing the
+//! to `approve` and `capture` events, `{"id": "<event id>", ...}`, and `{"stop": "<call id>"}` for one row. Closing stdin or killing the
 //! process (Esc in the panel) stops the turn.
 
 use std::collections::HashMap;
@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
 
+type Stop = Box<dyn Fn(&str) + Send>;
 type Out = Box<dyn AsyncWrite + Send + Unpin>;
 
 /// Shared by the hooks and the tools: writes events, waits for answers.
@@ -22,11 +23,28 @@ pub struct Io {
     next: Arc<Mutex<u64>>,
     /// Call id → how its approval went (see [`crate::why`]).
     why: Arc<Mutex<HashMap<String, Value>>>,
+    stop: Arc<Mutex<Option<Stop>>>,
+}
+
+/// A question nobody waits for any more: the panel takes its card back.
+struct Asked {
+    io: Io,
+    id: String,
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let open = self.io.waiting.lock().unwrap().remove(&self.id).is_some();
+        if let (true, Ok(rt)) = (open, tokio::runtime::Handle::try_current()) {
+            let (io, id) = (self.io.clone(), self.id.clone());
+            rt.spawn(async move { io.emit(json!({"ev": "withdraw", "id": id})).await });
+        }
+    }
 }
 
 impl Io {
     pub fn new(out: impl AsyncWrite + Send + Unpin + 'static) -> Self {
-        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default() }
+        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default() }
     }
 
     /// Writes one event line. A closed stdout (the panel went away) is ignored: the turn still finishes and is saved.
@@ -55,9 +73,26 @@ impl Io {
         };
         let (tx, rx) = oneshot::channel();
         self.waiting.lock().unwrap().insert(id.clone(), tx);
+        let _asked = Asked { io: self.clone(), id: id.clone() };
         ev["id"] = id.clone().into();
         self.emit(ev).await;
         rx.await.map_err(|_| anyhow!("the panel closed before answering"))
+    }
+
+    /// What a `{"stop": "<call id>"}` line does (Stop on a row).
+    pub fn on_stop(&self, f: impl Fn(&str) + Send + 'static) {
+        *self.stop.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// One line from the panel.
+    pub fn answer(&self, v: Value) {
+        if let Some(call) = v["stop"].as_str() {
+            if let Some(f) = &*self.stop.lock().unwrap() {
+                f(call);
+            }
+        } else if let Some(tx) = v["id"].as_str().and_then(|id| self.waiting.lock().unwrap().remove(id)) {
+            let _ = tx.send(v);
+        }
     }
 
     /// Routes answer lines from `input` to `ask` until EOF. Dropping the senders at EOF fails
@@ -71,10 +106,7 @@ impl Io {
                 Ok(_) => {}
             }
             let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
-            let Some(id) = v["id"].as_str() else { continue };
-            if let Some(tx) = self.waiting.lock().unwrap().remove(id) {
-                let _ = tx.send(v);
-            }
+            self.answer(v);
         }
         self.waiting.lock().unwrap().clear();
     }

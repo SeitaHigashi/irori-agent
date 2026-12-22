@@ -207,13 +207,26 @@ QtObject {
   property bool unread: false
   property int tokens: 0
   property var attachments: []       // [{path, label}] taken with Ctrl+1 / Ctrl+2, sent with the next question
-  property var approval: null        // {id, name, args} while a tool waits for the user's OK
+  // Tools waiting for the user's OK, oldest first: {id, name, args, ...}. The panel shows the first one.
+  property var approvals: []
+  readonly property var approval: approvals[0] ?? null
+  property int approvalsDone: 0      // answered since the queue was last empty ("2 of 3")
+  property real approvalAt: 0        // when the shown card took the place of another
+  property bool idle: false          // the AI itself waits for a card or a running call
   property bool panelOpen: false     // set by the panel
   property var history: []           // [{id, title, updated_at}]
   property string status: ""         // settings page: connection check result
 
   // Status line while a turn runs (Panel draws it): what the agent is doing, round n of max
   property string activity: ""
+  readonly property string statusText: {
+    if (!busy) return "";
+    const n = approvals.length;
+    const r = items.filter(it => it.kind === "tool" && it.ok === undefined && it.phase === "running" && it.name !== "run_code").length;
+    if (idle) return n ? "Waiting for your answer" : "Waiting for " + (r > 1 ? r + " running tools" : "a running tool");
+    if (n) return activity + " · " + n + " waiting for you";
+    return activity + (r && (activity === "Thinking" || activity === "Writing") ? " · " + r + " running" : "");
+  }
   property int stepN: 0
   property int stepMax: 0
   property real startedAt: 0
@@ -280,6 +293,27 @@ QtObject {
   property string errText: ""
 
   function push(item) { items = items.concat([item]); return items.length - 1; }
+  function rowOf(id) {   // the newest one: call ids can come again in a later turn
+    for (let i = items.length - 1; i >= 0; i--) if (items[i].kind === "tool" && items[i].id === id) return i;
+    return -1;
+  }
+  // A call from a program goes under its run_code row, also when the chat went on since
+  function pushSub(item) {
+    let at = rowOf(item.of) + 1;
+    if (at <= 0) at = items.length;
+    while (at < items.length && items[at].of === item.of) at++;
+    items = items.slice(0, at).concat([item], items.slice(at));
+    if (streamAt >= at) streamAt++;
+    if (thinkAt >= at) thinkAt++;
+    if (planAt >= at) planAt++;
+    if (revealAt >= at) revealAt++;
+  }
+  // the turn is over: nothing is open any more
+  function closeTurn() {
+    if (items.some(it => it.kind === "tool" && it.ok === undefined))
+      items = items.map(it => it.kind === "tool" && it.ok === undefined ? Object.assign({}, it, { ok: false, result: '{"error":"stopped"}', judging: false }) : it);
+    approvals = []; approvalsDone = 0; idle = false; activity = "";
+  }
   function patch(i, f) {
     if (i < 0 || i >= items.length) return;
     const c = items.slice();
@@ -373,7 +407,7 @@ QtObject {
     stderr: StdioCollector { onStreamFinished: if (text.trim()) s.errText = text.trim().split("\n").pop() }
     onExited: (code, status) => {
       if (s.busy && code !== 0 && s.errText) s.push({ kind: "error", text: s.errText + s.authHint(s.errText) });
-      s.busy = false; s.approval = null; s.activity = "";
+      s.busy = false; s.closeTurn();
       if (!s.panelOpen) s.unread = true;
     }
   }
@@ -383,6 +417,7 @@ QtObject {
   function onEvent(line) {
     let e = null;
     try { e = JSON.parse(line); } catch (x) { return; }
+    if (["step", "reasoning", "text"].includes(e.ev) || (e.ev === "tool" && !e.in)) idle = false;
     switch (e.ev) {
     case "start": conversation = e.conversation; break;
     case "scratch": scratchUsed = e.used; break;   // after run_shell / the turn: how full the shell's /tmp is
@@ -399,16 +434,24 @@ QtObject {
       activity = "Writing";
       addText(e.d);
       break;
-    case "tool":
+    case "tool": {
+      const row = { kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args), sub: e.in === "run_code", of: e.of,
+                    phase: e.phase ?? "running", since: Date.now() };
+      if (row.sub) { pushSub(row); break; }
       endOfReply();
       streamAt = -1; thinkAt = -1;
       activity = describe(e.name, e.args);
-      if (e.name !== "done") push({ kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args), sub: e.in === "run_code" });
+      push(row);
       break;
+    }
+    case "phase":       // queued | asking | running
+      patch(rowOf(e.call), { phase: e.phase, since: Date.now(), judging: false }); break;
+    case "idle": idle = true; break;
+    case "withdraw":    // nobody waits for this answer any more
+      dropApproval(e.id); break;
     case "result": {
-      activity = "Thinking";
-      const i = items.findIndex(it => it.kind === "tool" && it.id === e.id);
-      patch(i, { ok: e.ok, result: e.result, images: e.images ?? 0, why: e.why ?? null, judging: false });
+      if (activity !== "Writing") activity = "Thinking";
+      patch(rowOf(e.id), { ok: e.ok, result: e.result, images: e.images ?? 0, why: e.why ?? null, judging: false });
       break;
     }
     case "plan":        // one card per question, rewritten by each plan call
@@ -431,18 +474,18 @@ QtObject {
       break;
     case "judging": {   // the judge model is looking at this call
       activity = "Checking with the judge";
-      patch(items.findIndex(it => it.kind === "tool" && it.id === e.call), { judging: true });
+      patch(rowOf(e.call), { judging: true });
       break;
     }
     case "auto": {      // the judge allowed it: it runs without a card
-      patch(items.findIndex(it => it.kind === "tool" && it.id === e.call), { judging: false, judge: e.judge });
+      patch(rowOf(e.call), { judging: false, judge: e.judge });
       break;
     }
     case "approve":
-      activity = "Waiting for approval";
-      patch(items.findIndex(it => it.kind === "tool" && it.id === e.call), { judging: false });
-      approval = { id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, judge: e.judge ?? null,
-                   command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd ? "   (in " + e.args.cwd + ")" : "") : "" };
+      if (activity !== "Writing") activity = "Thinking";
+      patch(rowOf(e.call), { judging: false });
+      approvals = approvals.concat([{ id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, judge: e.judge ?? null,
+                   command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd ? "   (in " + e.args.cwd + ")" : "") : "" }]);
       if (!panelOpen) api.openPanel("Chat");
       break;
     case "error": push({ kind: "error", text: e.message + authHint(e.message) }); errText = ""; break;
@@ -462,15 +505,25 @@ QtObject {
   function approveAlways() {
     const sh = approval?.shell;
     if (!sh || !(sh.remember ?? []).length) return;
+    if (approvalsDone && Date.now() - approvalAt < 500) return;
     api.set("shellAllow", (sh.allow ?? []).concat(sh.remember.filter(p => !(sh.allow ?? []).includes(p))));
     approve(true);
   }
 
   function approve(ok) {
-    if (!approval) return;
+    // a card that just took the place of another one: this press was meant for the one before
+    if (!approval || (approvalsDone && Date.now() - approvalAt < 500)) return;
     answer({ id: approval.id, ok: ok });
-    approval = null;
+    approvalsDone++;
+    dropApproval(approval.id);
   }
+  function dropApproval(id) {
+    if (!approvals.some(a => a.id === id)) return;
+    approvals = approvals.filter(a => a.id !== id);
+    approvalAt = Date.now();
+    if (!approvals.length) approvalsDone = 0;
+  }
+  function stopCall(id) { answer({ stop: id }); }   // Stop on one row
 
   function stop() {
     if (!busy) return;
@@ -479,7 +532,7 @@ QtObject {
     agent.running = false;
     flushReveal();
     push({ kind: "note", text: "Stopped" });
-    busy = false; approval = null; activity = "";
+    busy = false; closeTurn();
   }
 
   // ---- screenshots ----

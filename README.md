@@ -20,15 +20,28 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 |---|---|
 | `start` | conversation id |
 | `text` / `reasoning` | the `reply` tool's text as it streams / thinking (and any plain text outside `reply`) |
-| `tool` / `result` | a tool call and its outcome (one row in the chat) |
+| `tool` / `result` | a tool call and its outcome (one row in the chat; calls from `run_code` carry `in` and `of`, its call id) |
+| `phase` | how an unfinished call stands: `queued`, `asking` (its card is up), `running` |
+| `idle` | the model has nothing else to do until a card is answered or a call finishes |
 | `capture` | "take a screenshot" (`what`: window / screen); the panel steps aside, runs grim, answers `{"id", "path"}` |
 | `tools` | "list irori's AI tools"; the panel answers `{"id", "tools": [...]}` from `api.tools.list()` (MCP-shaped definitions) |
 | `call_tool` | "run this irori tool" (`name`, `args`, `confirmed`); the panel answers `{"id", ok, text?, data?, error?}` from `api.tools.call()` |
-| `approve` | a state-changing tool waits for the user's OK; the panel answers `{"id", "ok"}` |
+| `approve` | a state-changing tool waits for the user's OK; the panel answers `{"id", "ok"}`. Several can be open: the panel shows them one at a time |
+| `withdraw` | an `approve` nobody waits for any more (`id`) |
 | `usage`, `end`, `error` | tokens; end of turn (reason, steps, `context` window used, and the loop guards: `repairs`, `blocked`, `masked`); failure |
 
 The model speaks to the user only through the `reply` tool, as often as it likes; plain text does not end
 the turn (gotoku's `nudge`), only `done` does, and `done` is refused until a reply has been given.
+
+The panel can also send `{"stop": "<call id>"}`, which ends that one running call (Stop on a row).
+
+### Calls that take time
+
+A card nobody answered for 3 s, or a call that runs longer than 5 s, does not hold the model (`agent/src/work.rs`):
+it gets `{"status": "waiting" | "running", "id"}` and goes on with work that does not depend on the result. The call runs
+as soon as the user says yes, and its result arrives before the model's next round as a `[late results]` message.
+`wait` waits for the next one (no polling, no rounds spent); `done` waits for all of them, then the model reports them.
+The same call again while it is open starts nothing new. Stop takes back every card and ends what runs.
 
 ## irori's tools
 
@@ -59,15 +72,19 @@ count as writes. Programs that need the network (`curl`, `git`, `nix`,
 ...) or the system (`sudo`, `systemctl`, `hyprctl` ...) can't be isolated and ask before running, as does everything
 when overlayfs isn't available. Writes can't be allowed for good; "Always allow" adds the other commands to the list (with their subcommand for
 `git`, `systemctl`, `nmcli` and the like).
-10 s, 4,000 chars, 256 MB of changes.
+10 minutes (a running command has a Stop button on its row), 4,000 chars, 256 MB of changes.
 
 ### Code mode
 
 With *tool mode* "code" (or "auto" once the definitions pass the tool budget) the model gets one `run_code`
 tool instead: it writes JavaScript in which every tool is a function (`irori.volume_set({level: 40})`,
-`agent.web_fetch({url})`, `tools.search("words")`), so one round trip can look up, filter and act. It runs in
+`agent.web_fetch({url})`, `tools.search("words")`), so one round trip can look up, filter and act. The functions return
+Promises: `return {a: agent.web_fetch({url: A}), b: agent.web_fetch({url: B})}` runs both and hands over each result when it is
+there. The program comes back 1 s after the first result (`until: "all"`: when all are there); what is still open comes later as
+above. Up to four reads run at once; calls that change something or need an OK run one at a time, in call order. A result used
+without `await` throws a message that says what to write. It runs in
 an embedded QuickJS with no file, network or process access (10 s of JS time, 32 MB, 20 tool calls, 4,000
-chars of output); `ask` tools still stop for the panel's OK. Tools are grouped by source (`agent/src/sources.rs`:
+chars of output); `ask` tools still need the panel's OK. Tools are grouped by source (`agent/src/sources.rs`:
 irori-agent's own, irori's registry); a new source such as an MCP server only implements `ToolSource`.
 
 Nothing runs between turns. Closing the panel does not stop a turn; Esc in the panel kills it.

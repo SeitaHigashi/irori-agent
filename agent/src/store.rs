@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use gotoku::context::LATE_RESULTS;
 use gotoku::{Content, Message, Part};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -192,10 +193,49 @@ fn user_words(m: &Message) -> Option<&str> {
         Some(Content::Text(t)) => t.as_str(),
         _ => return None,
     };
-    if t.starts_with("[images returned by") || t.starts_with("(system)") {
+    if t.starts_with("[images returned by") || t.starts_with("(system)") || t.starts_with(LATE_RESULTS) {
         return None;
     }
     t.split("\n\n(system)").next()
+}
+
+/// Puts `result` where the row's result says `{"status": .., "id": id}`.
+fn fill(v: &mut Value, id: &str, result: &Value) -> bool {
+    if v["status"].is_string() && v["id"] == id {
+        *v = result.clone();
+        return true;
+    }
+    match v {
+        Value::Object(o) => o.values_mut().any(|x| fill(x, id, result)),
+        Value::Array(a) => a.iter_mut().any(|x| fill(x, id, result)),
+        _ => false,
+    }
+}
+
+/// Whether something in a result is still open.
+fn is_open(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => (v["status"].is_string() && v["id"].is_string()) || o.values().any(is_open),
+        Value::Array(a) => a.iter().any(is_open),
+        _ => false,
+    }
+}
+
+/// Late results go into the rows of this turn that wait for them (ids start again every turn).
+fn fill_late(out: &mut [Value], text: &str) {
+    for l in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        let Some(id) = l["id"].as_str() else { continue };
+        for row in out.iter_mut().rev().take_while(|r| r["kind"] != "user").filter(|r| r["kind"] == "tool") {
+            let mut v: Value = row["result"].as_str().and_then(|r| serde_json::from_str(r).ok()).unwrap_or(Value::Null);
+            if fill(&mut v, id, &l["result"]) {
+                if !is_open(&v) {
+                    v.as_object_mut().and_then(|o| o.remove("note")); // "it comes later" no longer holds
+                }
+                row["ok"] = v.get("error").is_none().into();
+                row["result"] = gotoku::text::truncate(&v.to_string(), crate::SHOWN_RESULT).into();
+            }
+        }
+    }
 }
 
 /// A conversation as the panel draws it: user / assistant text, and one row per tool call.
@@ -204,7 +244,9 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
     for m in msgs {
         match m.role.as_str() {
             "user" => {
-                if let Some(t) = user_words(m) {
+                if m.text().starts_with(LATE_RESULTS) {
+                    fill_late(&mut out, &m.text());
+                } else if let Some(t) = user_words(m) {
                     out.push(json!({"kind": "user", "text": t}));
                 }
             }
@@ -227,7 +269,7 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                                 None => out.push(json!({"kind": "assistant", "text": text})),
                             }
                         }
-                        "done" => {}
+                        "done" | "wait" => {}
                         // one card per question: a later plan rewrites the earlier one
                         "plan" => {
                             let v: Value = serde_json::from_str(&c.function.arguments).unwrap_or(Value::Null);
@@ -261,6 +303,23 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
 mod tests {
     use super::*;
     use gotoku::testing::{call, reply};
+
+    #[test]
+    fn late_results_fill_their_rows_and_are_not_the_users_words() {
+        let id = |n: &str, id: &str| { let mut c = call(n, json!({})); c.id = id.into(); c };
+        let msgs = [
+            Message::new("user", "q"),
+            reply(vec![id("run_shell", "a"), id("run_code", "b")]),
+            Message::tool_result("a", json!({"status": "waiting", "id": "w1"}).to_string()),
+            Message::tool_result("b", json!({"ok": true, "result": {"x": 1, "y": {"status": "running", "id": "w2"}}, "note": "running"}).to_string()),
+            Message::new("user", format!("{LATE_RESULTS}\n{}\n{}\n\n(system) 2 rounds left", json!({"id": "w2", "result": [5]}), json!({"id": "w1", "result": {"error": "declined"}}))),
+        ];
+        let d = display(&msgs);
+        assert_eq!(d.len(), 3);
+        assert_eq!((d[1]["ok"].as_bool(), d[1]["result"].as_str()), (Some(false), Some(r#"{"error":"declined"}"#)));
+        assert_eq!(serde_json::from_str::<Value>(d[2]["result"].as_str().unwrap()).unwrap(), json!({"ok": true, "result": {"x": 1, "y": [5]}}));
+        assert!(user_words(&msgs[4]).is_none());
+    }
 
     #[test]
     fn a_long_turn_still_reaches_the_next_one() {

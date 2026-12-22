@@ -170,7 +170,7 @@ pub async fn approve(io: &Io, judge: &Option<Judge>, call: &str, name: &str, arg
         }
     }
     let judge = ev["judge"].clone();
-    let ok = io.ask(ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false));
+    let ok = crate::work::ask(io, ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false));
     io.set_why(call, json!({"by": if ok { "you" } else { "declined" }, "judge": judge}));
     ok
 }

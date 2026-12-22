@@ -27,6 +27,11 @@ pub trait ToolSource: Send + Sync {
     fn needs_ok(&self, _name: &str, _args: &Value, def: &Value) -> bool {
         needs_ok(def)
     }
+    /// Whether this call only reads, so run_code may run it next to others. Anything else runs in call
+    /// order, also a tool that asks by itself while it runs.
+    fn reads(&self, _name: &str, _args: &Value, def: &Value) -> bool {
+        def["annotations"]["readOnlyHint"] == true
+    }
 }
 
 /// True when the user must say yes in the panel before the call: anything but policy `auto`.
@@ -42,7 +47,7 @@ pub type ReadPc = Arc<AtomicBool>;
 /// An allow list: a new tool counts as a read until it is listed here.
 pub fn reads_pc(name: &str) -> bool {
     let name = name.strip_prefix("agent.").unwrap_or(name);
-    !matches!(name, "reply" | "done" | "plan" | "run_code" | "tool_search" | "web_search" | "web_fetch" | "save_memory" | "search_memory" | "update_memory" | "delete_memory")
+    !matches!(name, "reply" | "done" | "plan" | "wait" | "run_code" | "tool_search" | "web_search" | "web_fetch" | "save_memory" | "search_memory" | "update_memory" | "delete_memory")
 }
 
 /// `web_fetch` that needs the user's OK once [`ReadPc`] is set; other tools pass through.
@@ -111,11 +116,13 @@ impl ToolSource for IroriSource {
 /// irori-agent's own gotoku tools (web, memory) as `agent.<name>`, for code mode.
 pub struct AgentSource {
     tools: Vec<Box<dyn Tool<Turn>>>,
+    /// run_shell's allow list (its commands only read).
+    pub shell_allow: Option<Vec<String>>,
 }
 
 impl AgentSource {
     pub fn new(tools: Vec<Box<dyn Tool<Turn>>>) -> Self {
-        Self { tools }
+        Self { tools, shell_allow: None }
     }
     fn get(&self, name: &str) -> Option<&dyn Tool<Turn>> {
         let short = name.strip_prefix("agent.")?;
@@ -137,6 +144,14 @@ impl ToolSource for AgentSource {
     }
     fn needs_ok(&self, name: &str, args: &Value, def: &Value) -> bool {
         self.get(name).map(|t| t.needs_approval(args)).unwrap_or_else(|| needs_ok(def))
+    }
+    /// An allow list: a new tool runs in call order until it is listed here.
+    fn reads(&self, name: &str, args: &Value, _: &Value) -> bool {
+        match name {
+            "agent.web_search" | "agent.web_fetch" | "agent.search_memory" => true,
+            "agent.run_shell" => crate::shell::reads(&self.shell_allow, args),
+            _ => false,
+        }
     }
     async fn call(&self, name: &str, args: Value) -> Result<Output> {
         let t = self.get(name).ok_or_else(|| anyhow!("no tool {name}"))?;

@@ -15,6 +15,7 @@ mod sources;
 mod store;
 mod tools;
 mod why;
+mod work;
 
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use gotoku::agent::{run, EndReason, Hooks, LoopConfig, NUDGE};
+use gotoku::context::LATE_RESULTS;
 use gotoku::memory::{MemoryScope, MemoryStore};
 use gotoku::tool::Toolbox;
 use gotoku::web::Web;
@@ -136,6 +138,8 @@ const SYSTEM: &str = "あなたは Hyprland + irori のデスクトップにい�
 - 覚えておく価値のある事実（ユーザーの好み、環境、決めたこと）は save_memory に。秘密やパスワードは保存しない。\n\
 - ユーザーへの言葉はすべて reply ツールで伝える（ツールの外に書いた文は表示されない）。途中経過や質問も reply で、何度呼んでもよい。\n\
 - 2 手以上かかる頼みは、最初に plan で手順を見せ、進むたびに状態を更新する。簡単な質問には使わない。\n\
+- 結果が status で返ったら、まだ終わっていない。waiting はユーザーの許可待ち（まだ実行していない）、running は実行中。同じ呼び出しを繰り返さず、その結果に頼らない作業を先に進める。結果は後から [late results] で自動的に届く。\n\
+- 結果が届くまで「済んだ」と言わず、同じ対象も変えない。ほかにすることがなければ wait で待つ。\n\
 - 必ず reply で返答してから done を呼ぶ。done を呼ぶまでターンは続く。";
 
 /// Sent when the turn ran out of rounds before any reply.
@@ -216,9 +220,10 @@ struct Panel {
     /// LLM rounds done, and the most the loop allows (for the panel's "2/15").
     steps: usize,
     max_steps: usize,
-    /// run_shell's allow list, for the approval card.
-    shell_allow: Option<Vec<String>>,
-    judge: Option<judge::Judge>,
+    /// The calls that may outlive a round: their rows and results come from there.
+    work: work::Work,
+    /// Results came in after the last reply (the user has not heard about them).
+    untold: bool,
     /// Set when a call reads from this PC.
     read: sources::ReadPc,
     /// irori's tool definitions, the calls that started, and why each ran (saved with its result).
@@ -228,8 +233,8 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(io: Io, max_steps: usize, shell_allow: Option<Vec<String>>, judge: Option<judge::Judge>) -> Self {
-        Self { io, shell_allow, judge, read: Default::default(), said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps, defs: Vec::new(), started_args: Default::default(), whys: Default::default() }
+    fn new(io: Io, max_steps: usize, work: work::Work) -> Self {
+        Self { io, work, untold: false, read: Default::default(), said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps, defs: Vec::new(), started_args: Default::default(), whys: Default::default() }
     }
     /// The round about to start: the panel's status line shows it.
     fn step(&self) {
@@ -249,6 +254,7 @@ impl Panel {
                 d.insert_str(0, "\n\n"); // a second reply in the turn starts a new paragraph
             }
             self.said = true;
+            self.untold = false;
             self.emit(json!({"ev": "text", "d": d}));
         }
         n.max(sent)
@@ -335,17 +341,18 @@ impl Hooks for Panel {
                 let sent = self.round.get(i).copied().unwrap_or(0);
                 self.say(args["text"].as_str().unwrap_or_default(), sent);
             }
-            "done" => {}
+            "done" | "wait" => {} // wait has no row: the status line says it (`idle` event)
             "plan" => self.emit(json!({"ev": "plan", "steps": args["steps"]})),
             _ => {
                 self.io.take_why(&c.id);
+                self.work.begin(&c.id);
                 self.started_args.insert(c.id.clone(), args.clone());
                 self.emit(json!({"ev": "tool", "id": c.id, "name": c.function.name, "args": args}));
             }
         }
     }
     fn on_tool_result(&mut self, c: &ToolCall, v: &Value, images: usize) {
-        if !matches!(c.function.name.as_str(), "reply" | "done" | "plan") {
+        if !matches!(c.function.name.as_str(), "reply" | "done" | "plan" | "wait") && !self.work.owns(&c.id) {
             // none for a call that never started (refused as a repeat, unknown tool)
             let why = self.started_args.remove(&c.id).map(|args| why::of(self.io.take_why(&c.id), &c.function.name, &args, v, &self.defs));
             if let Some(w) = &why {
@@ -359,10 +366,15 @@ impl Hooks for Panel {
     fn refuse_end(&mut self) -> Option<String> {
         (!self.said).then(|| "まだユーザーに返答していません。reply で返答してから done を呼んでください。".into())
     }
-    async fn approve(&mut self, c: &ToolCall, args: &Value) -> bool {
-        let mut ev = json!({"ev": "approve", "call": c.id, "name": c.function.name, "args": args});
-        shell::card_into(&mut ev, &self.shell_allow, &c.function.name, args);
-        judge::approve(&self.io, &self.judge, &c.id, &c.function.name, args, ev).await
+    async fn late(&mut self) -> Option<String> {
+        let l = self.work.take_late();
+        self.untold |= l.is_some();
+        l
+    }
+    /// The turn goes on until every open call has its result, so the model can report them.
+    async fn late_at_end(&mut self) -> Option<String> {
+        self.work.wait(true).await;
+        self.late().await
     }
 }
 
@@ -455,6 +467,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     });
     let read = sources::ReadPc::default();
     read.store(store.has_read(&conv)? || !req.attachments.is_empty(), Relaxed);
+    let work = work::Work::new(io.clone(), judge, cfg.shell_allow.clone(), defs.clone());
     let own = {
         let mut v = gotoku::web::tools(Arc::new(Web::new(cfg.brave_key.clone().filter(|k| !k.is_empty()), "irori-agent/0.1")?));
         v.extend(gotoku::memory::tools(MemoryScope {
@@ -478,24 +491,25 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     };
     let mut sys = system_prompt(cfg, now, memories);
     let mut tools = Toolbox::<Turn>::new();
-    tools.add(ReplyTool).add(PlanTool);
+    tools.add(ReplyTool).add(PlanTool).add(work::Wait(work.clone()));
     tools.extend(desktop::tools(io.clone(), cfg.look));
     if code_mode {
         let mut catalog = sources::Catalog::default();
-        catalog.add(Arc::new(sources::AgentSource::new(own)));
+        let mut agent = sources::AgentSource::new(own);
+        agent.shell_allow = cfg.shell_allow.clone();
+        catalog.add(Arc::new(agent));
         catalog.add(Arc::new(sources::IroriSource { io: io.clone(), defs }));
         let all = catalog.defs();
         let full = all.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget.max(300);
         let list = if full { code::signatures(&all) } else { all.iter().filter_map(|d| d["name"].as_str()).collect::<Vec<_>>().join(", ") };
         sys.push_str(&format!(
-            "\n\nツールは run_code の JavaScript から関数として呼ぶ（look_screen・reply・plan・done だけは直接）。\
+            "\n\nツールは run_code の JavaScript から関数として呼ぶ（look_screen・reply・plan・wait・done だけは直接）。\
              1 回の run_code で調べる・絞る・操作するをまとめ、結果は必要な分だけ return する。\
+             関数は Promise を返す。互いに頼らない呼び出しは await せず、return {{a: ..., b: ...}} のようにそのまま返す。\
              irori.* はデスクトップ（音量・明るさ・通知など）を操作するので頼まれたときだけ使う。{}\n{list}",
             if full { "使える関数:" } else { "使える関数の名前（引数は tools.search(\"言葉\") で調べる）:" }
         ));
-        let mut rc = code::RunCode::new(io.clone(), catalog);
-        rc.shell_allow = cfg.shell_allow.clone();
-        rc.judge = judge.clone();
+        let mut rc = code::RunCode::new(work.clone(), catalog);
         rc.read = read.clone();
         tools.add(rc);
     } else {
@@ -506,8 +520,8 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                 sys.push_str(&format!("ほかに {} 個のツールがあり、一覧にないものは tool_search で探して call_tool で呼ぶ。", irori.hidden));
             }
         }
-        tools.extend(irori.tools);
-        tools.extend(own);
+        tools.extend(work::Later::all(irori.tools, &work));
+        tools.extend(work::Later::all(own, &work));
     }
     let mut msgs = vec![Message::new("system", sys)];
     msgs.extend(store.context(&conv, cfg.history)?);
@@ -544,7 +558,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     };
 
     let max_steps = cfg.max_steps.clamp(1, 40);
-    let mut panel = Panel::new(io.clone(), max_steps, cfg.shell_allow.clone(), judge);
+    let mut panel = Panel::new(io.clone(), max_steps, work.clone());
     panel.read = read.clone();
     panel.defs = all_defs;
     panel.step();
@@ -560,11 +574,17 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let mut stopped = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let rounds = async {
         let mut result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await;
+        // Out of rounds: calls still open finish first, so the last reply can tell how they went.
+        if matches!(&result, Ok(out) if out.end == EndReason::MaxSteps) {
+            if let Some(l) = panel.late_at_end().await {
+                msgs.push(Message::new("user", format!("{LATE_RESULTS}\n{l}")));
+            }
+        }
         // Out of rounds without a word to the user (seen with orfree/hybrid: 15 web fetches, no answer):
         // one last round where reply is the only tool, so the user gets what was found so far.
         if let Ok(out) = &result {
-            if out.end == EndReason::MaxSteps && !panel.said {
-                msgs.push(Message::new("user", WRAP_UP));
+            if out.end == EndReason::MaxSteps && (!panel.said || panel.untold) {
+                gotoku::agent::push_note(&mut msgs, WRAP_UP.into());
                 panel.max_steps += 1;
                 panel.step();
                 let mut last = Toolbox::<Turn>::new();
@@ -590,8 +610,16 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         r = rounds => Some(r),
         _ = stopped.recv() => None,
     };
-    let Some(result) = result else {
+    // takes back open cards and kills what still runs (nothing is left after a normal end)
+    let rest = work.stop_all().await;
+    panel.whys.extend(work.whys());
+    if result.is_none() {
         close_calls(&mut msgs);
+    }
+    if let Some(l) = rest {
+        msgs.push(Message::new("user", format!("{LATE_RESULTS}\n{l}")));
+    }
+    let Some(result) = result else {
         if read.load(Relaxed) {
             store.mark_read(&conv)?;
         }

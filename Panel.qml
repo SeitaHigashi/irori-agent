@@ -8,7 +8,7 @@ import "Fences.js" as F
 // Keys (input focused): Enter send, Shift+Enter newline, Esc stop / close, Ctrl+N new, Ctrl+O history,
 // Ctrl+1 / Ctrl+2 attach the screen / the focused window, Ctrl+Y copy the last answer, Ctrl+Shift+Y copy all, Ctrl+S save as Markdown,
 // Ctrl+A auto-approval on/off, Ctrl+P next model (the chip at the bottom lists the switched-on models of all providers).
-// While a tool waits for approval: Enter runs it, Esc declines.
+// While a tool waits for approval: Enter runs it, Esc declines (several: one card at a time, oldest first).
 // It exists only while open; the conversation lives in State.
 Column {
   id: root
@@ -336,7 +336,7 @@ Column {
           onClicked: { const o = Object.assign({}, root.openGroups); o[grp.key] = !o[grp.key]; root.openGroups = o; } }
       }
       Repeater {
-        model: grp.open ? grp.rows : grp.rows.slice(-2)
+        model: grp.open ? grp.rows : grp.rows.filter((r, i) => i >= grp.rows.length - 2 || r.ok === undefined)   // open calls always show
         delegate: Loader {
           required property var modelData
           property var it: modelData
@@ -357,6 +357,21 @@ Column {
         active_window: "Checked the active window", list_windows: "Read the window list",
         read_clipboard: "Read the clipboard", now_playing: "Checked what is playing", web_search: "Searched the web", web_fetch: "Read a web page",
         save_memory: "Saved a memory", update_memory: "Updated a memory", delete_memory: "Deleted a memory", search_memory: "Searched memories" })
+      readonly property bool open_: it.ok === undefined && (root.st?.busy ?? false)
+      property int secs: 0
+      Timer { running: tc.open_ && tc.it.phase === "running" && tc.it.name !== "run_code"; repeat: true; interval: 1000; triggeredOnStart: true
+        onTriggered: tc.secs = Math.round((Date.now() - (tc.it.since ?? Date.now())) / 1000) }
+      // what an unfinished call is waiting for
+      readonly property string state_: {
+        if (!open_ || it.judging) return "";
+        if (it.phase === "asking") return "Waiting for you";
+        if (it.phase === "queued") return "Queued";
+        if (it.name === "run_code") {
+          const sub = root.st.items.filter(r => r.of === it.id);
+          return sub.length ? sub.filter(r => r.ok !== undefined).length + " of " + sub.length + " done" : "";
+        }
+        return secs >= 3 ? "Running · " + (secs < 60 ? secs + " s" : Math.floor(secs / 60) + " min " + secs % 60 + " s") : "";
+      }
       width: parent?.width ?? 0
       Item {   // a Row places its children itself, so the click area sits over it instead of inside
         width: tc.width
@@ -376,9 +391,9 @@ Column {
         }
         Text {
           anchors.verticalCenter: parent.verticalCenter
-          width: tc.width - 30 - tr.x - nm.implicitWidth - (jt.visible ? jt.width + 8 : 0)
+          width: tc.width - 30 - tr.x - nm.implicitWidth - (jt.visible ? jt.width + 8 : 0) - (sr.visible ? sr.width + 8 : 0) - (stopBtn.visible ? stopBtn.width + 8 : 0)
           elide: Text.ElideRight
-          text: tc.names[tc.it.name] ?? tc.it.name
+          text: tc.open_ && tc.it.name === "run_code" ? "Running code" : tc.names[tc.it.name] ?? tc.it.name
           font.family: root.t.font; font.pixelSize: root.body; color: root.t.fgDim
         }
         Rectangle {   // who let it run (design doc "実行が許可された理由の表示"); a declined row has its ✕ only
@@ -396,10 +411,14 @@ Column {
             text: jt.by === "judging" ? "judging…" : jt.by === "judge" ? "Judge" + (jt.p != null ? " " + Math.round(jt.p * 100) + "%" : "")
               : jt.by === "you" ? "You" : jt.by === "isolated" ? "Isolated" : "Allowed" }
         }
+        Text { id: sr; visible: tc.state_ !== ""; anchors.verticalCenter: parent.verticalCenter; text: tc.state_
+          font.family: root.t.font; font.pixelSize: root.small; color: tc.it.phase === "asking" ? root.t.accent : root.t.fgDim }
         Text { id: nm; anchors.verticalCenter: parent.verticalCenter; text: (tc.it.sub ? "└ " : "") + tc.it.name
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
       }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tc.open = !tc.open }   // allow-raw: row toggle
+        Btn { id: stopBtn; visible: tc.open_ && tc.it.phase === "running" && /run_shell$/.test(tc.it.name) && tc.secs >= 3   // over the row toggle
+          anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; height: 22; label: "Stop"; onClicked: root.st.stopCall(tc.it.id) }
       }
       Loader { active: tc.open; visible: active; width: tc.width; sourceComponent: detailC
         property var it: tc.it }
@@ -472,7 +491,7 @@ Column {
           textFormat: dh.html ? TextEdit.RichText : TextEdit.PlainText
           text: dh.html || dc.argText || "(none)" }
         Head { text: "Result" + (dc.it.images ? " · image ×" + dc.it.images : "") }
-        Mono { text: dc.it.ok === undefined ? "(running…)" : dc.resText || "(empty)"; color: dc.it.ok === false ? root.warn : root.t.fg }
+        Mono { text: dc.it.ok === undefined ? (dc.it.phase === "asking" ? "(waiting for you)" : "(running…)") : dc.resText || "(empty)"; color: dc.it.ok === false ? root.warn : root.t.fg }
         Text { visible: dc.folded; text: dc.all ? "Show less" : "Show all (" + dc.lines.length + " lines)"
           font.family: root.t.font; font.pixelSize: root.small; color: root.t.accent
           MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dc.all = !dc.all } }   // allow-raw: inline link
@@ -538,7 +557,8 @@ Column {
       spacing: 8
       readonly property var sh: root.st?.approval?.shell ?? null
       readonly property var apply: ask.sh?.apply ?? null
-      Text { text: ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : "Run this?"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
+      readonly property int total: (root.st?.approvalsDone ?? 0) + (root.st?.approvals.length ?? 0)
+      Text { text: (ask.total > 1 ? (root.st.approvalsDone + 1) + " of " + ask.total + " · " : "") + (ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : "Run this?"); font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
       Small { color: root.t.fg; font.family: root.t.mono
         text: ask.sh ? root.st.approval.command : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
       Small { visible: !!ask.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
@@ -608,7 +628,7 @@ Column {
       Text { id: spin; text: statusLine.frames[statusLine.frame]; font.family: root.t.mono; font.pixelSize: root.body; color: root.t.accent }
       Text { width: parent.width - spin.implicitWidth - meta.implicitWidth - 16; elide: Text.ElideRight
         anchors.verticalCenter: parent.verticalCenter
-        text: root.st?.activity || "Thinking"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
+        text: root.st?.statusText || "Thinking"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
       Text { id: meta; anchors.verticalCenter: parent.verticalCenter
         readonly property int tk: root.st?.turnTokens ?? 0
         text: statusLine.secs + " s" + ((root.st?.stepN ?? 0) ? " · " + root.st.stepN + "/" + Math.max(root.st.stepN, root.st.stepMax) : "")
