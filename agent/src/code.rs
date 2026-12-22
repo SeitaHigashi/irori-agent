@@ -72,7 +72,7 @@ impl Tool<Turn> for RunCode {
             "Run JavaScript (the body of an async function) that calls tools as functions. Every tool function takes one object \
              of arguments and returns a Promise of the tool's data (an irori tool's `data`, else its `text`). Return the Promises: \
              `return {a: agent.web_fetch({url: A}), b: agent.web_fetch({url: B})}` runs both together and you get each result as soon \
-             as it is there; one still open comes back as {\"status\", \"id\"} and its result arrives later by itself. Use `await` only when \
+             as it is there; one still open comes back as {\"status\", \"id\"} and its result arrives later by itself (Promise.all would hold back the ones that are ready). Use `await` only when \
              the code itself needs the value: `const w = await irori.windows({}); return w.filter(x => x.active)`. A failed or refused \
              call is an error for that value only. Calls that change something run one at a time, in order. \
              `tools.search(\"words\")` finds tools and their arguments, `tools.list()` lists all names (both without await). \
