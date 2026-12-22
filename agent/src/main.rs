@@ -505,7 +505,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         sys.push_str(&format!(
             "\n\nツールは run_code の JavaScript から関数として呼ぶ（look_screen・reply・plan・wait・done だけは直接）。\
              1 回の run_code で調べる・絞る・操作するをまとめ、結果は必要な分だけ return する。\
-             関数は Promise を返す。互いに頼らない呼び出しは await せず、return {{a: ..., b: ...}} のようにそのまま返す。\
+             関数は Promise を返す。互いに頼らない呼び出しは await せず、return {{a: ..., b: ...}} のようにそのまま返す（await Promise.all でまとめない。先に届いた分から使えなくなる）。\
              irori.* はデスクトップ（音量・明るさ・通知など）を操作するので頼まれたときだけ使う。{}\n{list}",
             if full { "使える関数:" } else { "使える関数の名前（引数は tools.search(\"言葉\") で調べる）:" }
         ));

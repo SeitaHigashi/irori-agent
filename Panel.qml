@@ -777,6 +777,7 @@ Column {
   function key(e) {
     const ctrl = e.modifiers & Qt.ControlModifier;
     if (st.approval && (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && !input.text) { st.approve(true); e.accepted = true; return; }
+    if (e.key === Qt.Key_Escape && st.busy && st.tooSoon()) { e.accepted = true; return; }   // a second Esc must not stop the turn
     if (e.key === Qt.Key_Escape && profMenu) { profMenu = false; e.accepted = true; return; }
     if (e.key === Qt.Key_Escape) {
       e.accepted = true;

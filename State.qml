@@ -211,7 +211,9 @@ QtObject {
   property var approvals: []
   readonly property var approval: approvals[0] ?? null
   property int approvalsDone: 0      // answered since the queue was last empty ("2 of 3")
-  property real approvalAt: 0        // when the shown card took the place of another
+  property real approvalAt: 0        // when the shown card came up, or the last one was answered
+  // a press right after a card changed was meant for what was there before
+  function tooSoon() { return Date.now() - approvalAt < 500; }
   property bool idle: false          // the AI itself waits for a card or a running call
   property bool panelOpen: false     // set by the panel
   property var history: []           // [{id, title, updated_at}]
@@ -485,6 +487,7 @@ QtObject {
     case "approve":
       if (activity !== "Writing") activity = "Thinking";
       patch(rowOf(e.call), { judging: false });
+      if (!approvals.length) approvalAt = Date.now();
       approvals = approvals.concat([{ id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, judge: e.judge ?? null,
                    command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd ? "   (in " + e.args.cwd + ")" : "") : "" }]);
       if (!panelOpen) api.openPanel("Chat");
@@ -506,14 +509,13 @@ QtObject {
   function approveAlways() {
     const sh = approval?.shell;
     if (!sh || !(sh.remember ?? []).length) return;
-    if (approvalsDone && Date.now() - approvalAt < 500) return;
+    if (tooSoon()) return;
     api.set("shellAllow", (sh.allow ?? []).concat(sh.remember.filter(p => !(sh.allow ?? []).includes(p))));
     approve(true);
   }
 
   function approve(ok) {
-    // a card that just took the place of another one: this press was meant for the one before
-    if (!approval || (approvalsDone && Date.now() - approvalAt < 500)) return;
+    if (!approval || tooSoon()) return;
     answer({ id: approval.id, ok: ok });
     approvalsDone++;
     dropApproval(approval.id);
