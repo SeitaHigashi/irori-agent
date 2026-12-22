@@ -31,11 +31,25 @@ use serde_json::{json, Value};
 use crate::proto::Io;
 use crate::Turn;
 
-/// Programs that only read: the default allow list.
+/// Commands that only read: the default allow list. One word = the program with any arguments; more
+/// words = only commands starting with them (see [`allows`]). Same list as `shellPreset` in State.qml.
 pub const PRESET: &[&str] = &[
     "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "date", "whoami", "id", "uname", "uptime", "df",
-    "du", "free", "ps", "which", "file", "stat", "sort", "uniq", "cut", "tr", "nproc", "lsblk",
+    "du", "free", "ps", "which", "file", "stat", "sort", "uniq", "cut", "tr", "nproc", "lsblk", "journalctl",
+    "systemctl status", "systemctl show", "systemctl cat", "systemctl is-active", "systemctl is-enabled", "systemctl is-failed",
+    "systemctl list-units", "systemctl list-unit-files", "systemctl list-timers",
+    "loginctl list-sessions", "loginctl show-session", "loginctl session-status",
+    "git status", "git log", "git diff", "git show", "git blame",
+    "nix path-info", "nix why-depends",
+    "hyprctl monitors", "hyprctl clients", "hyprctl workspaces", "hyprctl activewindow", "hyprctl devices", "hyprctl version",
+    "nmcli general status", "nmcli device status",
+    "bluetoothctl show", "bluetoothctl devices",
+    "wpctl status",
+    "ip addr show", "ip route show",
 ];
+/// Flags without a value that may stand between a program and its subcommand. Any other flag there could
+/// take the next word as its value (`systemctl -t status stop x`), so the command asks.
+const PLAIN_FLAGS: &[&str] = &["--user", "--system", "--no-pager", "-j"];
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_OUTPUT: usize = 4000;
 
@@ -248,7 +262,7 @@ pub fn writes(c: &Cmd) -> Option<String> {
         "curl" | "wget" => p == "wget" || has(&["-o", "-O", "--output", "--remote-name", "-T", "--upload-file", "-d", "--data", "-X", "-F"]),
         "git" => !matches!(sub, "status" | "log" | "show" | "diff" | "branch" | "remote" | "rev-parse" | "ls-files" | "blame" | "grep" | "describe" | "tag" | "config" | "shortlog"),
         "systemctl" | "loginctl" | "journalctl" => {
-            p != "journalctl" && !matches!(sub, "status" | "show" | "cat" | "is-active" | "is-enabled" | "is-failed" | "list-units" | "list-unit-files" | "list-timers" | "list-sessions" | "list-users" | "show-session" | "")
+            p != "journalctl" && !matches!(sub, "status" | "show" | "cat" | "is-active" | "is-enabled" | "is-failed" | "list-units" | "list-unit-files" | "list-timers" | "list-sessions" | "list-users" | "show-session" | "session-status" | "")
                 || has(&["--vacuum-size", "--vacuum-time", "--vacuum-files", "--rotate", "--flush"])
         }
         "nix" => !matches!(sub, "eval" | "search" | "show-config" | "path-info" | "why-depends" | "log" | "flake" | "derivation") || has(&["update", "lock"]),
@@ -259,12 +273,43 @@ pub fn writes(c: &Cmd) -> Option<String> {
     w.then(|| format!("{p} {sub}").trim().to_string())
 }
 
+/// The words after the program, past any [`PLAIN_FLAGS`].
+fn rest(c: &Cmd) -> &[String] {
+    let args = c.words.get(1..).unwrap_or_default();
+    let n = args.iter().take_while(|a| PLAIN_FLAGS.contains(&a.as_str())).count();
+    &args[n..]
+}
+
+/// True when the allow list entry covers the command.
+pub fn allows(entry: &str, c: &Cmd) -> bool {
+    let mut words = entry.split_whitespace();
+    if words.next() != Some(program(c)) {
+        return false;
+    }
+    let mut args = rest(c).iter();
+    let mut words = words.peekable();
+    words.peek().is_none() || words.all(|w| args.next().is_some_and(|a| a == w))
+}
+
+/// What "Always allow" would add for this command: the program, or for programs whose subcommands differ
+/// in safety the program with its subcommand(s). None when the command has no such form.
+fn remember(c: &Cmd) -> Option<String> {
+    let p = program(c);
+    let n = match p {
+        "systemctl" | "loginctl" | "git" | "nix" | "hyprctl" | "bluetoothctl" | "wpctl" => 1,
+        "nmcli" | "ip" => 2,
+        _ => return Some(p.to_string()),
+    };
+    let sub = rest(c).get(..n)?;
+    sub.iter().all(|w| !w.starts_with('-')).then(|| format!("{p} {}", sub.join(" ")))
+}
+
 /// What happens to a command line.
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
-    /// Every program is in the allow list: run in the read-only sandbox without asking.
+    /// Every command is in the allow list: run in the read-only sandbox without asking.
     Auto,
-    /// Ask the panel. `remember`: the programs "Don't ask again" would allow (empty when a part writes).
+    /// Ask the panel. `remember`: the entries "Always allow" would add (empty when a part writes).
     Ask { writes: Vec<String>, remember: Vec<String> },
 }
 
@@ -278,16 +323,14 @@ impl Judge {
     }
     pub fn judge(&self, line: &Line) -> Verdict {
         let writes: Vec<String> = line.cmds.iter().filter_map(writes).collect();
-        let others: Vec<String> = {
-            let mut v: Vec<String> = line.cmds.iter().map(|c| program(c).to_string()).filter(|p| !self.allow.contains(p)).collect();
-            v.dedup();
-            v
-        };
+        let others: Vec<&Cmd> = line.cmds.iter().filter(|c| !self.allow.iter().any(|e| allows(e, c))).collect();
         if writes.is_empty() && others.is_empty() {
-            Verdict::Auto
-        } else {
-            Verdict::Ask { remember: if writes.is_empty() { others } else { Vec::new() }, writes }
+            return Verdict::Auto;
         }
+        // offered only when the entries would make the whole line run alone
+        let mut add: Vec<String> = if writes.is_empty() { others.iter().map(|c| remember(c)).collect::<Option<_>>().unwrap_or_default() } else { Vec::new() };
+        add.dedup();
+        Verdict::Ask { remember: add, writes }
     }
 }
 
@@ -337,6 +380,8 @@ pub async fn exec(script: &str, cwd: &str, sandbox: bool, scratch: Option<&Path>
             None => c.args(["--tmpfs", "/tmp"]),
         };
         c.args(["--die-with-parent", "--chdir", cwd, "--", "sh", "-c", script]);
+        // an allowed `git status` must not run a hook the repository's config names
+        c.envs([("GIT_OPTIONAL_LOCKS", "0"), ("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.fsmonitor"), ("GIT_CONFIG_VALUE_0", "false")]);
         c
     } else {
         let mut c = tokio::process::Command::new("sh");
@@ -507,7 +552,7 @@ impl Overlay {
         if let Some(sc) = &scratch {
             let used = sc.used();
             if used > sc.limit {
-                bail!("the scratch folder (/tmp) is full: {} MB of {} MB. The user can clear it in Settings > Shell or start a new conversation", used >> 20, sc.limit >> 20);
+                bail!("the scratch folder (/tmp) is full: {} MB of {} MB. The user can clear it in Settings > Safety or start a new conversation", used >> 20, sc.limit >> 20);
             }
             std::fs::create_dir_all(&sc.dir)?;
         }
@@ -864,16 +909,32 @@ mod tests {
         assert_eq!(v("rg foo || grep -r foo ."), Verdict::Auto);
         assert_eq!(v("df -h && free -m"), Verdict::Auto);
         assert_eq!(v("ls 2>/dev/null"), Verdict::Auto);
-        assert_eq!(v("journalctl -n 5 | tail"), Verdict::Ask { writes: vec![], remember: vec!["journalctl".into()] });
+        assert_eq!(v("journalctl -n 5 | tail"), Verdict::Auto);
         assert!(matches!(v("ls > out.txt"), Verdict::Ask { remember, writes } if remember.is_empty() && writes == vec!["> out.txt"]));
         for s in ["rm -rf x", "/bin/rm x", "find . -delete", r"find . -exec rm {} \;", "sed -i s/a/b/ f", "git commit -m x", "systemctl stop foo", "cat x | tee y", "sort -o y x", "bash -c ls", "sudo ls"] {
             assert!(matches!(v(s), Verdict::Ask { remember, writes } if remember.is_empty() && !writes.is_empty()), "{s}");
         }
-        assert!(matches!(v("systemctl status foo"), Verdict::Ask { writes, .. } if writes.is_empty()));
-        assert!(matches!(v("git log -3"), Verdict::Ask { writes, .. } if writes.is_empty()));
+        assert_eq!(v("systemctl --user status foo"), Verdict::Auto);
+        assert_eq!(v("git log -3"), Verdict::Auto);
         let custom = Judge::new(Some(vec!["git".into(), "ls".into()]));
         assert_eq!(custom.judge(&parse("git log | ls").unwrap()), Verdict::Auto);
         assert!(matches!(custom.judge(&parse("cat x").unwrap()), Verdict::Ask { .. }));
+    }
+
+    #[test]
+    fn subcommand_entries_allow_only_that_start() {
+        for e in PRESET {
+            assert_eq!(v(e), Verdict::Auto, "{e}");
+        }
+        assert_eq!(v("hyprctl -j monitors && nmcli device status"), Verdict::Auto);
+        // a flag that takes a value could hide the real subcommand
+        for s in ["systemctl -t status stop x", "git -c core.pager=x status", "git -C /x log", "nmcli device disconnect wlan0", "git", "ip route"] {
+            assert!(matches!(v(s), Verdict::Ask { .. }), "{s}");
+        }
+        for (s, add) in [("git rev-parse HEAD", vec!["git rev-parse"]), ("nmcli radio wifi", vec!["nmcli radio wifi"]), ("nmcli radio", vec![]),
+                         ("git -C x rev-parse", vec![]), ("foo --bar && git -C x log", vec![]), ("foo a", vec!["foo"])] {
+            assert!(matches!(v(s), Verdict::Ask { remember, .. } if remember == add), "{s}");
+        }
     }
 
     #[tokio::test]
