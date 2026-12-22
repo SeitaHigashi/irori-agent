@@ -53,6 +53,7 @@ QtObject {
   }
 
   // ---- settings: providers and their models ----
+  property string settingsTab: "models"   // the Settings tab last open
   property string editName: ""       // the provider being edited (empty: the active one)
   readonly property var editing: providers.find(p => p.name === editName) ?? providers.find(p => p.name === providerName) ?? providers[0]
   function writeProviders(list) { api.set("providers", list); }
@@ -141,9 +142,20 @@ QtObject {
   readonly property string toolMode: api.settings.toolMode ?? "auto"  // each | code | auto (code mode past the budget)
   readonly property string textMode: api.settings.textMode ?? "char"
   readonly property bool shell: api.settings.shell ?? true            // offer run_shell
-  // programs run_shell runs without asking (writes always ask); same list as shell::PRESET in the agent
-  readonly property var shellPreset: ["ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "date", "whoami", "id",
-    "uname", "uptime", "df", "du", "free", "ps", "which", "file", "stat", "sort", "uniq", "cut", "tr", "nproc", "lsblk"]
+  // commands run_shell runs without asking (writes always ask); same list as shell::PRESET in the agent.
+  // One word = the program with any arguments, more words = only commands starting with them.
+  readonly property var shellPreset: ["ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "date", "whoami", "id", "uname", "uptime", "df",
+    "du", "free", "ps", "which", "file", "stat", "sort", "uniq", "cut", "tr", "nproc", "lsblk", "journalctl",
+    "systemctl status", "systemctl show", "systemctl cat", "systemctl is-active", "systemctl is-enabled", "systemctl is-failed",
+    "systemctl list-units", "systemctl list-unit-files", "systemctl list-timers",
+    "loginctl list-sessions", "loginctl show-session", "loginctl session-status",
+    "git status", "git log", "git diff", "git show", "git blame",
+    "nix path-info", "nix why-depends",
+    "hyprctl monitors", "hyprctl clients", "hyprctl workspaces", "hyprctl activewindow", "hyprctl devices", "hyprctl version",
+    "nmcli general status", "nmcli device status",
+    "bluetoothctl show", "bluetoothctl devices",
+    "wpctl status",
+    "ip addr show", "ip route show"]
   readonly property var shellAllow: api.settings.shellAllow ?? shellPreset
 
   // Auto-approval (design doc "判定モデルによる自動許可"): a judge model decides before a confirm card.
@@ -166,7 +178,7 @@ QtObject {
              threshold: judgeThreshold / 100 };
   }
 
-  // the shell isolation's /tmp: one folder per conversation in memory, size limit in MB (Settings > Shell)
+  // the shell isolation's /tmp: one folder per conversation in memory, size limit in MB (Settings > Safety)
   readonly property string scratchRoot: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/irori/scratch"
   readonly property int scratchMb: Math.max(16, Math.min(4096, Number(api.settings.scratchMb) || 256))
   property real scratchUsed: 0
