@@ -837,7 +837,7 @@ mod tests {
     fn parses_joins_quotes_and_redirections() {
         let l = parse(r#"grep -r "a b" ~/x | head -n 3 || echo 'none' && ls 2>&1 > out"#).unwrap();
         assert_eq!(l.joins, vec!["|", "||", "&&"]);
-        assert_eq!(l.cmds[0].words, vec!["grep", "-r", "a b", "~/x"]);
+        assert_eq!(l.cmds[0].words, vec!["grep", "-r", "a b", &format!("{}/x", home())]);
         assert_eq!(l.cmds[3].redirs, vec![("2>&1", String::new()), (">", "out".into())]);
         assert_eq!(render(&parse("echo 'it''s' \"$HOME\"").unwrap()), "echo its '$HOME'");
         assert_eq!(parse("ls 2> /dev/null").unwrap().cmds[0].redirs, vec![("2>", "/dev/null".into())]);
