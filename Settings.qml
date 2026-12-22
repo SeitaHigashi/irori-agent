@@ -121,6 +121,16 @@ Column {
     font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; font.letterSpacing: 0.6
     color: root.t.fgDim
   }
+  component Scroll: Flickable {   // a fixed box with a thumb, so what is below the edge isn't missed
+    id: fl
+    clip: true; boundsBehavior: Flickable.StopAtBounds
+    Rectangle {
+      parent: fl
+      visible: fl.contentHeight > fl.height
+      anchors.right: parent.right; width: 3; radius: 2; color: root.ink(0.2)
+      y: fl.visibleArea.yPosition * fl.height; height: fl.visibleArea.heightRatio * fl.height
+    }
+  }
   component Chip: Rectangle {
     id: ch
     property string text
@@ -220,9 +230,9 @@ Column {
       onTextChanged: root.modelQuery = text
       onEntered: v => { if (v.trim() && root.rows.length === 0) { root.st.setModelOn(v, true); clear(); } }
     }
-    Flickable {
+    Scroll {
       width: parent.width; height: root.more ? 90 : 240
-      clip: true; contentHeight: mlist.implicitHeight; boundsBehavior: Flickable.StopAtBounds
+      contentHeight: mlist.implicitHeight
       Column {
         id: mlist
         width: parent.width
@@ -295,9 +305,9 @@ Column {
       visible: safety.judgeOpen
       width: parent.width; spacing: 1
       Input { id: jq; width: parent.width; mono: false; placeholder: "Search models" }
-      Flickable {
+      Scroll {
         width: parent.width; height: Math.min(jlist.implicitHeight, 135)
-        clip: true; contentHeight: jlist.implicitHeight; boundsBehavior: Flickable.StopAtBounds
+        contentHeight: jlist.implicitHeight
         Column {
           id: jlist
           width: parent.width; spacing: 1
@@ -381,9 +391,9 @@ Column {
       text: e.includes(" ") ? "Allows only commands starting with \"" + e + "\"" : "Allows " + e + " with any arguments"
       font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim
     }
-    Flickable {
+    Scroll {
       width: parent.width; height: Math.min(alist.implicitHeight, 430)
-      clip: true; contentHeight: alist.implicitHeight; boundsBehavior: Flickable.StopAtBounds
+      contentHeight: alist.implicitHeight
       Column {
         id: alist
         width: parent.width; spacing: 6
@@ -429,7 +439,7 @@ Column {
     Line { title: "Keep history"; note: "Older chats are deleted when the history opens"
       Seg { value: root.st?.historyDays ?? 30; options: [{ l: "7 days", v: 7 }, { l: "30 days", v: 30 }, { l: "Forever", v: 0 }]; onPicked: v => root.api.set("historyDays", v) } }
     Line { title: "Extra instructions"; note: "Added to the system prompt"
-      Input { width: 260; mono: false; value: root.st?.system ?? ""; onSaved: v => root.api.set("system", v) } }
+      Input { width: 260; mono: false; placeholder: "Added to the system prompt"; value: root.st?.system ?? ""; onSaved: v => root.api.set("system", v) } }
   }
 
   // ---- footer: the hovered row's note ----
