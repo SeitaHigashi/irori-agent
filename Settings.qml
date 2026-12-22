@@ -48,19 +48,6 @@ Column {
       }
     }
   }
-  component JItem: Rectangle {
-    id: ji
-    property string label
-    property string sub
-    property bool chosen
-    signal picked()
-    width: parent?.width ?? 0; height: 26; radius: 6
-    color: chosen ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12) : jia.containsMouse ? root.ink(0.05) : "transparent"
-    Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
-      text: (ji.chosen ? "✓ " : "") + ji.label + (ji.sub ? "  · " + ji.sub : "")
-      font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
-    MouseArea { id: jia; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ji.picked() }
-  }
   component Switch2: Rectangle {
     property bool on
     signal toggled()
