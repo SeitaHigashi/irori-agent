@@ -14,6 +14,7 @@ mod shell;
 mod sources;
 mod store;
 mod tools;
+mod why;
 
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -220,11 +221,15 @@ struct Panel {
     judge: Option<judge::Judge>,
     /// Set when a call reads from this PC.
     read: sources::ReadPc,
+    /// irori's tool definitions, the calls that started, and why each ran (saved with its result).
+    defs: Vec<Value>,
+    started_args: std::collections::HashMap<String, Value>,
+    whys: std::collections::HashMap<String, Value>,
 }
 
 impl Panel {
     fn new(io: Io, max_steps: usize, shell_allow: Option<Vec<String>>, judge: Option<judge::Judge>) -> Self {
-        Self { io, shell_allow, judge, read: Default::default(), said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps }
+        Self { io, shell_allow, judge, read: Default::default(), said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps, defs: Vec::new(), started_args: Default::default(), whys: Default::default() }
     }
     /// The round about to start: the panel's status line shows it.
     fn step(&self) {
@@ -332,13 +337,22 @@ impl Hooks for Panel {
             }
             "done" => {}
             "plan" => self.emit(json!({"ev": "plan", "steps": args["steps"]})),
-            _ => self.emit(json!({"ev": "tool", "id": c.id, "name": c.function.name, "args": args})),
+            _ => {
+                self.io.take_why(&c.id);
+                self.started_args.insert(c.id.clone(), args.clone());
+                self.emit(json!({"ev": "tool", "id": c.id, "name": c.function.name, "args": args}));
+            }
         }
     }
     fn on_tool_result(&mut self, c: &ToolCall, v: &Value, images: usize) {
         if !matches!(c.function.name.as_str(), "reply" | "done" | "plan") {
+            // none for a call that never started (refused as a repeat, unknown tool)
+            let why = self.started_args.remove(&c.id).map(|args| why::of(self.io.take_why(&c.id), &c.function.name, &args, v, &self.defs));
+            if let Some(w) = &why {
+                self.whys.insert(c.id.clone(), w.clone());
+            }
             self.emit(json!({"ev": "result", "id": c.id, "name": c.function.name, "ok": v.get("error").is_none(),
-                             "result": gotoku::text::truncate(&v.to_string(), SHOWN_RESULT), "images": images}));
+                             "result": gotoku::text::truncate(&v.to_string(), SHOWN_RESULT), "images": images, "why": why}));
         }
     }
     /// Seita (2026-12-16): a reply to the user is required before done.
@@ -424,6 +438,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
 
     // irori's tools (the panel lists them); how the model reaches them depends on tool_mode
     let defs = tools::fetch(io).await;
+    let all_defs = defs.clone();
     let judge = cfg.judge.enabled.then(|| {
         let mut said: Vec<String> = store
             .context(&conv, cfg.history)
@@ -531,6 +546,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let max_steps = cfg.max_steps.clamp(1, 40);
     let mut panel = Panel::new(io.clone(), max_steps, cfg.shell_allow.clone(), judge);
     panel.read = read.clone();
+    panel.defs = all_defs;
     panel.step();
     let mut turn = Turn { looks: 0, images: !req.attachments.is_empty() };
     let lc = LoopConfig {
@@ -579,14 +595,14 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         if read.load(Relaxed) {
             store.mark_read(&conv)?;
         }
-        store.append(&conv, &msgs[first_new..], now_ms())?;
+        store.append_with(&conv, &msgs[first_new..], &panel.whys, now_ms())?;
         return Ok(());
     };
     if read.load(Relaxed) {
         store.mark_read(&conv)?;
     }
     // save what happened even when the LLM failed midway
-    store.append(&conv, &msgs[first_new..], now_ms())?;
+    store.append_with(&conv, &msgs[first_new..], &panel.whys, now_ms())?;
     let out = result?;
     let end = match out.end {
         EndReason::Done => "done",
@@ -657,7 +673,7 @@ async fn main_inner() -> Result<()> {
         "show" => {
             let id = args.get(1).ok_or_else(|| anyhow!("usage: irori-agent show <id>"))?;
             let store = Store::open(&db_path(&cli_config(&args)?)?)?;
-            print(&json!({"conversation": id, "items": store::display(&store.history(id, 10_000)?)}));
+            print(&json!({"conversation": id, "items": store.show(id)?}));
             Ok(())
         }
         "delete" => {

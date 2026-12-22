@@ -99,6 +99,10 @@ call, is asked one typed question on `<base URL>/systemone` (OpenRouter: also `/
 when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Once a conversation has read something from this PC (a shell command, the screen, an
 attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first. Destructive tools always ask, and so does applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
 
+Each tool row says why the call ran: `Judge NN%` (the judge let it), `Allowed` (no permission needed: the allowed
+list, a tool on Auto, a built-in), `Isolated` (ran in the isolation and wrote nothing) or `You` (approved on a card);
+the reason is on the row's detail card and saved with the conversation.
+
 Keys: an API key is optional (local servers need none). Save it from the panel's settings (Secret
 Service, per base URL), or `secret-tool store --label="irori AI" service irori-ai url <base URL>`;
 `~/.config/irori/ai-key` is read where there is no Secret Service.

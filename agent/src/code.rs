@@ -117,26 +117,29 @@ impl RunCode {
         }
         let shown = crate::tools::api_name(name); // the panel's labels use the API names
         self.io.emit(json!({"ev": "tool", "id": id, "name": shown, "args": args, "in": "run_code"})).await;
+        self.io.take_why(id);
         if src.needs_ok(name, &args, &def) {
             let mut ev = json!({"ev": "approve", "call": id, "name": name, "args": args});
             crate::shell::card_into(&mut ev, &self.shell_allow, name, &args);
             let ok = crate::judge::approve(&self.io, &self.judge, id, name, &args, ev).await;
             if !ok {
                 let v = json!({"error": format!("the user did not allow {name}")});
-                self.io.emit(json!({"ev": "result", "id": id, "name": shown, "ok": false, "result": v.to_string(), "images": 0})).await;
+                let why = self.io.take_why(id);
+                self.io.emit(json!({"ev": "result", "id": id, "name": shown, "ok": false, "result": v.to_string(), "images": 0, "why": why})).await;
                 return v;
             }
         }
         if crate::sources::reads_pc(name) {
             self.read.store(true, Ordering::Relaxed);
         }
-        let v = match src.call(name, args).await {
+        let v = match src.call(name, args.clone()).await {
             Ok(o) => o.value,
             Err(e) => json!({"error": e.to_string()}),
         };
+        let why = crate::why::of(self.io.take_why(id), name, &args, &v, &self.catalog.defs());
         self.io
             .emit(json!({"ev": "result", "id": id, "name": shown, "ok": v.get("error").is_none(),
-                         "result": gotoku::text::truncate(&v.to_string(), 600), "images": 0}))
+                         "result": gotoku::text::truncate(&v.to_string(), 600), "images": 0, "why": why}))
             .await;
         v
     }

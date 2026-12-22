@@ -379,14 +379,20 @@ Column {
           text: tc.names[tc.it.name] ?? tc.it.name
           font.family: root.t.font; font.pixelSize: root.body; color: root.t.fgDim
         }
-        Rectangle {   // the judge: looking, or let it run (auto NN%)
+        Rectangle {   // who let it run (design doc "実行が許可された理由の表示"); a declined row has its ✕ only
           id: jt
-          visible: !!tc.it.judging || !!tc.it.judge
+          readonly property string by: tc.it.judging ? "judging" : tc.it.why?.by ?? (tc.it.judge ? "judge" : "")
+          readonly property var p: (tc.it.why?.judge ?? tc.it.judge)?.p ?? null
+          readonly property color a: root.t.accent
+          visible: by !== "" && by !== "declined"
           anchors.verticalCenter: parent.verticalCenter
           width: visible ? jl.implicitWidth + 12 : 0; height: jl.implicitHeight + 2; radius: 5
-          color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.15)
-          Text { id: jl; anchors.centerIn: parent; color: root.t.accent; font.family: root.t.font; font.pixelSize: root.t.textXs
-            text: tc.it.judging ? "judging…" : "auto" + (tc.it.judge?.p != null ? " " + Math.round(tc.it.judge.p * 100) + "%" : "") }
+          color: by === "judge" ? a : by === "you" || by === "judging" ? Qt.rgba(a.r, a.g, a.b, 0.15) : by === "isolated" ? root.ink(0.08) : "transparent"
+          border.width: by === "allowed" ? 1 : 0; border.color: root.ink(0.18)
+          Text { id: jl; anchors.centerIn: parent; font.family: root.t.font; font.pixelSize: root.t.textXs
+            color: jt.by === "judge" ? (root.t.onAccent ?? "white") : jt.by === "you" || jt.by === "judging" ? jt.a : root.t.fgDim
+            text: jt.by === "judging" ? "judging…" : jt.by === "judge" ? "Judge" + (jt.p != null ? " " + Math.round(jt.p * 100) + "%" : "")
+              : jt.by === "you" ? "You" : jt.by === "isolated" ? "Isolated" : "Allowed" }
         }
         Text { id: nm; anchors.verticalCenter: parent.verticalCenter; text: (tc.it.sub ? "└ " : "") + tc.it.name
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
@@ -450,10 +456,16 @@ Column {
             text: dc.it.name === "run_code" ? "Arguments · code" : dc.it.name === "run_shell" ? "Arguments · command" : "Arguments" }
           Btn { id: cp; anchors.right: parent.right; label: "Copy"; height: 24; onClicked: root.st.copyTool(dc.it) }
         }
-        Head { visible: !!dc.it.judge; width: dcol.width; wrapMode: Text.Wrap
-          text: "Auto-approved · judge: " + (dc.it.judge?.model ?? "") + (dc.it.judge?.p != null ? " (" + Math.round(dc.it.judge.p * 100) + "% safe)" : " (said safe)") }
-        Text { visible: !!dc.it.judge?.reason; width: dcol.width; wrapMode: Text.Wrap; text: dc.it.judge?.reason ?? ""
-          font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
+        Head {   // why it ran
+          readonly property var w: dc.it.why ?? (dc.it.judge ? { by: "judge", judge: dc.it.judge } : null)
+          readonly property var j: w?.judge ?? null
+          readonly property string said: !j || j.error ? "" : j.p != null ? Math.round(j.p * 100) + "% safe" : j.safe ? "said safe" : "said unsafe"
+          visible: !!w; width: dcol.width; wrapMode: Text.Wrap
+          text: !w ? "" : w.by === "judge" ? "Allowed by the judge · " + (j?.model ?? "") + " (" + said + ")" + (j?.reason ? "\n" + j.reason : "")
+            : w.by === "allowed" ? "Allowed without asking · " + (w.note ?? "")
+            : w.by === "isolated" ? "Ran in an isolated copy, changed nothing"
+            : (w.note ?? (w.by === "you" ? "You approved it" : "You declined it")) + (said ? " · judge: " + said : "")
+        }
         Mono { // run_code's code is JS: colored once, the card exists only while open
           textFormat: dh.html ? TextEdit.RichText : TextEdit.PlainText
           text: dh.html || dc.argText || "(none)" }
