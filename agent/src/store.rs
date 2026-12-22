@@ -107,6 +107,39 @@ impl Store {
         Ok(v.split_off(start))
     }
 
+    /// What the model is sent of earlier turns: the user's words and the replies, without the other
+    /// tool calls and results, so a long turn cannot push its question out of the last `limit` messages.
+    /// The last turn is always whole, even past the limit.
+    pub fn context(&self, id: &str, limit: usize) -> Result<Vec<Message>> {
+        let mut v: Vec<Message> = Vec::new();
+        let mut replies: Vec<String> = Vec::new(); // ids of the reply calls still waiting for their result
+        for mut m in self.history(id, i64::MAX as usize)? {
+            m.reasoning = None;
+            match m.role.as_str() {
+                "user" => {
+                    let Some(t) = user_words(&m).map(str::to_owned) else { continue };
+                    m.content = Some(Content::Text(t));
+                }
+                "assistant" => {
+                    let mut calls = m.tool_calls.take().unwrap_or_default();
+                    calls.retain(|c| c.function.name == "reply");
+                    if calls.is_empty() {
+                        continue;
+                    }
+                    replies = calls.iter().map(|c| c.id.clone()).collect();
+                    m.content = None;
+                    m.tool_calls = Some(calls);
+                }
+                "tool" if m.tool_call_id.as_ref().is_some_and(|i| replies.contains(i)) => {}
+                _ => continue,
+            }
+            v.push(m);
+        }
+        let from = v.len().saturating_sub(limit);
+        let start = v[from..].iter().position(|m| m.role == "user").map(|i| from + i).or_else(|| v.iter().rposition(|m| m.role == "user"));
+        Ok(v.split_off(start.unwrap_or(v.len())))
+    }
+
     /// Newest first: `{id, title, updated_at}`.
     pub fn list(&self) -> Result<Vec<Value>> {
         let mut st = self.conn.prepare("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC")?;
@@ -126,17 +159,27 @@ impl Store {
     }
 }
 
+/// What the user typed in a "user" message; None for the loop's own notes and tool images.
+fn user_words(m: &Message) -> Option<&str> {
+    let t = match &m.content {
+        Some(Content::Text(t)) => t.as_str(),
+        _ => return None,
+    };
+    if t.starts_with("[images returned by") || t.starts_with("(system)") {
+        return None;
+    }
+    t.split("\n\n(system)").next()
+}
+
 /// A conversation as the panel draws it: user / assistant text, and one row per tool call.
 pub fn display(msgs: &[Message]) -> Vec<Value> {
     let mut out = Vec::new();
     for m in msgs {
         match m.role.as_str() {
-            // the loop's own notes and tool images are not the user's words
-            "user" if m.text().starts_with("[images returned by") || m.text().starts_with("(system)") => {}
             "user" => {
-                let t = m.text();
-                let t = t.split("\n\n(system)").next().unwrap_or_default();
-                out.push(json!({"kind": "user", "text": t}));
+                if let Some(t) = user_words(m) {
+                    out.push(json!({"kind": "user", "text": t}));
+                }
             }
             "assistant" => {
                 if let Some(r) = m.reasoning.as_deref().filter(|r| !r.is_empty()) {
@@ -191,6 +234,35 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
 mod tests {
     use super::*;
     use gotoku::testing::{call, reply};
+
+    #[test]
+    fn a_long_turn_still_reaches_the_next_one() {
+        let s = Store::open(":memory:").unwrap();
+        s.ensure("c1", "q", 1).unwrap();
+        let ok = |id: &str| Message::tool_result(id, "{}".into());
+        let mut turn = vec![Message::new("user", "essay in /tmp")];
+        for _ in 0..13 {
+            turn.push(reply(vec![call("run_code", json!({}))]));
+            turn.push(ok("call_run_code"));
+        }
+        turn.push(Message::new("user", gotoku::agent::NUDGE));
+        turn.push(reply(vec![call("reply", json!({"text": "could not"})), call("done", json!({}))]));
+        turn.extend([ok("call_reply"), ok("call_done")]);
+        s.append("c1", &turn, 2).unwrap();
+
+        // even when the limit is smaller than the turn
+        for limit in [1, 12] {
+            let h = s.context("c1", limit).unwrap();
+            assert_eq!(h.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(), ["user", "assistant", "tool"]);
+            assert_eq!(h[0].text(), "essay in /tmp");
+            assert_eq!(h[1].tool_calls.as_ref().unwrap().len(), 1);
+            assert_eq!(h[2].tool_call_id.as_deref(), Some("call_reply"));
+        }
+        // the limit drops whole older turns
+        s.append("c1", &[Message::new("user", "next")], 3).unwrap();
+        assert_eq!(s.context("c1", 3).unwrap().len(), 1);
+        assert_eq!(s.context("c1", 4).unwrap().len(), 4);
+    }
 
     #[test]
     fn saves_without_images_and_loads_from_a_user_message() {

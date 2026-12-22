@@ -426,7 +426,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let defs = tools::fetch(io).await;
     let judge = cfg.judge.enabled.then(|| {
         let mut said: Vec<String> = store
-            .history(&conv, cfg.history)
+            .context(&conv, cfg.history)
             .unwrap_or_default()
             .iter()
             .filter(|m| m.role == "user")
@@ -495,7 +495,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         tools.extend(own);
     }
     let mut msgs = vec![Message::new("system", sys)];
-    msgs.extend(store.history(&conv, cfg.history)?);
+    msgs.extend(store.context(&conv, cfg.history)?);
     let first_new = msgs.len();
     msgs.push(user);
 
