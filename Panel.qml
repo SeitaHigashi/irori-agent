@@ -311,7 +311,7 @@ Column {
       readonly property string key: rows[0]?.id ?? ""
       readonly property bool open: rows.length < 2 || !!root.openGroups[key]
       readonly property int inner: rows.filter(r => r.sub).length
-      readonly property int failed: rows.filter(r => r.ok === false).length
+      readonly property int failed: rows.filter(r => r.ok === false || r.why?.by === "declined").length
       readonly property bool running: rows.some(r => r.ok === undefined)
       width: parent?.width ?? 0
       Item {
@@ -368,8 +368,10 @@ Column {
         height: Math.max(24, root.body * 2)
         Text {
           anchors.verticalCenter: parent.verticalCenter
-          text: tc.it.ok === undefined ? "…" : tc.it.ok ? "✓" : "✕"
-          color: tc.it.ok === false ? root.warn : root.t.accent
+          // a discarded run ended fine, but the user refused it
+          readonly property bool no: tc.it.ok === false || tc.it.why?.by === "declined"
+          text: tc.it.ok === undefined ? "…" : no ? "✕" : "✓"
+          color: no ? root.warn : root.t.accent
           font.pixelSize: root.body
         }
         Text {
