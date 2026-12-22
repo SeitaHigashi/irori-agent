@@ -280,10 +280,17 @@ fn rest(c: &Cmd) -> &[String] {
     &args[n..]
 }
 
+/// True when the command names a program from PATH or a system folder, not a file anyone (the model too,
+/// in its scratch /tmp) could have written and named like an allowed one.
+fn installed(c: &Cmd) -> bool {
+    let w = c.words.first().map(String::as_str).unwrap_or_default();
+    !w.contains('/') || (!w.contains("..") && ["/usr/", "/bin/", "/sbin/", "/run/current-system/", "/nix/store/"].iter().any(|p| w.starts_with(p)))
+}
+
 /// True when the allow list entry covers the command.
 pub fn allows(entry: &str, c: &Cmd) -> bool {
     let mut words = entry.split_whitespace();
-    if words.next() != Some(program(c)) {
+    if words.next() != Some(program(c)) || !installed(c) {
         return false;
     }
     let mut args = rest(c).iter();
@@ -294,6 +301,9 @@ pub fn allows(entry: &str, c: &Cmd) -> bool {
 /// What "Always allow" would add for this command: the program, or for programs whose subcommands differ
 /// in safety the program with its subcommand(s). None when the command has no such form.
 fn remember(c: &Cmd) -> Option<String> {
+    if !installed(c) {
+        return None;
+    }
     let p = program(c);
     let n = match p {
         "systemctl" | "loginctl" | "git" | "nix" | "hyprctl" | "bluetoothctl" | "wpctl" => 1,
@@ -934,6 +944,14 @@ mod tests {
         for (s, add) in [("git rev-parse HEAD", vec!["git rev-parse"]), ("nmcli radio wifi", vec!["nmcli radio wifi"]), ("nmcli radio", vec![]),
                          ("git -C x rev-parse", vec![]), ("foo --bar && git -C x log", vec![]), ("foo a", vec!["foo"])] {
             assert!(matches!(v(s), Verdict::Ask { remember, .. } if remember == add), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_file_named_like_an_allowed_program_asks() {
+        assert_eq!(v("/run/current-system/sw/bin/ls"), Verdict::Auto);
+        for s in ["/tmp/ls", "./ls", "/usr/../tmp/ls", "~/git status"] {
+            assert!(matches!(v(s), Verdict::Ask { remember, .. } if remember.is_empty()), "{s}");
         }
     }
 
