@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "Tags.js" as Tags
 
 // The AI panel's state, shared by the element and the panel. A send starts one irori-agent
 // process for the turn (JSON Lines both ways): it streams text, reasoning and tool rows, asks
@@ -13,7 +14,8 @@ QtObject {
 
   // Settings (Settings page in the panel; settings.json under pluginSettings.ai)
   // Providers (endpoint + key + vision model) each hold the models switched on for chat
-  // (`providers`: [{name, baseUrl, visionModel, models: [{id, effort}]}]); the chat picks one of
+  // (`providers`: [{name, baseUrl, visionModel, tags, models: [{id, effort}]}]; an id carries its tags,
+  // "model:tag", and `tags` are the ones typed in Settings, offered on every model); the chat picks one of
   // them, flat, by `current` {provider, id}. Older settings (`profiles`, or the flat baseUrl/model
   // keys) read as one provider per profile with its model switched on.
   readonly property var legacyProfiles: (api.settings.profiles?.length ? api.settings.profiles : null) ?? [{
@@ -28,7 +30,7 @@ QtObject {
   // every switched-on model, flat: {provider, id, effort, baseUrl, visionModel}
   readonly property var chatModels: providers.reduce((all, p) => all.concat((p.models ?? []).map(m =>
     ({ provider: p.name, id: m.id,
-       effort: catalogs["@reasoning"]?.[p.name]?.[m.id]?.efforts?.length === 0 ? "" : m.effort ?? "low",   // no reasoning: send none
+       effort: reasoningOf(m.id, p.name)?.efforts?.length === 0 ? "" : m.effort ?? "low",   // no reasoning: send none
        baseUrl: p.baseUrl ?? "", visionModel: p.visionModel ?? "" }))), [])
   readonly property var currentRef: api.settings.current ?? (api.settings.profile ? { provider: api.settings.profile } : null)
   readonly property var active: chatModels.find(m => m.provider === currentRef?.provider && (!currentRef?.id || m.id === currentRef.id))
@@ -95,7 +97,7 @@ QtObject {
   }
   // What the provider's /models said about a model's reasoning (OpenRouter only; see `models` in the CLI):
   // {efforts: [low..high] | null, default, mandatory}, or undefined when the server doesn't say.
-  function reasoningOf(id, prov) { return catalogs["@reasoning"]?.[prov ?? editing.name]?.[id]; }
+  function reasoningOf(id, prov) { return Tags.lookup(catalogs["@reasoning"]?.[prov ?? editing.name], id); }
   // The efforts the settings row steps through; "" = off (send none). [] = the model doesn't reason.
   function effortSteps(id, prov) {
     const r = reasoningOf(id, prov);
@@ -111,6 +113,23 @@ QtObject {
   function setModelEffort(id, effort, prov) {
     patchProvider(prov ?? editing.name, p => ({ models: (p.models ?? []).map(m => m.id === id ? { id: m.id, effort: effort } : m) }));
   }
+  // Tags ("model:tag") of the edited provider's models: see Tags.js
+  function tagParts(id) { return Tags.parts(id, catalogs[editing.name] ?? []); }
+  // the tags offered for a model: the provider's typed ones, plus those its id already carries
+  function tagChoices(id) {
+    const saved = editing.tags ?? [];
+    return saved.concat(tagParts(id).yours.filter(t => t && !saved.includes(t)));
+  }
+  // the switched-on model `id` becomes `next` (other tags), in place; the chat stays on it
+  function retag(id, next) {
+    if (id === next || isOn(next)) return;
+    const inChat = active.provider === editing.name && active.id === id;
+    const steps = effortSteps(next);
+    patchProvider(editing.name, p => ({ models: (p.models ?? []).map(m => m.id !== id ? m
+      : { id: next, effort: steps.includes(m.effort) ? m.effort : firstEffort(next) }) }));
+    if (inChat) useModel(editing.name, next);
+  }
+  function saveTags(list) { setProviderField("tags", list); }
   // Model lists fetched with "Fetch list" (GET /models), per provider name; a cache, not a setting.
   property var catalogs: ({})
   property FileView catalogFile: FileView {

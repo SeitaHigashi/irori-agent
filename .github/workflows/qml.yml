@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Tags.js
+        run: node ci/tags.test.js
       # qmllint syntax errors only: a tool's QML is loaded at call time, so a parse error shows up nowhere else.
       - name: qml syntax
         shell: bash

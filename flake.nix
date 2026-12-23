@@ -37,6 +37,7 @@
             cp ${./plugin.json} $out/plugin.json
             for f in State Panel Settings Widget; do cp ${self}/$f.qml $out/$f.qml; done
             cp ${self}/Fences.js $out/Fences.js
+            cp ${self}/Tags.js $out/Tags.js
             ln -s ${cli-bin}/bin/irori-agent $out/bin/irori-agent
           '';
         };
