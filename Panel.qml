@@ -53,11 +53,14 @@ Column {
     onStarted: { write(code); stdinEnabled = false; }
     stdout: StdioCollector { onStreamFinished: { hp.html = text; root.st.cacheHl(hp.key, text); } }
   }
+  // In irori's bottom island (Stage.qml): the chat fills `stageH` and the history has its own column. 0 = the panel.
+  property real stageH: 0
+  readonly property bool stage: stageH > 0
   width: 440
   spacing: 10
 
-  Component.onCompleted: { if (st) { st.panelOpen = true; st.unread = false; } input.forceActiveFocus(); }
-  Component.onDestruction: if (st) st.panelOpen = false
+  Component.onCompleted: { if (st) { st.views++; st.unread = false; input.text = st.draft; input.cursorPosition = input.length; } input.forceActiveFocus(); }
+  Component.onDestruction: if (st) st.views--
 
   component Icon: Text {
     property int code
@@ -145,7 +148,7 @@ Column {
     width: parent.width
     spacing: 6
     Text {
-      width: parent.width - (canExport ? 5 : 3) * 32
+      width: parent.width - ((canExport ? 5 : 3) - (root.stage ? 1 : 0)) * 32
       readonly property bool canExport: root.view === "chat" && (root.st?.items.length ?? 0) > 0
       anchors.verticalCenter: parent.verticalCenter
       elide: Text.ElideRight
@@ -157,7 +160,7 @@ Column {
     IconBtn { visible: root.view === "chat" && (root.st?.items.length ?? 0) > 0; code: 0xF018F; tip: "Copy all as Markdown (Ctrl+Shift+Y)"; onClicked: root.st.copyAll() }   // content-copy
     IconBtn { visible: root.view === "chat" && (root.st?.items.length ?? 0) > 0; code: 0xF0193; tip: "Save as Markdown (Ctrl+S)"; onClicked: root.st.saveAll() }           // content-save
     IconBtn { code: 0xF0415; tip: "New chat (Ctrl+N)"; onClicked: { root.st.newConversation(); root.view = "chat"; } }  // plus
-    IconBtn { code: 0xF02DA; on: root.view === "history"; tip: "History (Ctrl+O)"; onClicked: root.toggleView("history") }   // history
+    IconBtn { visible: !root.stage; code: 0xF02DA; on: root.view === "history"; tip: "History (Ctrl+O)"; onClicked: root.toggleView("history") }   // history
     IconBtn { code: 0xF0493; on: root.view === "settings"; tip: "Settings"; onClicked: root.toggleView("settings") }          // cog
   }
   function toggleView(v) {
@@ -178,9 +181,9 @@ Column {
       for (const c of root.children) if (c !== flick && c.visible && c.height > 0) h += c.height + root.spacing;
       return h;
     }
-    readonly property real maxH: Screen.height > 0
+    readonly property real maxH: root.stage ? Math.max(80, root.stageH - others) : Screen.height > 0
       ? Screen.height - ((root.t.islandHeight ?? 40) + 1 + 24 + 14) - 14 - 16 - others : 460
-    height: Math.max(Math.min(460, maxH), Math.min(contentHeight, maxH))
+    height: root.stage ? maxH : Math.max(Math.min(460, maxH), Math.min(contentHeight, maxH))
     clip: true
     contentHeight: msgs.implicitHeight
     boundsBehavior: Flickable.StopAtBounds
@@ -194,7 +197,7 @@ Column {
       Column {
         visible: (root.st?.items.length ?? 0) === 0
         width: parent.width
-        topPadding: 120
+        topPadding: root.stage ? Math.max(20, flick.height / 3) : 120
         spacing: 8
         Text { anchors.horizontalCenter: parent.horizontalCenter; text: "What can I help with?"
           font.family: root.t.font; font.pixelSize: root.t.textLg; font.weight: Font.DemiBold; color: root.t.fg }
@@ -718,6 +721,7 @@ Column {
         wrapMode: TextEdit.Wrap
         font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
         selectByMouse: true
+        onTextChanged: if (root.st) root.st.draft = text   // kept when the panel closes or moves to the bottom island
         Text { visible: !input.text && !input.preeditText; text: (root.st?.items.length ?? 0) ? "Follow up…" : "Ask anything"
           font: input.font; color: root.t.fgDim }
         Keys.onPressed: e => root.key(e)
@@ -841,6 +845,7 @@ Column {
       e.accepted = true;
       if (st.approval) st.approve(false);
       else if (st.busy) st.stop();
+      else if (stage) api.closeSheet();
       else api.closePanel();
       return;
     }
@@ -848,7 +853,7 @@ Column {
     if (!ctrl) return;
     switch (e.key) {
     case Qt.Key_N: st.newConversation(); e.accepted = true; break;
-    case Qt.Key_O: toggleView("history"); e.accepted = true; break;
+    case Qt.Key_O: if (!stage) toggleView("history"); e.accepted = true; break;
     case Qt.Key_1: st.attach("screen"); e.accepted = true; break;
     case Qt.Key_2: st.attach("window"); e.accepted = true; break;
     case Qt.Key_Y: (e.modifiers & Qt.ShiftModifier) ? st.copyAll() : st.copyLast(); e.accepted = true; break;
@@ -859,35 +864,12 @@ Column {
   }
 
   // ---- history ----
-  Flickable {
+  History {
     visible: root.view === "history"
+    api: root.api
     width: parent.width
     height: 520
-    clip: true
-    contentHeight: hist.implicitHeight
-    Column {
-      id: hist
-      width: parent.width
-      spacing: 2
-      Small { visible: (root.st?.history.length ?? 0) === 0; text: "No chats yet." + ((root.st?.historyDays ?? 0) > 0 ? " Chats older than " + root.st.historyDays + " days are deleted." : "") }
-      Repeater {
-        model: root.st?.history ?? []
-        delegate: Rectangle {
-          id: hr
-          required property var modelData
-          width: hist.width; height: 40; radius: 8
-          color: hm.containsMouse ? root.ink(0.06) : "transparent"
-          MouseArea { id: hm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-            onClicked: { root.st.open(hr.modelData.id); root.view = "chat"; input.forceActiveFocus(); } }
-          Text { x: 10; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 120; elide: Text.ElideRight
-            text: hr.modelData.title || "(untitled)"; font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg }
-          Text { anchors.right: del.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
-            text: Qt.formatDateTime(new Date(hr.modelData.updated_at), "M/d H:mm"); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
-          IconBtn { id: del; anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-            code: 0xF01B4; onClicked: root.st.remove(hr.modelData.id) }   // delete
-        }
-      }
-    }
+    onPicked: { root.view = "chat"; input.forceActiveFocus(); }
   }
 
   // ---- settings ----

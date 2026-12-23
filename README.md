@@ -139,7 +139,11 @@ Web search: Settings > Tools > *Web search* picks the service (`searchService`: 
 model gets no `web_search`. To add a service: implement `SearchService` in gotoku's `web.rs`, give it an id in
 `search_service`, and add a row to `searchServices` in `State.qml`.
 
-Bind a key in Hyprland: `qs ipc call plugins toggle ai/Chat`.
+Bottom island: the expand button above the panel moves the chat to irori's bottom island (half the screen, or all of it),
+with past chats in a column on the left. The conversation and an unsent question move along; Esc stops an answer first,
+then closes it, and a screenshot hides it for the shot. It needs irori 0.18 or later: older versions reject the plugin.
+
+Bind a key in Hyprland: `qs ipc call plugins toggle ai/Chat`, or `qs ipc call sheet toggle ai/Stage` for the bottom island.
 
 ## Develop
 

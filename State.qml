@@ -222,7 +222,10 @@ QtObject {
   // a press right after a card changed was meant for what was there before
   function tooSoon() { return Date.now() - approvalAt < 500; }
   property bool idle: false          // the AI itself waits for a card or a running call
-  property bool panelOpen: false     // set by the panel
+  property int views: 0              // open chat views: the panel, the bottom island (Stage.qml)
+  property int stages: 0             // bottom islands among them
+  readonly property bool panelOpen: views > 0
+  property string draft: ""          // the unsent question
   property var history: []           // [{id, title, updated_at}]
   property string status: ""         // settings page: connection check result
 
@@ -585,8 +588,9 @@ QtObject {
   function capture(what, done, fail) {
     if (shot.running || shotInfo.running) { fail("busy"); return; }
     shotWhat = what; shotDone = done; shotFail = fail;
-    reopen = panelOpen;
-    if (panelOpen) api.closePanel();
+    reopen = panelOpen && !stages;
+    if (stages) api.hideSheet(true);   // back in finishShot, contents kept
+    else if (panelOpen) api.closePanel();
     shotInfo.command = ["sh", "-c", "hyprctl -j activewindow; printf '\\n@@\\n'; hyprctl -j monitors"];
     shotDelay.restart();
   }
@@ -623,6 +627,7 @@ QtObject {
   }
   function finishShot(path, err) {
     if (reopen) api.openPanel("Chat");
+    if (stages) api.hideSheet(false);
     reopen = false;
     const d = shotDone, f = shotFail;
     shotDone = null; shotFail = null;
