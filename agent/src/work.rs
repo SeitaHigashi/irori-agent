@@ -477,7 +477,7 @@ impl Tool<Turn> for Later {
         self.tool.schema()
     }
     async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
-        Ok(self.work.direct(self.tool.clone(), args).await.into())
+        Ok(self.work.direct(Arc::clone(&self.tool), args).await.into())
     }
 }
 
@@ -513,7 +513,7 @@ pub mod tests {
         let (w, r) = tokio::io::duplex(1 << 16);
         let io = Io::new(w);
         let seen: Arc<Mutex<Vec<Value>>> = Default::default();
-        let (io2, seen2) = (io.clone(), seen.clone());
+        let (io2, seen2) = (io.clone(), Arc::clone(&seen));
         tokio::spawn(async move {
             let mut lines = BufReader::new(r).lines();
             while let Ok(Some(l)) = lines.next_line().await {
@@ -631,7 +631,7 @@ pub mod tests {
         w.wait(true).await;
         assert_eq!(w.whys()["a"]["by"], "you");
         tokio::time::sleep(ms(20)).await;
-        assert_eq!(seen.lock().unwrap().iter().filter(|e| e["ev"] == "idle").last().map_or(json!(false), |e| e["on"].clone()), false);
+        assert_eq!(seen.lock().unwrap().iter().rfind(|e| e["ev"] == "idle").map_or(json!(false), |e| e["on"].clone()), false);
     }
 
     #[tokio::test]

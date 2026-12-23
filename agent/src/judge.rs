@@ -69,9 +69,9 @@ pub struct Judge {
 }
 
 impl Judge {
-    pub fn new(cfg: JudgeConfig, user: Vec<String>, defs: Vec<Value>) -> Self {
+    pub fn new(cfg: JudgeConfig, mut user: Vec<String>, defs: Vec<Value>) -> Self {
         let n = user.len().saturating_sub(USER_MESSAGES);
-        Self { cfg, user: user[n..].to_vec(), defs, client: reqwest::Client::new() }
+        Self { cfg, user: user.split_off(n), defs, client: reqwest::Client::new() }
     }
 
     /// The definition of a call as the model named it (`irori__x`, `irori.x`, or call_tool's `name`).

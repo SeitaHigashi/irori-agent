@@ -91,7 +91,7 @@ impl Tool<Turn> for RunCode {
         let defs = self.catalog.defs();
         let (tx, rx) = mpsc::unbounded_channel::<Msg>();
         let (settle, settled) = smpsc::channel();
-        tokio::task::spawn_blocking(move || execute(&code, &defs, tx, settled));
+        tokio::task::spawn_blocking(move || execute(&code, &defs, &tx, &settled));
         let (lane, mut jobs) = mpsc::unbounded_channel::<Job>();
         let work = self.work.clone();
         tokio::spawn(async move {
@@ -103,7 +103,7 @@ impl Tool<Turn> for RunCode {
         let p = Program {
             work: self.work.clone(),
             catalog: self.catalog.clone(),
-            read: self.read.clone(),
+            read: Arc::clone(&self.read),
             run,
             call,
             args,
@@ -415,7 +415,7 @@ impl Program {
         self.calls[n - 1] = Some(key);
         let job = Job { key, n, id, name: name.into(), args, def, src, settle: self.settle.clone() };
         if reads {
-            let (work, sem) = (self.work.clone(), self.reads.clone());
+            let (work, sem) = (self.work.clone(), Arc::clone(&self.reads));
             tokio::spawn(async move {
                 let _permit = sem.acquire_owned().await;
                 job.run(&work).await;
@@ -603,19 +603,19 @@ globalThis.tools = { list: () => JSON.parse(__list()), search: (q) => JSON.parse
 }
 
 /// Runs the program on this (blocking) thread until it returned and every Promise it returned has settled.
-fn execute(code: &str, defs: &[Value], tx: mpsc::UnboundedSender<Msg>, settled: smpsc::Receiver<(usize, String)>) {
-    if let Err(e) = run_js(code, defs, &tx, settled) {
+fn execute(code: &str, defs: &[Value], tx: &mpsc::UnboundedSender<Msg>, settled: &smpsc::Receiver<(usize, String)>) {
+    if let Err(e) = run_js(code, defs, tx, settled) {
         let _ = tx.send(Msg::Out(json!({"ev": "throw", "error": e})));
     }
 }
 
-fn run_js(code: &str, defs: &[Value], tx: &mpsc::UnboundedSender<Msg>, settled: smpsc::Receiver<(usize, String)>) -> Result<(), String> {
+fn run_js(code: &str, defs: &[Value], tx: &mpsc::UnboundedSender<Msg>, settled: &smpsc::Receiver<(usize, String)>) -> Result<(), String> {
     let rt = Runtime::new().map_err(|e| format!("no JS runtime: {e}"))?;
     rt.set_memory_limit(MEMORY_LIMIT);
     let start = std::time::Instant::now();
     let paused = Arc::new(Mutex::new(Duration::ZERO));
     let over = {
-        let paused = paused.clone();
+        let paused = Arc::clone(&paused);
         move || start.elapsed().saturating_sub(*paused.lock().unwrap()) > CPU_LIMIT
     };
     rt.set_interrupt_handler(Some(Box::new(over.clone())));
@@ -652,7 +652,7 @@ fn run_js(code: &str, defs: &[Value], tx: &mpsc::UnboundedSender<Msg>, settled: 
     let timeout = || format!("stopped: over {} s of JS time", CPU_LIMIT.as_secs());
     // the prelude first, so the program's line numbers are its own
     let body = format!("{}(async () => {{ {code}\n}})().then(__return, __throw).catch(__throw);", "\n".repeat(BODY_AT));
-    ctx.with(|ctx: Ctx| ctx.eval::<(), _>(prelude(defs)).and_then(|_| ctx.eval::<(), _>(body)).map_err(|e| exception(&ctx, e)))
+    ctx.with(|ctx: Ctx| ctx.eval::<(), _>(prelude(defs)).and_then(|_| ctx.eval::<(), _>(body)).map_err(|e| exception(&ctx, &e)))
         .map_err(|e| if over() { timeout() } else { e })?;
     loop {
         // Err: a job threw past every handler, or the time limit cut it
@@ -672,7 +672,7 @@ fn run_js(code: &str, defs: &[Value], tx: &mpsc::UnboundedSender<Msg>, settled: 
     }
 }
 
-fn exception(ctx: &Ctx, e: rquickjs::Error) -> String {
+fn exception(ctx: &Ctx, e: &rquickjs::Error) -> String {
     if matches!(e, rquickjs::Error::Exception) {
         let v = ctx.catch();
         if let Some(ex) = v.as_exception() {
@@ -752,7 +752,7 @@ mod tests {
         let mut work = Work::new(io, None, None, vec![]);
         work.limits = quick();
         let f = Fake::default();
-        let (most, order) = (f.most.clone(), f.order.clone());
+        let (most, order) = (Arc::clone(&f.most), Arc::clone(&f.order));
         let mut c = Catalog::default();
         c.add(Arc::new(f));
         Env { rc: RunCode::new(work, c), most, order, seen }

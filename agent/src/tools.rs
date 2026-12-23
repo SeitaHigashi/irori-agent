@@ -58,7 +58,7 @@ pub fn select(io: &Io, defs: Vec<Value>, query: &str, budget: usize) -> Selectio
         shown.iter().map(|&i| Box::new(IroriTool { io: io.clone(), def: defs[i].clone() }) as Box<dyn Tool<Turn>>).collect();
     if hidden > 0 {
         let all = Arc::new(defs);
-        tools.push(Box::new(ToolSearch { defs: all.clone() }));
+        tools.push(Box::new(ToolSearch { defs: Arc::clone(&all) }));
         tools.push(Box::new(CallTool { io: io.clone(), defs: all }));
     }
     Selection { tools, hidden }
