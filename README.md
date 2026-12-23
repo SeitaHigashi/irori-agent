@@ -124,7 +124,7 @@ confirm card first goes to a judge model (`judgeModel`): a decision model only, 
 models such as `d1-2b`), or listed by hand in the provider's `decision` ids. It sees only the user's messages and the
 call, is asked one typed question on `<base URL>/systemone` (OpenRouter: also `/api/alpha/decisions`), and the call runs
 when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Once a conversation has read something from this PC (a shell command, the screen, an
-attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first. Destructive tools always ask, and so do file writes and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
+attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first, unless its site is allowed (settings `webAllow`, Settings > Safety, or "Always allow" on the card): an entry is a host (`docs.rs`, not its subdomains) or a host and a path (`github.com/me`), https only, and a redirect to a site that is not allowed is not followed. Destructive tools always ask, and so do file writes and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
 
 Each tool row says why the call ran: `Judge NN%` (the judge let it), `Allowed` (no permission needed: the allowed
 list, a tool on Auto, a built-in), `Isolated` (ran in the isolation and wrote nothing) or `You` (approved on a card);

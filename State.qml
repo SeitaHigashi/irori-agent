@@ -158,6 +158,8 @@ QtObject {
     "wpctl status",
     "ip addr show", "ip route show"]
   readonly property var shellAllow: api.settings.shellAllow ?? shellPreset
+  // sites web_fetch opens without a card after the chat read from this PC: "docs.rs" or "github.com/me"
+  readonly property var webAllow: api.settings.webAllow ?? []
 
   // Auto-approval (design doc "判定モデルによる自動許可"): a judge model decides before a confirm card.
   readonly property bool autoApprove: api.settings.autoApprove ?? false
@@ -364,7 +366,7 @@ QtObject {
   function config(key, brave) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
       system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode, max_steps: maxSteps,
-      shell: shell, files: files, scratch_mb: scratchMb, shell_allow: shellAllow, judge: judgeConfig(judgeKey) };
+      shell: shell, files: files, scratch_mb: scratchMb, shell_allow: shellAllow, web_allow: webAllow, judge: judgeConfig(judgeKey) };
   }
 
   // 1. key for this base URL (Secret Service; ~/.config/irori/ai-key as a fallback on machines without one)
@@ -502,7 +504,7 @@ QtObject {
       if (activity !== "Writing") activity = "Thinking";
       patch(rowOf(e.call), { judging: false });
       if (!approvals.length) approvalAt = Date.now();
-      approvals = approvals.concat([{ id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, file: e.file ?? null, judge: e.judge ?? null,
+      approvals = approvals.concat([{ id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, file: e.file ?? null, web: e.web ?? null, judge: e.judge ?? null,
                    command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd ? "   (in " + e.args.cwd + ")" : "") : "" }]);
       if (!panelOpen) api.openPanel("Chat");
       break;
@@ -526,6 +528,17 @@ QtObject {
     if (tooSoon()) return;
     api.set("shellAllow", (sh.allow ?? []).concat(sh.remember.filter(p => !(sh.allow ?? []).includes(p))));
     approve(true);
+  }
+  // web_fetch's "Always allow": the site joins the list, for this turn too, and its other open cards go with it
+  function approveSite() {
+    const site = approval?.web?.site;
+    if (!site || tooSoon()) return;
+    if (!webAllow.includes(site)) api.set("webAllow", webAllow.concat([site]));
+    for (const a of approvals.filter(x => x.web?.site === site)) {
+      answer({ id: a.id, ok: true, allow_site: site });
+      approvalsDone++;
+      dropApproval(a.id);
+    }
   }
 
   function approve(ok) {

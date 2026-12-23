@@ -6,7 +6,7 @@
 //! Definitions are MCP-shaped (`name`, `title`, `description`, `inputSchema`) plus irori's `policy`
 //! (`auto`: runs directly, anything else: the user says yes in the panel first).
 
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
@@ -39,8 +39,8 @@ pub fn needs_ok(def: &Value) -> bool {
     def["policy"].as_str() != Some("auto")
 }
 
-/// Set once the conversation has read something from this PC; from then on web_fetch asks first, so a
-/// page cannot make the model send what it read inside a URL (Seita, 2026-12-21).
+/// Set once the conversation has read something from this PC; from then on web_fetch asks first
+/// outside the allowed sites (see [`crate::sites`]), so a page cannot make the model send what it read inside a URL (Seita, 2026-12-21).
 pub type ReadPc = Arc<AtomicBool>;
 
 /// Whether calling this tool (dotted or API name) may put something from this PC into the conversation.
@@ -48,32 +48,6 @@ pub type ReadPc = Arc<AtomicBool>;
 pub fn reads_pc(name: &str) -> bool {
     let name = name.strip_prefix("agent.").unwrap_or(name);
     !matches!(name, "reply" | "done" | "plan" | "wait" | "run_code" | "tool_search" | "web_search" | "web_fetch" | "save_memory" | "search_memory" | "update_memory" | "delete_memory")
-}
-
-/// `web_fetch` that needs the user's OK once [`ReadPc`] is set; other tools pass through.
-pub fn guard(tool: Box<dyn Tool<Turn>>, read: &ReadPc) -> Box<dyn Tool<Turn>> {
-    if tool.name() != "web_fetch" {
-        return tool;
-    }
-    Box::new(Guarded { tool, read: Arc::clone(read) })
-}
-
-struct Guarded {
-    tool: Box<dyn Tool<Turn>>,
-    read: ReadPc,
-}
-
-#[async_trait]
-impl Tool<Turn> for Guarded {
-    fn schema(&self) -> Value {
-        self.tool.schema()
-    }
-    fn needs_approval(&self, args: &Value) -> bool {
-        self.read.load(Relaxed) || self.tool.needs_approval(args)
-    }
-    async fn call(&self, t: &mut Turn, args: Value) -> Result<Output> {
-        self.tool.call(t, args).await
-    }
 }
 
 /// All sources of one turn.
@@ -165,18 +139,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn web_fetch_asks_only_after_a_read() {
-        let read = ReadPc::default();
-        let web = gotoku::web::tools::<Turn>(Arc::new(gotoku::web::Web::new(None, "t/0").unwrap()));
-        let fetch = web.into_iter().map(|t| guard(t, &read)).next().unwrap();
-        assert!(!fetch.needs_approval(&json!({})));
+    fn tells_what_reads_from_this_pc() {
         for name in ["web_search", "agent.web_fetch", "search_memory", "run_code", "tool_search"] {
             assert!(!reads_pc(name), "{name}");
         }
         for name in ["run_shell", "agent.run_shell", "read_file", "agent.edit_file", "look_screen", "irori__clipboard", "call_tool", "pomodoro.status"] {
             assert!(reads_pc(name), "{name}");
         }
-        read.store(true, Relaxed);
-        assert!(fetch.needs_approval(&json!({})));
     }
 }

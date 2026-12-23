@@ -16,7 +16,8 @@ Column {
   readonly property string tab: st?.settingsTab ?? "models"
   property string help: ""          // the hovered row's explanation, shown in the footer
   property bool allowPage: false    // Safety's "Run without asking" page
-  onTabChanged: { help = ""; allowPage = false; }
+  property bool sitePage: false     // Safety's "Sites opened without asking" page
+  onTabChanged: { help = ""; allowPage = false; sitePage = false; }
 
   component Btn: Rectangle {
     id: bt
@@ -292,7 +293,7 @@ Column {
   // ---- Safety: auto approval and the shell ----
   Column {
     id: safety
-    visible: root.tab === "safety" && !root.allowPage
+    visible: root.tab === "safety" && !root.allowPage && !root.sitePage
     width: root.width
     onVisibleChanged: if (visible) root.st?.refreshScratch()
     Component.onCompleted: if (visible) root.st?.refreshScratch()
@@ -335,6 +336,9 @@ Column {
     Line { title: "Test"; note: root.st?.judgeStatus || "One sample call to the judge"
       Value { width: Math.min(implicitWidth, 230); elide: Text.ElideRight; text: root.st?.judgeStatus ?? "" }
       Btn { text: "Check now"; width: 90; onClicked: root.st.judgeCheck() } }
+    Section { text: "WEB" }
+    Line { title: "Sites opened without asking"; note: "After the AI has read from this PC, pages on other sites ask first"
+      Btn { width: 90; text: root.sites.length + (root.sites.length === 1 ? " site ›" : " sites ›"); onClicked: { root.help = ""; root.sitePage = true; } } }
     Section { text: "SHELL" }
     Line { title: "Let the AI run commands"; note: "run_shell: joins with |, || and &&. Anything not allowed asks first"
       Switch2 { on: root.st?.shell ?? true; onToggled: root.api.set("shell", !on) } }
@@ -348,6 +352,56 @@ Column {
         Btn { text: "Clear"; onClicked: root.st.clearScratch("") } }
       Line { title: "Scratch limit (MB)"; note: "16 to 4096. A full /tmp stops isolated commands; also the biggest change you can Apply"
         Input { width: 64; value: String(root.st?.scratchMb ?? 256); onSaved: v => root.api.set("scratchMb", Math.max(16, Math.min(4096, parseInt(v) || 256))) } }
+    }
+  }
+
+  // ---- Sites opened without asking ----
+  readonly property var sites: st?.webAllow ?? []
+  // "https://www.docs.rs/" -> "docs.rs", "" when it is no site
+  function siteOf(text) {
+    const m = /^(?:https:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\/[^\s?#]*)?$/i.exec(text.trim());
+    return m ? m[1].toLowerCase() + (m[2] ?? "").replace(/\/+$/, "") : "";
+  }
+  Column {
+    visible: root.tab === "safety" && root.sitePage
+    width: root.width; spacing: 6
+    Item {
+      width: parent.width; height: 36
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        text: "‹ Sites opened without asking"
+        font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: Font.DemiBold; color: root.t.fg
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.sitePage = false }
+      }
+    }
+    Input {
+      id: siteField
+      width: parent.width; placeholder: "Add a site, e.g. docs.rs or github.com/me, then Enter"
+      onEntered: v => {
+        const s = root.siteOf(v);
+        if (!s) return;
+        if (!root.sites.includes(s)) root.api.set("webAllow", root.sites.concat([s]));
+        clear();
+      }
+    }
+    Text {   // what Enter would allow
+      visible: !!siteField.text.trim()
+      width: parent.width; wrapMode: Text.Wrap
+      readonly property string e: root.siteOf(siteField.text)
+      text: !e ? "Not a site: use a name like docs.rs, or a name and a path" : e.includes("/") ? "Allows " + e + " and pages under it" : "Allows every page on " + e + " (not its subdomains)"
+      font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim
+    }
+    Scroll {
+      width: parent.width; height: Math.min(slist.implicitHeight, 430)
+      contentHeight: slist.implicitHeight
+      Flow {
+        id: slist
+        width: parent.width; spacing: 4
+        Repeater {
+          model: root.sites
+          Chip { required property string modelData; text: modelData; onRemoved: root.api.set("webAllow", root.sites.filter(x => x !== modelData)) }
+        }
+      }
     }
   }
 
@@ -450,7 +504,7 @@ Column {
   Text {
     width: root.width; height: 30; wrapMode: Text.Wrap; elide: Text.ElideRight; maximumLineCount: 2
     text: root.help || (root.tab === "models" ? root.st?.status || "Switch models on here; the chat lists them all (Ctrl+P)"
-        : root.allowPage ? "Commands that write always ask, even for these" : "Hover a row for details")
+        : root.allowPage ? "Commands that write always ask, even for these" : root.sitePage ? "Pages here open without a card, even after the AI has read from this PC" : "Hover a row for details")
     font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim
   }
 }

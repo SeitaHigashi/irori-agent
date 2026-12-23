@@ -1,7 +1,7 @@
 //! The JSON Lines protocol with irori's State.qml.
 //!
 //! stdout: one event per line, `{"ev": ...}`. stdin: the request on the first line, then answers
-//! to `approve` and `capture` events, `{"id": "<event id>", ...}`, and `{"stop": "<call id>"}` for one row. Closing stdin or killing the
+//! to `approve` and `capture` events, `{"id": "<event id>", ...}` (web_fetch's "Always allow" adds `allow_site`), and `{"stop": "<call id>"}` for one row. Closing stdin or killing the
 //! process (Esc in the panel) stops the turn.
 
 use std::collections::HashMap;
@@ -24,6 +24,8 @@ pub struct Io {
     /// Call id → how its approval went (see [`crate::why`]).
     why: Arc<Mutex<HashMap<String, Value>>>,
     stop: Arc<Mutex<Option<Stop>>>,
+    /// Sites web_fetch opens without asking.
+    pub sites: crate::sites::Sites,
 }
 
 /// A question nobody waits for any more: the panel takes its card back.
@@ -44,7 +46,7 @@ impl Drop for Asked {
 
 impl Io {
     pub fn new(out: impl AsyncWrite + Send + Unpin + 'static) -> Self {
-        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default() }
+        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default(), sites: Default::default() }
     }
 
     /// Writes one event line. A closed stdout (the panel went away) is ignored: the turn still finishes and is saved.
@@ -58,6 +60,11 @@ impl Io {
 
     pub fn set_why(&self, call: &str, why: Value) {
         self.why.lock().unwrap().insert(call.into(), why);
+    }
+
+    /// [`Io::set_why`] unless it is known already.
+    pub fn note_why(&self, call: &str, why: Value) {
+        self.why.lock().unwrap().entry(call.into()).or_insert(why);
     }
 
     pub fn take_why(&self, call: &str) -> Option<Value> {
@@ -86,6 +93,7 @@ impl Io {
 
     /// One line from the panel.
     pub fn answer(&self, v: Value) {
+        self.sites.add(v["allow_site"].as_str().map(String::from)); // before the call goes on
         if let Some(call) = v["stop"].as_str() {
             if let Some(f) = &*self.stop.lock().unwrap() {
                 f(call);

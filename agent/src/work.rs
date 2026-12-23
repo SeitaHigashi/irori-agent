@@ -150,6 +150,13 @@ pub fn set_why(io: &Io, why: Value) {
     }
 }
 
+/// [`set_why`] unless it is known already (a card, the judge).
+pub fn note_why(io: &Io, why: Value) {
+    if let Ok(Some(call)) = NOW.try_with(|n| n.work.get(n.key, |u| u.call.clone())) {
+        io.note_why(&call, why);
+    }
+}
+
 impl Work {
     pub fn new(io: Io, judge: Option<crate::judge::Judge>, shell_allow: Option<Vec<String>>, defs: Vec<Value>) -> Self {
         let w = Self { io, judge, shell_allow, defs: Arc::new(defs), limits: LIMITS, state: Default::default(), changed: watch::channel(()).0 };
@@ -308,6 +315,7 @@ impl Work {
     pub async fn approve(&self, call: &str, name: &str, args: &Value) -> bool {
         let mut ev = json!({"ev": "approve", "call": call, "name": name, "args": args});
         crate::shell::card_into(&mut ev, &self.shell_allow, name, args);
+        crate::sites::card_into(&mut ev, name, args);
         crate::judge::approve(&self.io, &self.judge, call, name, args, ev).await
     }
 
