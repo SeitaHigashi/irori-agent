@@ -385,7 +385,7 @@ QtObject {
   }
   property FileView keyFile: FileView {
     path: Quickshell.env("HOME") + "/.config/irori/ai-key"
-    blockLoading: true
+    blockAllReads: true   // blockLoading would return the old key right after reload()
     printErrors: false
   }
 
@@ -798,7 +798,7 @@ QtObject {
   }
   property FileView searchFile: FileView {
     path: Quickshell.env("HOME") + "/.config/irori/search-key-" + (s.search?.id ?? "none")
-    blockLoading: true
+    blockAllReads: true   // blockLoading would return the old key right after reload()
     printErrors: false
   }
   function refreshSearchKey() { if (search && !searchLookup.running) findSearchKey(null); }
