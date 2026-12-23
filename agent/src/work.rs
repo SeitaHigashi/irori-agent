@@ -138,6 +138,11 @@ pub async fn ask(io: &Io, mut ev: Value) -> Result<Value> {
     r
 }
 
+/// The panel's row of the call running here, for events a tool sends itself ("" outside one).
+pub fn call_id() -> String {
+    NOW.try_with(|n| n.work.get(n.key, |u| u.call.clone())).ok().flatten().unwrap_or_default()
+}
+
 /// Records why the call this runs in was let through.
 pub fn set_why(io: &Io, why: Value) {
     if let Ok(Some(call)) = NOW.try_with(|n| n.work.get(n.key, |u| u.call.clone())) {

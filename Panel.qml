@@ -109,6 +109,36 @@ Column {
     color: root.t.fgDim
   }
 
+  // Diff lines from the agent (first char: " ", "+", "-" or "⋯"), 12 of them until "Show all"
+  component DiffView: Column {
+    id: dv
+    property var lines: []
+    property int more: 0    // lines the agent left out
+    property bool all: false
+    width: parent?.width ?? 0
+    spacing: 4
+    ListView {
+      width: dv.width
+      height: Math.min(contentHeight, 320)
+      clip: true
+      boundsBehavior: Flickable.StopAtBounds
+      model: dv.all ? dv.lines : dv.lines.slice(0, 12)
+      delegate: Rectangle {
+        required property string modelData
+        readonly property string sign: modelData[0] ?? " "
+        width: ListView.view.width; height: dl.implicitHeight + 2
+        color: sign === "+" ? Qt.rgba(0.16, 0.6, 0.3, 0.18) : sign === "-" ? Qt.rgba(0.8, 0.2, 0.15, 0.16) : "transparent"
+        Text { id: dl; x: 6; y: 1; width: parent.width - 12; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText   // a file's own markup must not hide anything
+          text: parent.modelData; font.family: root.t.mono; font.pixelSize: root.small
+          color: parent.sign === "+" || parent.sign === "-" ? root.t.fg : root.t.fgDim }
+      }
+    }
+    Text { visible: dv.lines.length > 12; text: dv.all ? "Show less" : "Show all " + dv.lines.length + " lines"
+      font.family: root.t.font; font.pixelSize: root.small; color: root.t.accent
+      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dv.all = !dv.all } }   // allow-raw: inline link
+    Small { visible: dv.more > 0; color: root.warn; text: dv.more + " more changed or nearby lines are not shown here" }
+  }
+
   // ---- header ----
   Row {
     width: parent.width
@@ -392,8 +422,10 @@ Column {
         Text {
           anchors.verticalCenter: parent.verticalCenter
           width: tc.width - 30 - tr.x - nm.implicitWidth - (jt.visible ? jt.width + 8 : 0) - (sr.visible ? sr.width + 8 : 0) - (stopBtn.visible ? stopBtn.width + 8 : 0)
-          elide: Text.ElideRight
+          elide: Text.ElideRight; textFormat: Text.PlainText
           text: {   // past tense only once it is done
+            const f = root.st.fileLabel(tc.it);
+            if (f) return f;
             const n = tc.it.name.replace(/^agent__/, "");
             if (!tc.open_) return tc.names[n] ?? n;
             if (n === "run_code") return "Running code";
@@ -455,6 +487,14 @@ Column {
         const rest = Object.assign({}, v); delete rest.log;
         return v.log.replace(/\n$/, "") + (Object.keys(rest).length ? "\n" + JSON.stringify(rest, null, 2) : "");
       }
+      // write_file / edit_file: what they asked to change, as a diff
+      readonly property var change: {
+        const cut = (s, sign) => String(s ?? "").replace(/\n$/, "").split("\n").map(l => sign + l);
+        if (/(^|__)write_file$/.test(it.name)) return cut(argv?.content, "+");
+        if (/(^|__)edit_file$/.test(it.name) && Array.isArray(argv?.edits))
+          return argv.edits.reduce((o, e, i) => o.concat(i ? ["⋯"] : [], cut(e.old, "-"), e.new ? cut(e.new, "+") : []), []);
+        return null;
+      }
       Hl { id: dh; code: dc.argText; lang: "js"; want: dc.it.name === "run_code" && typeof dc.argv?.code === "string" }
       readonly property var lines: resultText(it.result).split("\n")
       readonly property bool folded: lines.length > 12
@@ -480,7 +520,7 @@ Column {
         Item {
           width: dcol.width; height: cp.height
           Head { anchors.verticalCenter: parent.verticalCenter
-            text: dc.it.name === "run_code" ? "Arguments · code" : dc.it.name === "run_shell" ? "Arguments · command" : "Arguments" }
+            text: dc.it.name === "run_code" ? "Arguments · code" : dc.it.name === "run_shell" ? "Arguments · command" : dc.change ? "Change · " + (dc.argv?.path ?? "") : "Arguments" }
           Btn { id: cp; anchors.right: parent.right; label: "Copy"; height: 24; onClicked: root.st.copyTool(dc.it) }
         }
         Head {   // why it ran
@@ -490,10 +530,11 @@ Column {
           visible: !!w; width: dcol.width; wrapMode: Text.Wrap
           text: !w ? "" : w.by === "judge" ? "Allowed by the judge · " + (j?.model ?? "") + " (" + said + ")" + (j?.reason ? "\n" + j.reason : "")
             : w.by === "allowed" ? "Allowed without asking · " + (w.note ?? "")
-            : w.by === "isolated" ? "Ran in an isolated copy, changed nothing"
+            : w.by === "isolated" ? (w.note ?? "Ran in an isolated copy, changed nothing")
             : (w.note ?? (w.by === "you" ? "You approved it" : "You declined it")) + (said ? " · judge: " + said : "")
         }
-        Mono { // run_code's code is JS: colored once, the card exists only while open
+        Loader { active: !!dc.change; visible: active; width: dcol.width; sourceComponent: DiffView { lines: dc.change } }
+        Mono { visible: !dc.change   // run_code's code is JS: colored once, the card exists only while open
           textFormat: dh.html ? TextEdit.RichText : TextEdit.PlainText
           text: dh.html || dc.argText || "(none)" }
         Head { text: "Result" + (dc.it.images ? " · image ×" + dc.it.images : "") }
@@ -563,11 +604,23 @@ Column {
       spacing: 8
       readonly property var sh: root.st?.approval?.shell ?? null
       readonly property var apply: ask.sh?.apply ?? null
+      readonly property var file: root.st?.approval?.file ?? null
+      readonly property string fileName: String(file?.path ?? "").split("/").pop()
       readonly property int total: (root.st?.approvalsDone ?? 0) + (root.st?.approvals.length ?? 0)
-      Text { text: (ask.total > 1 ? (root.st.approvalsDone + 1) + " of " + ask.total + " · " : "") + (ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : "Run this?"); font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
+      Text { width: ask.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText   // a file name may hold markup
+        text: (ask.total > 1 ? (root.st.approvalsDone + 1) + " of " + ask.total + " · " : "") + (ask.file ? (ask.file.created ? "Create " : "Apply changes to ") + ask.fileName + "?" : ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : "Run this?"); font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
       Small { color: root.t.fg; font.family: root.t.mono
-        text: ask.sh ? root.st.approval.command : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
+        wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+        text: ask.file ? ask.file.path + "   +" + ask.file.added + (ask.file.removed ? " −" + ask.file.removed : "")
+          : ask.sh ? root.st.approval.command : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
       Small { visible: !!ask.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
+      Small { visible: !!ask.file?.settings; color: root.warn; text: "irori's own settings: this can change what the AI may do without asking." }
+      Loader { active: !!ask.file; visible: active; width: ask.width
+        property var file: ask.file
+        sourceComponent: DiffView { lines: parent?.file?.diff ?? []; more: parent?.file?.more ?? 0
+          onLinesChanged: all = false   // the next card starts folded
+        } }
+      Small { visible: !!ask.file; color: root.t.fgDim; text: "Nothing is written until you apply." }
       Repeater {   // what the isolated run wrote (first 20)
         model: (ask.apply ?? []).slice(0, 20)
         Small { required property var modelData; width: ask.width; wrapMode: Text.WrapAnywhere; font.family: root.t.mono; color: root.t.fg
@@ -578,17 +631,18 @@ Column {
       Small { visible: (ask.apply?.length ?? 0) > 20; color: root.t.fgDim; text: "…and " + ((ask.apply?.length ?? 0) - 20) + " more" }
       Small {   // why the judge didn't let it through
         readonly property var j: root.st?.approval?.judge ?? null
-        visible: !!j; color: root.warn
+        readonly property bool fine: j?.p != null && j.p * 100 >= root.st.judgeThreshold
+        visible: !!j; color: fine ? root.t.fgDim : root.warn; textFormat: Text.PlainText
         text: !j ? "" : j.error ? "Judge: " + j.error
-          : "Judge: " + (j.p != null ? Math.round(j.p * 100) + "% safe, below " + root.st.judgeThreshold + "%" : j.safe ? "safe" : "unsafe")
+          : "Judge: " + (j.p != null ? Math.round(j.p * 100) + "% safe" + (fine ? ". This kind of call always asks" : ", below " + root.st.judgeThreshold + "%") : j.safe ? "safe" : "unsafe")
             + (j.reason ? ". \"" + j.reason + "\"" : "") }
       Small { visible: (ask.sh?.writes ?? []).length > 0; color: root.t.fg
         text: "Changes files or the system: " + (ask.sh?.writes ?? []).join(", ") }
       Row {
         spacing: 8
-        Btn { label: ask.apply ? "Apply (Enter)" : "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
+        Btn { label: ask.apply || ask.file ? "Apply (Enter)" : "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
         Btn { visible: (ask.sh?.remember ?? []).length > 0; label: "Always allow " + (ask.sh?.remember ?? []).join(", "); onClicked: root.st.approveAlways() }
-        Btn { label: ask.apply ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.st.approve(false) }
+        Btn { label: ask.apply || ask.file ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.st.approve(false) }
       }
     }
   }
@@ -634,7 +688,7 @@ Column {
       Text { id: spin; text: statusLine.frames[statusLine.frame]; font.family: root.t.mono; font.pixelSize: root.body; color: root.t.accent }
       Text { width: parent.width - spin.implicitWidth - meta.implicitWidth - 16; elide: Text.ElideRight
         anchors.verticalCenter: parent.verticalCenter
-        text: root.st?.statusText || "Thinking"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
+        textFormat: Text.PlainText; text: root.st?.statusText || "Thinking"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
       Text { id: meta; anchors.verticalCenter: parent.verticalCenter
         readonly property int tk: root.st?.turnTokens ?? 0
         text: statusLine.secs + " s" + ((root.st?.stepN ?? 0) ? " · " + root.st.stepN + "/" + Math.max(root.st.stepN, root.st.stepMax) : "")

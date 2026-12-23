@@ -7,6 +7,7 @@
 
 mod code;
 mod desktop;
+mod files;
 mod highlight;
 mod judge;
 mod proto;
@@ -74,6 +75,8 @@ struct Config {
     tool_mode: String,
     /// Offer run_shell.
     shell: bool,
+    /// Offer read_file, write_file and edit_file; None = as `shell`.
+    files: Option<bool>,
     /// Size limit (MB) of the conversation's /tmp inside the shell isolation.
     scratch_mb: u64,
     /// Programs run_shell runs without asking; None = shell::PRESET.
@@ -101,6 +104,7 @@ impl Default for Config {
             tool_budget: 1500,
             tool_mode: "auto".into(),
             shell: true,
+            files: None,
             scratch_mb: 256,
             shell_allow: None,
             judge: Default::default(),
@@ -468,6 +472,13 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let read = sources::ReadPc::default();
     read.store(store.has_read(&conv)? || !req.attachments.is_empty(), Relaxed);
     let work = work::Work::new(io.clone(), judge, cfg.shell_allow.clone(), defs.clone());
+    let fits = defs.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget;
+    let code_mode = match cfg.tool_mode.as_str() {
+        "code" => true,
+        "each" => false,
+        _ => !fits,
+    };
+    let with_files = cfg.files.unwrap_or(cfg.shell);
     let own = {
         let mut v = gotoku::web::tools(Arc::new(Web::new(cfg.brave_key.clone().filter(|k| !k.is_empty()), "irori-agent/0.1")?));
         v.extend(gotoku::memory::tools(MemoryScope {
@@ -481,15 +492,16 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         if cfg.shell {
             v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)) }));
         }
+        if with_files {
+            let max = if code_mode { files::READ_IN_CODE } else { files::READ_DIRECT };
+            v.extend(files::Files::new(io.clone(), shell::Judge::new(cfg.shell_allow.clone()), work.judge.clone(), Some(shell::Scratch::new(&conv, cfg.scratch_mb)), max).tools());
+        }
         v.into_iter().map(|t| sources::guard(t, &read)).collect::<Vec<_>>()
     };
-    let fits = defs.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget;
-    let code_mode = match cfg.tool_mode.as_str() {
-        "code" => true,
-        "each" => false,
-        _ => !fits,
-    };
     let mut sys = system_prompt(cfg, now, memories);
+    if with_files {
+        sys.push_str("\n\nファイルは read_file で読み、一部の変更は edit_file、新しいファイルは write_file で書く。");
+    }
     let mut tools = Toolbox::<Turn>::new();
     tools.add(ReplyTool).add(PlanTool).add(work::Wait(work.clone()));
     tools.extend(desktop::tools(io.clone(), cfg.look));

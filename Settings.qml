@@ -277,6 +277,9 @@ Column {
       Switch2 { on: root.st?.look ?? true; onToggled: root.api.set("look", !on) } }
     Line { title: "Image long edge"; note: "Smaller is faster and uses less context"
       Seg { value: root.st?.imageEdge ?? 1280; options: [{ l: "768", v: 768 }, { l: "1280", v: 1280 }, { l: "1920", v: 1920 }]; onPicked: v => root.api.set("imageEdge", v) } }
+    Section { text: "FILES" }
+    Line { title: "Let the AI read and write files"; note: "Reads run like cat; every change shows a diff to apply first"
+      Switch2 { on: root.st?.files ?? true; onToggled: root.api.set("files", !on) } }
     Section { text: "TOOLS" }
     Line { title: "Tool calling"; note: "Auto switches to code past the budget below"
       Seg { value: root.st?.toolMode ?? "auto"; options: [{ l: "Each", v: "each" }, { l: "Code", v: "code" }, { l: "Auto", v: "auto" }]; onPicked: v => root.api.set("toolMode", v) } }
@@ -295,7 +298,7 @@ Column {
     Component.onCompleted: if (visible) root.st?.refreshScratch()
     property bool judgeOpen: false
     Section { text: "AUTO APPROVAL" }
-    Line { title: "Auto-approve with a judge"; note: "Calls that would ask go to the judge first. Locking, power and shell writes always ask"
+    Line { title: "Auto-approve with a judge"; note: "Calls that would ask go to the judge first. Locking, power, file and shell writes always ask"
       Switch2 { on: root.st?.autoApprove ?? false; onToggled: root.st.setAutoApprove(!on) } }
     Line { title: "Judge model"; note: "Decision models only: Fetch list, or the provider's Decision models row"
       Btn { width: Math.min(implicit.implicitWidth + 24, 280); text: (root.st?.judgeModel ? root.st.judgeModel.id + " · " + root.st.judgeModel.provider : "No decision model") + (safety.judgeOpen ? " ▴" : " ▾")

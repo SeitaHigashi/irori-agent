@@ -20,6 +20,13 @@ pub fn of(recorded: Option<Value>, name: &str, args: &Value, result: &Value, def
             return json!({"by": "declined"});
         }
     }
+    if name.ends_with("write_file") || name.ends_with("edit_file") {
+        // so are the cards of the file tools
+        if result["isolated"] == true {
+            return json!({"by": "isolated", "note": "Written only to the conversation's /tmp"});
+        }
+        return recorded.unwrap_or_else(|| json!({"by": "allowed", "note": "Nothing was written"}));
+    }
     if let Some(w) = recorded {
         return w;
     }
@@ -28,6 +35,7 @@ pub fn of(recorded: Option<Value>, name: &str, args: &Value, result: &Value, def
         Some(d) if d["annotations"]["readOnlyHint"] == true => "Read-only tool",
         Some(_) => "Set to Auto in Settings > AI tools",
         None if name.ends_with("run_shell") => "Every command is on the allowed list",
+        None if name.ends_with("read_file") => "Reads like cat, which is on the allowed list",
         None if name.ends_with("web_fetch") => "Nothing from this PC had been read yet",
         None => "Built into the agent",
     };
@@ -49,6 +57,9 @@ mod tests {
         assert_eq!(by(None, "run_shell", json!({"isolated": true, "changes": []}))["by"], "isolated");
         assert_eq!(by(None, "run_shell", json!({"isolated": true, "changes": [1], "applied": true}))["by"], "you");
         assert_eq!(by(None, "agent.run_shell", json!({"isolated": true, "changes": [1], "applied": false}))["by"], "declined");
+        assert_eq!(by(None, "agent.write_file", json!({"isolated": true}))["by"], "isolated");
+        assert_eq!(by(Some(json!({"by": "you"})), "edit_file", json!({"applied": true}))["by"], "you");
+        assert_eq!(by(None, "edit_file", json!({"error": "no such file"}))["by"], "allowed");
         assert_eq!(by(None, "run_shell", json!({"error": crate::shell::NOT_ALLOWED}))["by"], "declined");
     }
 }

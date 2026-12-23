@@ -148,7 +148,7 @@ impl ToolSource for AgentSource {
     /// An allow list: a new tool runs in call order until it is listed here.
     fn reads(&self, name: &str, args: &Value, _: &Value) -> bool {
         match name {
-            "agent.web_search" | "agent.web_fetch" | "agent.search_memory" => true,
+            "agent.web_search" | "agent.web_fetch" | "agent.search_memory" | "agent.read_file" => true,
             "agent.run_shell" => crate::shell::reads(&self.shell_allow, args),
             _ => false,
         }
@@ -173,7 +173,7 @@ mod tests {
         for name in ["web_search", "agent.web_fetch", "search_memory", "run_code", "tool_search"] {
             assert!(!reads_pc(name), "{name}");
         }
-        for name in ["run_shell", "agent.run_shell", "look_screen", "irori__clipboard", "call_tool", "pomodoro.status"] {
+        for name in ["run_shell", "agent.run_shell", "read_file", "agent.edit_file", "look_screen", "irori__clipboard", "call_tool", "pomodoro.status"] {
             assert!(reads_pc(name), "{name}");
         }
         read.store(true, Relaxed);

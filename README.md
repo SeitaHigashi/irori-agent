@@ -53,6 +53,16 @@ irori would ask about (policy `ask`) is approved in this panel and then run with
 policy `auto` runs directly and `off` tools are not listed. With an irori that has no registry the list is empty and
 the agent runs with its own tools only.
 
+### Files
+
+`read_file`, `write_file` and `edit_file` work on text files (Settings > Tools, on by default when the shell is). A read
+returns lines (`offset`, `limit`) and where to go on, and runs without asking exactly when `cat` would (the allow list
+below). A write to a real file always shows its diff on an Apply / Discard card; the judge's say is advice there. Nothing is written if the
+file changed after the card appeared, and a file with an open card takes no second change. `edit_file` replaces text that must
+occur exactly once (or `all`); `write_file` needs `overwrite` for an existing file. `/tmp` is the conversation's scratch
+folder, written without a card inside bubblewrap, where everything else is read-only. Limits: 1 MB per written file, 6,000
+characters per read (64 KB inside `run_code`).
+
 ### Shell
 
 `run_shell` runs a command line on the PC (Settings > Safety, on by default). The line is parsed by the agent, not a
@@ -114,7 +124,7 @@ confirm card first goes to a judge model (`judgeModel`): a decision model only, 
 models such as `d1-2b`), or listed by hand in the provider's `decision` ids. It sees only the user's messages and the
 call, is asked one typed question on `<base URL>/systemone` (OpenRouter: also `/api/alpha/decisions`), and the call runs
 when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Once a conversation has read something from this PC (a shell command, the screen, an
-attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first. Destructive tools always ask, and so does applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
+attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first. Destructive tools always ask, and so do file writes and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
 
 Each tool row says why the call ran: `Judge NN%` (the judge let it), `Allowed` (no permission needed: the allowed
 list, a tool on Auto, a built-in), `Isolated` (ran in the isolation and wrote nothing) or `You` (approved on a card);

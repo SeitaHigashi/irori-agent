@@ -80,11 +80,11 @@ impl Judge {
         self.defs.iter().find(|d| d["name"].as_str() == Some(name.as_str()))
     }
 
-    /// Calls that always get a card (the judge's say is shown on it): destructive tools, shell commands that write and web_fetch.
+    /// Calls that always get a card (the judge's say is shown on it): destructive tools, shell commands that write, file writes and web_fetch.
     pub fn hard(&self, name: &str, args: &Value, ev: &Value) -> bool {
         let writes = ev["shell"]["writes"].as_array().is_some_and(|w| !w.is_empty());
         // web_fetch only gets here after the conversation read from this PC: the judge can't vouch for the URL
-        writes || name.ends_with("web_fetch") || self.def(name, args).is_some_and(|d| d["annotations"]["destructiveHint"] == true)
+        writes || ["web_fetch", "write_file", "edit_file"].iter().any(|n| name.ends_with(n)) || self.def(name, args).is_some_and(|d| d["annotations"]["destructiveHint"] == true)
     }
 
     pub async fn judge(&self, name: &str, args: &Value) -> Result<Verdict> {
@@ -194,7 +194,9 @@ mod tests {
         assert!(j.hard("call_tool", &json!({"name": "irori__lock"}), &json!({})));
         assert!(!j.hard("irori__volume_set", &json!({}), &json!({})));
         assert!(j.hard("run_shell", &json!({}), &json!({"shell": {"writes": ["rm x"]}})));
-        assert!(j.hard("agent.web_fetch", &json!({}), &json!({})));
+        for n in ["agent.web_fetch", "write_file", "agent.edit_file"] {
+            assert!(j.hard(n, &json!({}), &json!({})), "{n}");
+        }
         assert!(!j.hard("run_shell", &json!({}), &json!({"shell": {"writes": []}})));
     }
 
