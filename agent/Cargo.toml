@@ -28,3 +28,12 @@ tree-sitter-python = "0.25.0"
 tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
 
+# Needless clones; run `cargo clippy --all-targets`.
+[lints.clippy]
+redundant_clone = "warn"
+needless_pass_by_value = "warn"
+implicit_clone = "warn"
+assigning_clones = "warn"
+cloned_instead_of_copied = "warn"
+clone_on_ref_ptr = "warn" # write Arc::clone(&x)
+allow_attributes_without_reason = "warn"

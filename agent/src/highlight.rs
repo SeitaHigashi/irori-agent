@@ -54,7 +54,7 @@ pub fn html(code: &str, lang: &str, colors: &[String; 4]) -> Result<String> {
                 let (color, italic) = match i {
                     0 => (&colors[0], false),
                     1 | 2 | 7 => (&colors[1], false),
-                    3 | 4 | 5 => (&colors[2], false),
+                    3..=5 => (&colors[2], false),
                     _ => (&colors[3], true),
                 };
                 out.push_str(&format!("<span style=\"color:{color}\">{}", if italic { "<i>" } else { "" }));

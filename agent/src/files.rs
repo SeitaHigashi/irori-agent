@@ -222,7 +222,7 @@ impl Files {
     }
 
     pub fn tools(self: &Arc<Self>) -> Vec<Box<dyn Tool<Turn>>> {
-        vec![Box::new(ReadFile(self.clone())), Box::new(WriteFile(self.clone())), Box::new(EditFile(self.clone()))]
+        vec![Box::new(ReadFile(Arc::clone(self))), Box::new(WriteFile(Arc::clone(self))), Box::new(EditFile(Arc::clone(self)))]
     }
 
     /// The scratch folder when `/tmp` means it: only where the isolation works (elsewhere run_shell uses the real /tmp).

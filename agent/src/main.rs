@@ -508,7 +508,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     if code_mode {
         let mut catalog = sources::Catalog::default();
         let mut agent = sources::AgentSource::new(own);
-        agent.shell_allow = cfg.shell_allow.clone();
+        agent.shell_allow.clone_from(&cfg.shell_allow);
         catalog.add(Arc::new(agent));
         catalog.add(Arc::new(sources::IroriSource { io: io.clone(), defs }));
         let all = catalog.defs();
@@ -522,7 +522,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             if full { "使える関数:" } else { "使える関数の名前（引数は tools.search(\"言葉\") で調べる）:" }
         ));
         let mut rc = code::RunCode::new(work.clone(), catalog);
-        rc.read = read.clone();
+        rc.read = Arc::clone(&read);
         tools.add(rc);
     } else {
         let irori = tools::select(io, defs, &req.text, cfg.tool_budget);
@@ -571,7 +571,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
 
     let max_steps = cfg.max_steps.clamp(1, 40);
     let mut panel = Panel::new(io.clone(), max_steps, work.clone());
-    panel.read = read.clone();
+    panel.read = Arc::clone(&read);
     panel.defs = all_defs;
     panel.step();
     let mut turn = Turn { looks: 0, images: !req.attachments.is_empty() };

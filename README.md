@@ -139,7 +139,7 @@ Bind a key in Hyprland: `qs ipc call plugins toggle ai/Chat`.
 ## Develop
 
 ```sh
-cd agent && cargo test
+cd agent && cargo test && cargo clippy --all-targets   # keep both clean ([lints.clippy] in Cargo.toml)
 ```
 
 License: MIT.

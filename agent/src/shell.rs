@@ -1197,7 +1197,7 @@ mod tests {
         let marked = unsafe { lsetxattr(path.as_ptr(), c"user.overlay.opaque".as_ptr(), b"y".as_ptr(), 1, 0) } == 0;
         // a work folder as overlayfs leaves it
         std::fs::create_dir_all(ov.dir.join("w0/work")).unwrap();
-        std::fs::set_permissions(ov.dir.join("w0/work"), std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(ov.dir.join("w0/work"), std::fs::Permissions::from_mode(0o0)).unwrap();
 
         assert!(ov.apply(&ov.changes().unwrap()).is_empty());
         assert_eq!(real.join("build/old").exists(), !marked);

@@ -55,7 +55,7 @@ pub fn guard(tool: Box<dyn Tool<Turn>>, read: &ReadPc) -> Box<dyn Tool<Turn>> {
     if tool.name() != "web_fetch" {
         return tool;
     }
-    Box::new(Guarded { tool, read: read.clone() })
+    Box::new(Guarded { tool, read: Arc::clone(read) })
 }
 
 struct Guarded {
@@ -93,7 +93,7 @@ impl Catalog {
     }
     /// The definition and source of a tool by its dotted name.
     pub fn find(&self, name: &str) -> Option<(Value, Arc<dyn ToolSource>)> {
-        self.sources.iter().find_map(|s| s.defs().into_iter().find(|d| d["name"] == name).map(|d| (d, s.clone())))
+        self.sources.iter().find_map(|s| s.defs().into_iter().find(|d| d["name"] == name).map(|d| (d, Arc::clone(s))))
     }
 }
 
