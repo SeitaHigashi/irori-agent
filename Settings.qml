@@ -125,14 +125,15 @@ Column {
     property string text
     property bool on
     property bool removable
+    property bool can: true   // false: picking it would give an id that is on already
     signal picked()
     signal removed()
     width: Math.min(tcRow.width + 16, 300); height: 24; radius: 7; clip: true
-    opacity: enabled ? 1 : 0.45
+    opacity: can ? 1 : 0.45
     color: on ? root.t.accent : tca.containsMouse ? root.ink(0.08) : (root.t.card ?? "white")
     border.color: on ? "transparent" : root.ink(0.1)
     readonly property color fg: on ? (root.t.onAccent ?? "white") : root.t.fg
-    MouseArea { id: tca; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: tc.picked() }
+    MouseArea { id: tca; anchors.fill: parent; enabled: tc.can; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: tc.picked() }
     Row {
       id: tcRow
       x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6
@@ -167,7 +168,7 @@ Column {
             TagChip {
               required property string modelData
               text: modelData ? ":" + modelData : "none"; on: tb.tp.listed === modelData
-              enabled: tb.free(modelData, tb.tp.yours)
+              can: tb.free(modelData, tb.tp.yours)
               onPicked: root.setTags(tb.modelId, modelData, tb.tp.yours)
             }
           }
@@ -182,8 +183,8 @@ Column {
             model: root.st.tagChoices(tb.modelId)
             TagChip {
               required property string modelData
-              text: ":" + modelData; on: tb.tp.yours.includes(modelData); removable: true
-              enabled: tb.free(tb.tp.listed, tb.toggled(modelData))
+              text: ":" + modelData; on: tb.tp.yours.includes(modelData); removable: can || !on
+              can: tb.free(tb.tp.listed, tb.toggled(modelData))
               onPicked: root.setTags(tb.modelId, tb.tp.listed, tb.toggled(modelData))
               onRemoved: {   // no longer offered, and off this model; other models keep it
                 const tag = modelData;

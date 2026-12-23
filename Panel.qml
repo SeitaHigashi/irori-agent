@@ -782,14 +782,17 @@ Column {
     }
   }
   Row {
+    id: foot
     visible: root.view === "chat"
     width: parent.width
     spacing: 8
+    // the model, the buttons and the key hint: a long model id first hides the hint, then is cut
+    readonly property real btns: (effBtn.visible ? effBtn.width + 8 : 0) + autoBtn.width + 8 + (scrBtn.visible ? scrBtn.width + 8 : 0)
     Rectangle {   // the chosen model; click for the list
       id: chip
-      width: ct.implicitWidth + 16; height: 22; radius: 7
+      width: Math.min(ct.implicitWidth + 16, foot.width - foot.btns); height: 22; radius: 7
       color: cma.containsMouse || root.profMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
-      Text { id: ct; anchors.centerIn: parent; text: "● " + (root.st?.model || "no model") + " · " + (root.st?.providerName ?? "") + (root.profMenu ? " ▾" : " ▴")
+      Text { id: ct; anchors.centerIn: parent; width: Math.min(implicitWidth, chip.width - 16); elide: Text.ElideMiddle; text: "● " + (root.st?.model || "no model") + " · " + (root.st?.providerName ?? "") + (root.profMenu ? " ▾" : " ▴")
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
         onClicked: { root.profMenu = !root.profMenu; if (root.profMenu && (root.st?.chatModels.length ?? 0) > 5) pq.forceActiveFocus(); } }
@@ -823,10 +826,10 @@ Column {
         text: "Scratch " + (scrBtn.used < 10 ? scrBtn.used.toFixed(1) : Math.round(scrBtn.used)) + " / " + (root.st?.scratchMb ?? 256) + " MB"
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: scrBtn.used > 0.8 * (root.st?.scratchMb ?? 256) ? root.warn : root.t.fg }
     }
-    Small { width: parent.width - kh.implicitWidth - chip.width - (effBtn.visible ? effBtn.width + 8 : 0) - autoBtn.width - scrBtn.width - 24; elide: Text.ElideRight; wrapMode: Text.NoWrap
+    Small { width: Math.max(0, foot.width - chip.width - foot.btns - 8 - (kh.visible ? kh.implicitWidth + 8 : 0)); elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
       text: root.st?.flash ? root.st.flash : (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
-    Small { id: kh; width: implicitWidth; text: (root.st?.busy ?? false) ? "Esc to stop" : "Enter send · Esc close" }
+    Small { id: kh; visible: chip.width + foot.btns + implicitWidth + 16 <= foot.width; width: implicitWidth; wrapMode: Text.NoWrap; text: (root.st?.busy ?? false) ? "Esc to stop" : "Enter send · Esc close" }
   }
 
   function sendInput() {
