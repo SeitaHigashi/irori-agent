@@ -37,7 +37,7 @@ Column {
     signal picked(var v)
     spacing: 3
     Repeater {
-      model: sg.options
+      model: root.t ? sg.options : []   // options that depend on st change before t is there
       delegate: Rectangle {
         required property var modelData
         width: sl.implicitWidth + 20; height: 26; radius: 7
@@ -94,7 +94,8 @@ Column {
     property string note
     default property alias controls: holder.data
     width: parent?.width ?? 0; height: 36
-    HoverHandler { onHoveredChanged: if (hovered) root.help = ln.note; else if (root.help === ln.note) root.help = "" }
+    onNoteChanged: if (hh.hovered) root.help = note
+    HoverHandler { id: hh; onHoveredChanged: if (hovered) root.help = ln.note; else if (root.help === ln.note) root.help = "" }
     Text { anchors.verticalCenter: parent.verticalCenter; width: parent.width - holder.width - 10; elide: Text.ElideRight
       text: ln.title; font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: Font.Medium; color: root.t.fg }
     Row { id: holder; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6 }

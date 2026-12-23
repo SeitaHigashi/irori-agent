@@ -759,6 +759,7 @@ QtObject {
   property string searchStatus: ""
   property bool searchKeySaved: false
   function findSearchKey(then) {
+    if (searchLookup.then) searchStatus = "";   // a send takes over Check now's lookup
     searchLookup.then = then;
     if (searchLookup.running) return;   // onExited looks again if the service changed meanwhile
     searchLookup.out = ""; searchLookup.url = search.url;
@@ -771,7 +772,7 @@ QtObject {
     property var then: null
     stdout: StdioCollector { onStreamFinished: searchLookup.out = text.trim() }
     onExited: {
-      if (s.search && s.search.url !== searchLookup.url) { Qt.callLater(s.findSearchKey, searchLookup.then); return; }
+      if (s.search && s.search.url !== searchLookup.url) { const again = searchLookup.then; searchLookup.then = null; Qt.callLater(s.findSearchKey, again); return; }
       let k = searchLookup.out;
       if (!k && s.search) { searchFile.reload(); k = searchFile.text().trim(); }
       searchLookup.out = "";
@@ -789,13 +790,13 @@ QtObject {
   function refreshSearchKey() { if (search && !searchLookup.running) findSearchKey(null); }
   function searchCheck() {
     if (!search || busy) { searchStatus = busy ? "Busy: try after this turn" : ""; return; }
-    searchStatus = "Checking…";
     findSearchKey(k => {
-      if (!k) { searchStatus = "No key saved"; return; }
+      if (!k || !search) { searchStatus = "No key saved"; return; }
       searchProc.request = JSON.stringify({ search: { service: search.id, key: k } });
       searchProc.command = agentCmd(["search-test", "--config", "-"]);
       searchProc.running = true;
     });
+    searchStatus = "Checking…";
   }
   property Process searchProc: Process {
     property string request: ""
