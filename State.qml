@@ -142,6 +142,10 @@ QtObject {
   readonly property string toolMode: api.settings.toolMode ?? "auto"  // each | code | auto (code mode past the budget)
   readonly property string textMode: api.settings.textMode ?? "char"
   readonly property bool shell: api.settings.shell ?? true            // offer run_shell
+  // Web search services, by the id gotoku knows; the key is saved under `url`. A new service is one more row.
+  readonly property var searchServices: [{ id: "brave", name: "Brave", url: "https://api.search.brave.com" }]
+  readonly property string searchId: api.settings.searchService ?? "brave"   // "off", or an id above
+  readonly property var search: searchServices.find(x => x.id === searchId) ?? null
   readonly property bool files: api.settings.files ?? shell           // offer read_file / write_file / edit_file
   // commands run_shell runs without asking (writes always ask); same list as shell::PRESET in the agent.
   // One word = the program with any arguments, more words = only commands starting with them.
@@ -363,9 +367,9 @@ QtObject {
     return true;
   }
 
-  function config(key, brave) {
+  function config(key, searchKey) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
-      system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode, max_steps: maxSteps,
+      system: system, reasoning_effort: effort, look: look, search: search && searchKey ? { service: search.id, key: searchKey } : null, tool_budget: toolBudget, tool_mode: toolMode, max_steps: maxSteps,
       shell: shell, files: files, scratch_mb: scratchMb, shell_allow: shellAllow, web_allow: webAllow, judge: judgeConfig(judgeKey) };
   }
 
@@ -411,7 +415,11 @@ QtObject {
     if (!pending) { busy = false; return; }
     turnHasKey = !!key;
     judgeKey = jkey || "";
-    const req = Object.assign({}, pending, { config: config(key, "") });
+    if (search) findSearchKey(go); else go("");
+  }
+  function go(searchKey) {
+    if (!pending) { busy = false; return; }
+    const req = Object.assign({}, pending, { config: config(turnKey, searchKey) });
     pending = null; judgeKey = ""; turnKey = "";
     agent.request = JSON.stringify(req);
     agent.command = agentCmd(["turn"]);
@@ -558,6 +566,8 @@ QtObject {
   function stop() {
     if (!busy) return;
     keyLookup.running = false;
+    if (searchLookup.then) searchStatus = "";
+    searchLookup.then = null;
     pending = null;
     agent.running = false;
     flushReveal();
@@ -758,10 +768,78 @@ QtObject {
     }
   }
 
+  // ---- web search: the service's key and Check now ----
+  // The keyring, else ~/.config/irori/search-key-<id>; never ai-key, which belongs to another company's server.
+  property string searchStatus: ""
+  property bool searchKeySaved: false
+  function findSearchKey(then) {
+    if (searchLookup.then) searchStatus = "";   // a send takes over Check now's lookup
+    searchLookup.then = then;
+    if (searchLookup.running) return;   // onExited looks again if the service changed meanwhile
+    searchLookup.out = ""; searchLookup.url = search.url;
+    searchLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", search.url];
+    searchLookup.running = true;
+  }
+  property Process searchLookup: Process {
+    property string out: ""
+    property string url: ""
+    property var then: null
+    stdout: StdioCollector { onStreamFinished: searchLookup.out = text.trim() }
+    onExited: {
+      if (s.search && s.search.url !== searchLookup.url) { const again = searchLookup.then; searchLookup.then = null; Qt.callLater(s.findSearchKey, again); return; }
+      let k = searchLookup.out;
+      if (!k && s.search) { searchFile.reload(); k = searchFile.text().trim(); }
+      searchLookup.out = "";
+      s.searchKeySaved = !!k;
+      const f = searchLookup.then;
+      searchLookup.then = null;
+      if (f) f(k);
+    }
+  }
+  property FileView searchFile: FileView {
+    path: Quickshell.env("HOME") + "/.config/irori/search-key-" + (s.search?.id ?? "none")
+    blockLoading: true
+    printErrors: false
+  }
+  function refreshSearchKey() { if (search && !searchLookup.running) findSearchKey(null); }
+  function searchCheck() {
+    if (!search || busy) { searchStatus = busy ? "Busy: try after this turn" : ""; return; }
+    findSearchKey(k => {
+      if (!k || !search) { searchStatus = "No key saved"; return; }
+      searchProc.request = JSON.stringify({ search: { service: search.id, key: k } });
+      searchProc.command = agentCmd(["search-test", "--config", "-"]);
+      searchProc.running = true;
+    });
+    searchStatus = "Checking…";
+  }
+  property Process searchProc: Process {
+    property string request: ""
+    stdinEnabled: true
+    onStarted: { write(request); request = ""; stdinEnabled = false; }
+    onRunningChanged: if (!running) stdinEnabled = true
+    stderr: StdioCollector { id: searchErr }
+    stdout: StdioCollector { id: searchOut }
+    onExited: {
+      let j = null;
+      try { j = JSON.parse(searchOut.text); } catch (x) {}
+      s.searchStatus = j ? "Works · " + j.results + " results"
+        : searchErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 140) || "Failed";
+    }
+  }
+
+  function saveSearchKey(key) {
+    if (!search) return;
+    searchStatus = "";
+    keySave.search = true;
+    keySave.key = key.trim(); keySave.url = search.url;
+    keySave.command = ["secret-tool", "store", "--label=irori AI", "service", "irori-ai", "url", search.url];
+    keySave.running = true;
+  }
   // The key goes over stdin, never on a command line.
   function saveKey(key) {
     const url = keyUrl(editing.baseUrl);
     if (!url) { status = "Set the base URL first, then save the key"; return; }
+    keySave.search = false;
     keySave.key = key.trim(); keySave.url = url;
     keySave.command = ["secret-tool", "store", "--label=irori AI", "service", "irori-ai", "url", url];
     keySave.running = true;
@@ -770,8 +848,14 @@ QtObject {
     property string key: ""
     property string url: ""
     stdinEnabled: true
+    property bool search: false   // a search service's key, not a provider's
     onStarted: { write(key); key = ""; stdinEnabled = false; }
-    onExited: code => s.status = code === 0 ? "Key saved for " + keySave.url : "Could not save the key (no Secret Service? Use ~/.config/irori/ai-key)"
+    onRunningChanged: if (!running) stdinEnabled = true
+    onExited: code => {
+      if (!keySave.search) { s.status = code === 0 ? "Key saved for " + keySave.url : "Could not save the key (no Secret Service? Use ~/.config/irori/ai-key)"; return; }
+      if (code === 0) { s.searchKeySaved = true; s.searchStatus = "Key saved"; }
+      else s.searchStatus = "Not saved: no keyring?";
+    }
   }
 
   // a tool row's arguments and result, for the detail card's Copy

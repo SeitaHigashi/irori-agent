@@ -134,6 +134,11 @@ Keys: an API key is optional (local servers need none). Save it from the panel's
 Service, per base URL), or `secret-tool store --label="irori AI" service irori-ai url <base URL>`;
 `~/.config/irori/ai-key` is read where there is no Secret Service.
 
+Web search: Settings > Tools > *Web search* picks the service (`searchService`: `off` or `brave`) and saves its key
+(Secret Service, `url https://api.search.brave.com`; `~/.config/irori/search-key-brave` without one). Without a key the
+model gets no `web_search`. To add a service: implement `SearchService` in gotoku's `web.rs`, give it an id in
+`search_service`, and add a row to `searchServices` in `State.qml`.
+
 Bind a key in Hyprland: `qs ipc call plugins toggle ai/Chat`.
 
 ## Develop

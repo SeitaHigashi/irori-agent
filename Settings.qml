@@ -38,7 +38,7 @@ Column {
     signal picked(var v)
     spacing: 3
     Repeater {
-      model: sg.options
+      model: root.t ? sg.options : []   // options that depend on st change before t is there
       delegate: Rectangle {
         required property var modelData
         width: sl.implicitWidth + 20; height: 26; radius: 7
@@ -95,7 +95,8 @@ Column {
     property string note
     default property alias controls: holder.data
     width: parent?.width ?? 0; height: 36
-    HoverHandler { onHoveredChanged: if (hovered) root.help = ln.note; else if (root.help === ln.note) root.help = "" }
+    onNoteChanged: if (hh.hovered) root.help = note
+    HoverHandler { id: hh; onHoveredChanged: if (hovered) root.help = ln.note; else if (root.help === ln.note) root.help = "" }
     Text { anchors.verticalCenter: parent.verticalCenter; width: parent.width - holder.width - 10; elide: Text.ElideRight
       text: ln.title; font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: Font.Medium; color: root.t.fg }
     Row { id: holder; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6 }
@@ -273,6 +274,8 @@ Column {
   Column {
     visible: root.tab === "tools"
     width: root.width
+    onVisibleChanged: if (visible) root.st?.refreshSearchKey()
+    Component.onCompleted: if (visible) root.st?.refreshSearchKey()
     Section { text: "SCREEN" }
     Line { title: "Let the AI see the screen"; note: "It takes a screenshot when it decides to (up to 3 per turn)"
       Switch2 { on: root.st?.look ?? true; onToggled: root.api.set("look", !on) } }
@@ -281,6 +284,19 @@ Column {
     Section { text: "FILES" }
     Line { title: "Let the AI read and write files"; note: "Reads run like cat; every change shows a diff to apply first"
       Switch2 { on: root.st?.files ?? true; onToggled: root.api.set("files", !on) } }
+    Section { text: "WEB SEARCH" }
+    Line { title: "Search service"; note: "What web_search asks. Off: the AI has no web search, only web_fetch"
+      Seg { value: root.st?.search?.id ?? "off"; options: [{ l: "Off", v: "off" }].concat((root.st?.searchServices ?? []).map(x => ({ l: x.name, v: x.id })))
+        onPicked: v => { root.st.searchStatus = ""; root.api.set("searchService", v); Qt.callLater(root.st.refreshSearchKey); } } }
+    Column {
+      visible: !!root.st?.search
+      width: parent.width
+      Line { title: "API key"; note: "Saved in the keyring. Without one the AI gets no web_search. No keyring: ~/.config/irori/search-key-" + (root.st?.search?.id ?? "")
+        Input { width: 290; secret: true; placeholder: root.st?.searchKeySaved ? "Saved. Type a new key to replace it" : "Type a key to save it"; onSaved: v => root.st.saveSearchKey(v) } }
+      Line { title: "Test"; note: root.st?.searchStatus || "One real search, billed as one"
+        Value { width: Math.min(implicitWidth, 230); elide: Text.ElideRight; text: root.st?.searchStatus || (root.st?.searchKeySaved ? "" : "No key saved") }
+        Btn { text: "Check now"; width: 90; onClicked: root.st.searchCheck() } }
+    }
     Section { text: "TOOLS" }
     Line { title: "Tool calling"; note: "Auto switches to code past the budget below"
       Seg { value: root.st?.toolMode ?? "auto"; options: [{ l: "Each", v: "each" }, { l: "Code", v: "code" }, { l: "Auto", v: "auto" }]; onPicked: v => root.api.set("toolMode", v) } }
