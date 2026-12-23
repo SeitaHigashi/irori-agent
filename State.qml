@@ -553,6 +553,7 @@ QtObject {
   function stop() {
     if (!busy) return;
     keyLookup.running = false;
+    if (searchLookup.then) searchStatus = "";
     searchLookup.then = null;
     pending = null;
     agent.running = false;
