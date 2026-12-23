@@ -27,7 +27,7 @@ use gotoku::agent::{run, EndReason, Hooks, LoopConfig, NUDGE};
 use gotoku::context::LATE_RESULTS;
 use gotoku::memory::{MemoryScope, MemoryStore};
 use gotoku::tool::Toolbox;
-use gotoku::web::Web;
+use gotoku::web::{search_service, SearchService, Web};
 use gotoku::{Content, Delta, Llm, Message, OpenAiLlm, Part, ToolCall};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -59,6 +59,9 @@ struct Config {
     max_steps: usize,
     /// Offer look_screen.
     look: bool,
+    /// The web search service and its key; without them there is no web_search.
+    search: Option<SearchConfig>,
+    /// Older name for a Brave `search`.
     brave_key: Option<String>,
     tz_offset_h: i32,
     /// Directory of agent.db; default $XDG_STATE_HOME/irori/ai.
@@ -96,6 +99,7 @@ impl Default for Config {
             reasoning_effort: Some("low".into()),
             max_steps: 15,
             look: true,
+            search: None,
             brave_key: None,
             tz_offset_h: 9,
             state_dir: String::new(),
@@ -109,6 +113,23 @@ impl Default for Config {
             shell_allow: None,
             judge: Default::default(),
         }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchConfig {
+    /// An id of `gotoku::web::search_service`, e.g. "brave".
+    service: String,
+    key: Option<String>,
+}
+
+impl Config {
+    fn search(&self) -> Option<Box<dyn SearchService>> {
+        let (service, key) = match &self.search {
+            Some(s) => (s.service.as_str(), &s.key),
+            None => ("brave", &self.brave_key),
+        };
+        search_service(service, key.clone().filter(|k| !k.is_empty())?)
     }
 }
 
@@ -135,6 +156,8 @@ struct Request {
     config: Config,
 }
 
+const USER_AGENT: &str = "irori-agent/0.1";
+
 const SYSTEM: &str = "あなたは Hyprland + irori のデスクトップにいるアシスタントです。ユーザーの画面の横のパネルで話しています。\n\
 - 返答は日本語で、短く具体的に。コードやコマンドはコードブロックで。\n\
 - 画面について聞かれたら、必要なときだけ look_screen で見る。見ずに分かるなら見ない。\n\
@@ -151,7 +174,9 @@ const WRAP_UP: &str = "(system) このターンの手数を使い切りました
 
 fn system_prompt(cfg: &Config, now_ms: i64, memories: usize) -> String {
     let now = gotoku::text::fmt_local(now_ms, cfg.tz_offset_h);
-    let mut s = format!("{SYSTEM}\n\n現在時刻: {now}（UTC{:+}）。記憶: {memories} 件（search_memory で探せる）。", cfg.tz_offset_h);
+    // without a search service there is no web_search to point at
+    let system = if cfg.search().is_some() { SYSTEM.to_string() } else { SYSTEM.replace("web_search / web_fetch", "web_fetch") };
+    let mut s = format!("{system}\n\n現在時刻: {now}（UTC{:+}）。記憶: {memories} 件（search_memory で探せる）。", cfg.tz_offset_h);
     if !cfg.system.trim().is_empty() {
         s.push_str("\n\n");
         s.push_str(cfg.system.trim());
@@ -480,7 +505,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     };
     let with_files = cfg.files.unwrap_or(cfg.shell);
     let own = {
-        let mut v = gotoku::web::tools(Arc::new(Web::new(cfg.brave_key.clone().filter(|k| !k.is_empty()), "irori-agent/0.1")?));
+        let mut v = gotoku::web::tools(Arc::new(Web::with_search(cfg.search(), USER_AGENT)?));
         v.extend(gotoku::memory::tools(MemoryScope {
             store: mem,
             visible: scope.clone(),
@@ -762,7 +787,14 @@ async fn main_inner() -> Result<()> {
             print(&judge::test(cfg.judge).await?);
             Ok(())
         }
-        _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models | judge-test | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
+        // the panel's Check now: one real search
+        "search-test" => {
+            let web = Web::with_search(cli_config(&args)?.search(), USER_AGENT)?;
+            let r = web.search("Hyprland", 5).await?;
+            print(&json!({"results": r["results"].as_array().map_or(0, Vec::len)}));
+            Ok(())
+        }
+        _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models | judge-test | search-test | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
     }
 }
 
@@ -866,6 +898,14 @@ mod tests {
     }
 
     #[test]
+    fn search_needs_a_known_service_and_a_key() {
+        let on = |c: &str| serde_json::from_str::<Config>(c).unwrap().search().is_some();
+        assert!(on(r#"{"search": {"service": "brave", "key": "k"}}"#) && on(r#"{"brave_key": "k"}"#));
+        assert!(!on("{}") && !on(r#"{"search": null}"#) && !on(r#"{"search": {"service": "brave", "key": ""}}"#));
+        assert!(!on(r#"{"search": {"service": "nope", "key": "k"}}"#));
+    }
+
+    #[test]
     fn vision_only_with_an_image() {
         assert!(!has_image(&[Message::new("user", "hi")]));
         assert!(has_image(&[Message::with_parts("user", vec![Part::image("image/jpeg", b"x")])]));
@@ -875,6 +915,7 @@ mod tests {
     fn prompt_has_time_and_extra_instructions() {
         let cfg = Config { system: "敬語で".into(), ..Default::default() };
         let p = system_prompt(&cfg, 1_797_294_600_000, 3);
+        assert!(!p.contains("web_search") && p.contains("web_fetch"));
         assert!(p.contains("2026-12-15 09:30（UTC+9）"));
         assert!(p.contains("記憶: 3 件"));
         assert!(p.ends_with("敬語で"));
