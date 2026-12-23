@@ -334,6 +334,11 @@ impl Judge {
     pub fn new(allow: Option<Vec<String>>) -> Self {
         Self { allow: allow.unwrap_or_else(|| PRESET.iter().map(|s| s.to_string()).collect()) }
     }
+    /// Whether this one command would ask (for tools that stand in for a command).
+    pub fn asks(&self, words: &[&str]) -> bool {
+        let cmd = Cmd { words: words.iter().map(|w| w.to_string()).collect(), redirs: vec![] };
+        self.judge(&Line { cmds: vec![cmd], joins: vec![] }) != Verdict::Auto
+    }
     pub fn judge(&self, line: &Line) -> Verdict {
         let writes: Vec<String> = line.cmds.iter().filter_map(writes).collect();
         let others: Vec<&Cmd> = line.cmds.iter().filter(|c| !self.allow.iter().any(|e| allows(e, c))).collect();
@@ -531,6 +536,46 @@ impl Scratch {
     pub fn used(&self) -> u64 {
         dir_size(&self.dir)
     }
+    /// Makes the folder, unless it would be over its limit with `more` bytes.
+    fn ready(&self, more: u64) -> Result<()> {
+        let used = self.used();
+        if used + more > self.limit {
+            bail!("the scratch folder (/tmp) is full: {} MB of {} MB. The user can clear it in Settings > Safety or start a new conversation", used >> 20, self.limit >> 20);
+        }
+        Ok(std::fs::create_dir_all(&self.dir)?)
+    }
+    /// The bytes of a file as the isolation sees it (`path` is under /tmp), None when it isn't there.
+    pub async fn read(&self, path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
+        self.ready(0)?;
+        let out = self.sh("--ro-bind", &format!("[ -e \"$1\" ] || exit 9; [ -f \"$1\" ] || {{ echo not a file >&2; exit 1; }}; exec head -c {max} -- \"$1\""), path, b"").await?;
+        match out.status.code() {
+            Some(0) => Ok(Some(out.stdout)),
+            Some(9) => Ok(None),
+            _ => bail!("{}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim()),
+        }
+    }
+    /// Writes a file under /tmp, and nowhere else: everything outside the folder is read-only in here.
+    pub async fn write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        self.ready(bytes.len() as u64)?;
+        let out = self.sh("--bind", "mkdir -p -- \"${1%/*}\" && cat > \"$1\"", path, bytes).await?;
+        if !out.status.success() {
+            bail!("{}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(())
+    }
+    async fn sh(&self, bind: &str, script: &str, path: &Path, stdin: &[u8]) -> Result<std::process::Output> {
+        use tokio::io::AsyncWriteExt;
+        let mut c = tokio::process::Command::new(bwrap());
+        c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]).args(sealed());
+        c.arg(bind).arg(&self.dir).args(["/tmp", "--", "sh", "-c", script, "sh"]).arg(path);
+        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        let mut child = c.spawn()?;
+        let mut pipe = child.stdin.take().expect("stdin is piped");
+        // the script may fail before it reads its input: its exit code tells, not the broken pipe
+        let feed = async move { drop(pipe.write_all(stdin).await) };
+        let (_, out) = tokio::time::timeout(TIMEOUT, async { tokio::join!(feed, child.wait_with_output()) }).await.map_err(|_| anyhow::anyhow!("timed out after {} s", TIMEOUT.as_secs()))?;
+        Ok(out?)
+    }
     /// What the panel shows: `{used, limit}` in bytes.
     pub fn event(&self) -> Value {
         json!({"ev": "scratch", "used": self.used(), "limit": self.limit})
@@ -576,7 +621,7 @@ pub struct Change {
 
 /// A fingerprint of what is at `p` (None: nothing) and how many non-folders it holds. `deep` covers
 /// everything inside a folder, so a delete only goes ahead on exactly what the card showed.
-fn state(p: &Path, deep: bool) -> Option<(u64, u64)> {
+pub fn state(p: &Path, deep: bool) -> Option<(u64, u64)> {
     fn add(p: &Path, m: &std::fs::Metadata, deep: bool, h: &mut DefaultHasher) -> u64 {
         (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.size(), m.mode()).hash(h);
         if !m.is_dir() {
@@ -608,11 +653,7 @@ impl Overlay {
         }
         let base = runtime_dir();
         if let Some(sc) = &scratch {
-            let used = sc.used();
-            if used > sc.limit {
-                bail!("the scratch folder (/tmp) is full: {} MB of {} MB. The user can clear it in Settings > Safety or start a new conversation", used >> 20, sc.limit >> 20);
-            }
-            std::fs::create_dir_all(&sc.dir)?;
+            sc.ready(0)?;
         }
         let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let dir = base.join("irori").join("shell").join(format!("{id}-{}", std::process::id()));
@@ -1057,6 +1098,26 @@ mod tests {
                           ("sudo rm x", false), ("systemctl stop foo", false), ("ls | tee y", true), ("git status", true), ("git log -3 | head", true), ("git commit -m x", false), ("git fetch", false), ("git push", false), ("hyprctl dispatch exit", false), ("systemd-run --user rm x", false)] {
             assert_eq!(isolatable(&parse(cmd).unwrap()), ok, "{cmd}");
         }
+    }
+
+    #[tokio::test]
+    async fn scratch_files_stay_in_the_scratch_folder() {
+        if !overlay_available() {
+            return; // no bubblewrap here
+        }
+        let base = std::path::PathBuf::from(home()).join(format!(".irori-scratch-test-{}", std::process::id()));
+        let sc = Scratch { dir: base.join("s"), limit: 1 << 20 };
+        let p = Path::new("/tmp/a/b");
+        assert_eq!(sc.read(p, 99).await.unwrap(), None);
+        sc.write(p, b"hi").await.unwrap();
+        assert_eq!(sc.read(p, 99).await.unwrap().unwrap(), b"hi");
+        assert_eq!(std::fs::read(sc.dir.join("a/b")).unwrap(), b"hi");
+        std::fs::write(base.join("real"), "mine").unwrap();
+        std::os::unix::fs::symlink(base.join("real"), sc.dir.join("l")).unwrap();
+        assert!(sc.write(Path::new("/tmp/l"), b"x").await.is_err());
+        assert_eq!(std::fs::read(base.join("real")).unwrap(), b"mine");
+        assert!(sc.write(p, &vec![0; 2 << 20]).await.is_err());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

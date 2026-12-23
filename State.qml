@@ -142,6 +142,7 @@ QtObject {
   readonly property string toolMode: api.settings.toolMode ?? "auto"  // each | code | auto (code mode past the budget)
   readonly property string textMode: api.settings.textMode ?? "char"
   readonly property bool shell: api.settings.shell ?? true            // offer run_shell
+  readonly property bool files: api.settings.files ?? shell           // offer read_file / write_file / edit_file
   // commands run_shell runs without asking (writes always ask); same list as shell::PRESET in the agent.
   // One word = the program with any arguments, more words = only commands starting with them.
   readonly property var shellPreset: ["ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "date", "whoami", "id", "uname", "uptime", "df",
@@ -286,8 +287,21 @@ QtObject {
     case "web_fetch": return "Reading " + String(a.url ?? "").replace(/^https?:\/\//, "").split("/")[0];
     case "search_memory": return "Searching memories";
     case "save_memory": case "update_memory": case "delete_memory": return "Saving a memory";
-    default: return "Running " + name.replace("__", ".");
+    default: return fileLabel({ name: name, args: JSON.stringify(a) }) || "Running " + name.replace("__", ".");
     }
+  }
+  // "Edited notes.md · +3 −1" for a file tool's row, "" for any other tool
+  function fileLabel(it) {
+    const kind = /(?:^|__)(read|write|edit)_file$/.exec(it.name)?.[1];
+    if (!kind) return "";
+    let a = {}, r = {};
+    try { a = JSON.parse(it.args) ?? {}; } catch (x) {}
+    try { r = JSON.parse(it.result) ?? {}; } catch (x) {}   // a long one is cut and doesn't parse
+    const f = String(a.path ?? "").split("/").pop() || "a file";
+    if (kind === "read") return "Read " + f + (r.to ? " · lines " + r.from + "–" + r.to : "");
+    const did = it.ok === true && r.applied !== false && r.changed !== false;
+    return (did ? (r.created ? "Created " : kind === "write" ? "Wrote " : "Edited ") : (kind === "write" ? "Write " : "Edit ")) + f
+      + (r.added !== undefined ? " · +" + r.added + (r.removed ? " −" + r.removed : "") : "");
   }
 
   property int streamAt: -1          // index of the assistant item being streamed into
@@ -350,7 +364,7 @@ QtObject {
   function config(key, brave) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
       system: system, reasoning_effort: effort, look: look, brave_key: brave || null, tool_budget: toolBudget, tool_mode: toolMode, max_steps: maxSteps,
-      shell: shell, scratch_mb: scratchMb, shell_allow: shellAllow, judge: judgeConfig(judgeKey) };
+      shell: shell, files: files, scratch_mb: scratchMb, shell_allow: shellAllow, judge: judgeConfig(judgeKey) };
   }
 
   // 1. key for this base URL (Secret Service; ~/.config/irori/ai-key as a fallback on machines without one)
@@ -488,7 +502,7 @@ QtObject {
       if (activity !== "Writing") activity = "Thinking";
       patch(rowOf(e.call), { judging: false });
       if (!approvals.length) approvalAt = Date.now();
-      approvals = approvals.concat([{ id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, judge: e.judge ?? null,
+      approvals = approvals.concat([{ id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, file: e.file ?? null, judge: e.judge ?? null,
                    command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd ? "   (in " + e.args.cwd + ")" : "") : "" }]);
       if (!panelOpen) api.openPanel("Chat");
       break;
