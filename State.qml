@@ -120,16 +120,16 @@ QtObject {
     const saved = editing.tags ?? [];
     return saved.concat(tagParts(id).yours.filter(t => t && !saved.includes(t)));
   }
-  // the switched-on model `id` becomes `next` (other tags), in place; the chat stays on it
-  function retag(id, next) {
-    if (id === next || isOn(next)) return;
+  // the switched-on model `id` becomes `next` (other tags), in place; the chat stays on it. `tags` (optional): the
+  // provider's new typed tags, in the same save: of three saves in a row, irori loses the second.
+  function retag(id, next, tags) {
+    if (id === next && !tags) return;
     const inChat = active.provider === editing.name && active.id === id;
     const steps = effortSteps(next);
-    patchProvider(editing.name, p => ({ models: (p.models ?? []).map(m => m.id !== id ? m
+    patchProvider(editing.name, p => ({ tags: tags ?? p.tags ?? [], models: (p.models ?? []).map(m => m.id !== id || id === next ? m
       : { id: next, effort: steps.includes(m.effort) ? m.effort : firstEffort(next) }) }));
-    if (inChat) useModel(editing.name, next);
+    if (inChat && id !== next) useModel(editing.name, next);
   }
-  function saveTags(list) { setProviderField("tags", list); }
   // Model lists fetched with "Fetch list" (GET /models), per provider name; a cache, not a setting.
   property var catalogs: ({})
   property FileView catalogFile: FileView {

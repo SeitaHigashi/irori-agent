@@ -192,7 +192,7 @@ Column {
             }
           }
           Input {
-            width: 140; height: 24; placeholder: "Add a tag, then Enter"
+            width: 170; height: 24; placeholder: "Add a tag, then Enter"
             onEntered: v => {   // a typed tag that is in the list picks it there
               const tp = tb.tp, saved = root.st.editing.tags ?? [], words = Tags.typed(v);
               if (!words.length) return;
@@ -268,13 +268,12 @@ Column {
   property string modelQuery: ""
   property bool onOnly: false
   property string tagOpen: ""   // the model whose tags are open below its row
-  // `saved` (optional): the provider's new list of typed tags. One call for both: each save rebuilds the caller's row.
+  // `saved` (optional): the provider's new list of typed tags
   function setTags(id, listed, yours, saved) {
-    if (saved) st.saveTags(saved);
-    const next = Tags.join(Tags.split(id).base, listed, yours);
-    if (next !== id && st.isOn(next)) return;
+    let next = Tags.join(Tags.split(id).base, listed, yours);
+    if (st.isOn(next)) next = id;
     tagOpen = next;   // before the list is rebuilt, so the box stays open
-    st.retag(id, next);
+    st.retag(id, next, saved);
   }
   readonly property var rows: root.st ? root.st.modelRows(modelQuery, onOnly) : []
   readonly property int shownMax: 60   // a long list (OpenRouter has hundreds) only draws the first rows
@@ -354,17 +353,17 @@ Column {
               width: parent.width; height: 30
               Switch2 { anchors.verticalCenter: parent.verticalCenter; scale: 0.75; transformOrigin: Item.Left; on: mr.on; onToggled: root.st.setModelOn(mr.modelData, !mr.on) }
               Text { x: 40; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 40 - (mr.on ? mbtns.width + 6 : 0); elide: Text.ElideMiddle
-                text: mr.on ? mr.tp.base : mr.modelData; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: mr.on ? root.t.fg : root.t.fgDim }
+                text: mr.tp?.base ?? mr.modelData; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: mr.on ? root.t.fg : root.t.fgDim }
               Row {
                 id: mbtns
                 visible: mr.on
                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
                 Btn {   // the id's tags: click to pick
-                  readonly property string tags: mr.on ? mr.modelData.slice(mr.tp.base.length) : ""
+                  readonly property string tags: mr.tp ? mr.modelData.slice(mr.tp.base.length) : ""
                   width: Math.min(150, tagm.width + 20)
                   text: (tags || "Tag") + (mr.open ? " ▴" : " ▾")
                   onClicked: root.tagOpen = mr.open ? "" : mr.modelData
-                  TextMetrics { id: tagm; font.family: root.t.font; font.pixelSize: root.t.textXs; text: (mr.on && mr.modelData.slice(mr.tp.base.length) || "Tag") + " ▾" }
+                  TextMetrics { id: tagm; font.family: root.t.font; font.pixelSize: root.t.textXs; text: (mr.tp && mr.modelData.slice(mr.tp.base.length) || "Tag") + " ▾" }
                 }
                 Btn {   // reasoning effort: click to step through
                   visible: steps.length > 0
