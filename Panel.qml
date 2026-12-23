@@ -81,10 +81,11 @@ Column {
     id: b
     property string label
     property bool primary: false
+    property real maxWidth: 10000
     signal clicked()
-    width: bl.implicitWidth + 24; height: 30; radius: 9
+    width: Math.min(bl.implicitWidth + 24, maxWidth); height: 30; radius: 9
     color: primary ? root.t.accent : bm.containsMouse ? root.ink(0.09) : root.ink(0.06)
-    Text { id: bl; anchors.centerIn: parent; text: b.label; font.family: root.t.font; font.pixelSize: root.t.textSm
+    Text { id: bl; anchors.centerIn: parent; width: Math.min(implicitWidth, b.width - 24); elide: Text.ElideMiddle; text: b.label; font.family: root.t.font; font.pixelSize: root.t.textSm
       color: b.primary ? root.t.onAccent : root.t.fg }
     MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked() }
   }
@@ -644,7 +645,7 @@ Column {
         width: parent.width; spacing: 8
         Btn { label: ask.apply || ask.file ? "Apply (Enter)" : ask.web ? "Open (Enter)" : "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
         Btn { visible: (ask.sh?.remember ?? []).length > 0; label: "Always allow " + (ask.sh?.remember ?? []).join(", "); onClicked: root.st.approveAlways() }
-        Btn { visible: !!ask.web?.site; label: "Always allow " + (ask.web?.site ?? ""); onClicked: root.st.approveSite() }
+        Btn { visible: !!ask.web?.site; maxWidth: ask.width; label: "Always allow " + (ask.web?.site ?? ""); onClicked: root.st.approveSite() }
         Btn { label: ask.apply || ask.file ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.st.approve(false) }
       }
     }
