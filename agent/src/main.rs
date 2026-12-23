@@ -12,6 +12,7 @@ mod highlight;
 mod judge;
 mod proto;
 mod shell;
+mod sites;
 mod sources;
 mod store;
 mod tools;
@@ -26,7 +27,7 @@ use async_trait::async_trait;
 use gotoku::agent::{run, EndReason, Hooks, LoopConfig, NUDGE};
 use gotoku::context::LATE_RESULTS;
 use gotoku::memory::{MemoryScope, MemoryStore};
-use gotoku::tool::Toolbox;
+use gotoku::tool::{Tool, Toolbox};
 use gotoku::web::{search_service, SearchService, Web};
 use gotoku::{Content, Delta, Llm, Message, OpenAiLlm, Part, ToolCall};
 use serde::Deserialize;
@@ -84,6 +85,8 @@ struct Config {
     scratch_mb: u64,
     /// Programs run_shell runs without asking; None = shell::PRESET.
     shell_allow: Option<Vec<String>>,
+    /// Sites web_fetch opens without asking after the conversation read from this PC (see sites.rs).
+    web_allow: Vec<String>,
     /// Auto-approval by a judge model (off unless set).
     judge: judge::JudgeConfig,
 }
@@ -111,6 +114,7 @@ impl Default for Config {
             files: None,
             scratch_mb: 256,
             shell_allow: None,
+            web_allow: Vec::new(),
             judge: Default::default(),
         }
     }
@@ -505,7 +509,15 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     };
     let with_files = cfg.files.unwrap_or(cfg.shell);
     let own = {
-        let mut v = gotoku::web::tools(Arc::new(Web::with_search(cfg.search(), USER_AGENT)?));
+        let web = Arc::new(Web::with_search(cfg.search(), USER_AGENT)?);
+        io.sites.add(cfg.web_allow.iter().cloned());
+        let mut v: Vec<Box<dyn Tool<Turn>>> = gotoku::web::tools(Arc::clone(&web))
+            .into_iter()
+            .map(|tool| match tool.name().as_str() {
+                "web_fetch" => Box::new(sites::Fetch { tool, web: Arc::clone(&web), read: Arc::clone(&read), io: io.clone() }) as Box<dyn Tool<Turn>>,
+                _ => tool,
+            })
+            .collect();
         v.extend(gotoku::memory::tools(MemoryScope {
             store: mem,
             visible: scope.clone(),
@@ -521,7 +533,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             let max = if code_mode { files::READ_IN_CODE } else { files::READ_DIRECT };
             v.extend(files::Files::new(io.clone(), shell::Judge::new(cfg.shell_allow.clone()), work.judge.clone(), Some(shell::Scratch::new(&conv, cfg.scratch_mb)), max).tools());
         }
-        v.into_iter().map(|t| sources::guard(t, &read)).collect::<Vec<_>>()
+        v
     };
     let mut sys = system_prompt(cfg, now, memories);
     if with_files {

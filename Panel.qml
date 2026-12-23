@@ -81,10 +81,11 @@ Column {
     id: b
     property string label
     property bool primary: false
+    property real maxWidth: 10000
     signal clicked()
-    width: bl.implicitWidth + 24; height: 30; radius: 9
+    width: Math.min(bl.implicitWidth + 24, maxWidth); height: 30; radius: 9
     color: primary ? root.t.accent : bm.containsMouse ? root.ink(0.09) : root.ink(0.06)
-    Text { id: bl; anchors.centerIn: parent; text: b.label; font.family: root.t.font; font.pixelSize: root.t.textSm
+    Text { id: bl; anchors.centerIn: parent; width: Math.min(implicitWidth, b.width - 24); elide: Text.ElideMiddle; text: b.label; font.family: root.t.font; font.pixelSize: root.t.textSm
       color: b.primary ? root.t.onAccent : root.t.fg }
     MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked() }
   }
@@ -605,14 +606,16 @@ Column {
       readonly property var sh: root.st?.approval?.shell ?? null
       readonly property var apply: ask.sh?.apply ?? null
       readonly property var file: root.st?.approval?.file ?? null
+      readonly property var web: root.st?.approval?.web ?? null
       readonly property string fileName: String(file?.path ?? "").split("/").pop()
       readonly property int total: (root.st?.approvalsDone ?? 0) + (root.st?.approvals.length ?? 0)
       Text { width: ask.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText   // a file name may hold markup
-        text: (ask.total > 1 ? (root.st.approvalsDone + 1) + " of " + ask.total + " · " : "") + (ask.file ? (ask.file.created ? "Create " : "Apply changes to ") + ask.fileName + "?" : ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : "Run this?"); font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
+        text: (ask.total > 1 ? (root.st.approvalsDone + 1) + " of " + ask.total + " · " : "") + (ask.file ? (ask.file.created ? "Create " : "Apply changes to ") + ask.fileName + "?" : ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : ask.web ? "Open this page?" : "Run this?"); font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
       Small { color: root.t.fg; font.family: root.t.mono
         wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
         text: ask.file ? ask.file.path + "   +" + ask.file.added + (ask.file.removed ? " −" + ask.file.removed : "")
-          : ask.sh ? root.st.approval.command : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
+          : ask.sh ? root.st.approval.command : ask.web ? ask.web.url : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
+      Small { visible: !!ask.web; color: root.t.fgDim; text: "This chat has read from your PC. The address can carry what it read to this site." }
       Small { visible: !!ask.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
       Small { visible: !!ask.file?.settings; color: root.warn; text: "irori's own settings: this can change what the AI may do without asking." }
       Loader { active: !!ask.file; visible: active; width: ask.width
@@ -638,10 +641,11 @@ Column {
             + (j.reason ? ". \"" + j.reason + "\"" : "") }
       Small { visible: (ask.sh?.writes ?? []).length > 0; color: root.t.fg
         text: "Changes files or the system: " + (ask.sh?.writes ?? []).join(", ") }
-      Row {
-        spacing: 8
-        Btn { label: ask.apply || ask.file ? "Apply (Enter)" : "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
+      Flow {   // a long site name wraps
+        width: parent.width; spacing: 8
+        Btn { label: ask.apply || ask.file ? "Apply (Enter)" : ask.web ? "Open (Enter)" : "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
         Btn { visible: (ask.sh?.remember ?? []).length > 0; label: "Always allow " + (ask.sh?.remember ?? []).join(", "); onClicked: root.st.approveAlways() }
+        Btn { visible: !!ask.web?.site; maxWidth: ask.width; label: "Always allow " + (ask.web?.site ?? ""); onClicked: root.st.approveSite() }
         Btn { label: ask.apply || ask.file ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.st.approve(false) }
       }
     }
