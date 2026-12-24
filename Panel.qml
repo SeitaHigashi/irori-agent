@@ -19,7 +19,7 @@ Column {
   function ink(a) { return t.ink ? t.ink(a) : Qt.rgba(0, 0, 0, a); }
   readonly property color card: t.card ?? "white"
   readonly property color warn: t.danger ?? "#B03A2E"
-  property string view: "chat"     // chat | history | settings
+  property string view: "chat"     // chat | history
   property bool profMenu: false    // the model list above the bottom row
   // Chat text size: one of irori's type-scale steps (Settings > 表示 > 文字サイズ); notes and tool
   // details go one step smaller.
@@ -178,14 +178,14 @@ Column {
       elide: Text.ElideRight
       font.family: root.t.font; font.pixelSize: root.t.textMd; font.weight: Font.DemiBold
       color: root.t.fg
-      text: root.view === "history" ? "History" : root.view === "settings" ? "AI · Settings"
+      text: root.view === "history" ? "History"
         : (root.st?.items.find(it => it.kind === "user")?.text.split("\n")[0] || "New chat")
     }
     IconBtn { visible: root.view === "chat" && (root.st?.items.length ?? 0) > 0; code: 0xF018F; tip: "Copy all as Markdown (Ctrl+Shift+Y)"; onClicked: root.st.copyAll() }   // content-copy
     IconBtn { visible: root.view === "chat" && (root.st?.items.length ?? 0) > 0; code: 0xF0193; tip: "Save as Markdown (Ctrl+S)"; onClicked: root.st.saveAll() }           // content-save
     IconBtn { code: 0xF0415; tip: "New chat (Ctrl+N)"; onClicked: { root.st.newConversation(); root.view = "chat"; } }  // plus
     IconBtn { visible: !root.stage; code: 0xF02DA; on: root.view === "history"; tip: "History (Ctrl+O)"; onClicked: root.toggleView("history") }   // history
-    IconBtn { code: 0xF0493; on: root.view === "settings"; tip: "Settings"; onClicked: root.toggleView("settings") }          // cog
+    IconBtn { code: 0xF0493; tip: "Settings"; onClicked: root.api.openSettings() }          // cog
   }
   function toggleView(v) {
     view = view === v ? "chat" : v;
@@ -867,7 +867,7 @@ Column {
         color: sma.containsMouse ? root.ink(0.05) : "transparent"
         Small { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; text: "Open settings…" }
         MouseArea { id: sma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-          onClicked: { root.profMenu = false; root.view = "settings"; } }
+          onClicked: { root.profMenu = false; root.api.openSettings(); } }
       }
     }
   }
@@ -959,14 +959,5 @@ Column {
     width: parent.width
     height: 520
     onPicked: { root.view = "chat"; input.forceActiveFocus(); }
-  }
-
-  // ---- settings ----
-  Loader {
-    active: root.view === "settings"
-    visible: active
-    width: parent.width
-    source: "Settings.qml"
-    onLoaded: { item.api = root.api; }
   }
 }
