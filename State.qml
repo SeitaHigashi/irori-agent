@@ -337,7 +337,9 @@ QtObject {
   property var pending: null         // the request waiting for the key lookup
   property string errText: ""
 
-  function push(item) { items = items.concat([item]); return items.length - 1; }
+  property int uids: 0
+  function tagged(item) { item.uid = ++uids; return item; }   // names the row for the panel, so it is updated, not rebuilt
+  function push(item) { tagged(item); items = items.concat([item]); return items.length - 1; }
   function rowOf(id) {   // the newest one: call ids can come again in a later turn
     for (let i = items.length - 1; i >= 0; i--) if (items[i].kind === "tool" && items[i].id === id) return i;
     return -1;
@@ -347,7 +349,7 @@ QtObject {
     let at = rowOf(item.of) + 1;
     if (at <= 0) at = items.length;
     while (at < items.length && items[at].of === item.of) at++;
-    items = items.slice(0, at).concat([item], items.slice(at));
+    items = items.slice(0, at).concat([tagged(item)], items.slice(at));
     if (streamAt >= at) streamAt++;
     if (thinkAt >= at) thinkAt++;
     if (planAt >= at) planAt++;
@@ -604,6 +606,7 @@ QtObject {
   property var shotFail: null
   property string shotWhat: ""
   property bool reopen: false
+  property var kept: null            // open cards and scroll position, for the panel that comes back after a screenshot
   function capture(what, done, fail) {
     if (shot.running || shotInfo.running) { fail("busy"); return; }
     shotWhat = what; shotDone = done; shotFail = fail;
@@ -696,7 +699,7 @@ QtObject {
         if (!j?.items) return;
         s.flushReveal(); s.revealAt = -1; s.revealFull = ""; s.planAt = -1;
         s.conversation = j.conversation;
-        s.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done"));
+        s.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done")).map(s.tagged);
         s.tokens = 0;
       }
     }
