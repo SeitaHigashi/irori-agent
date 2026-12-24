@@ -591,11 +591,16 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let ctx_tokens = if cfg.context_tokens > 0 {
         Some(cfg.context_tokens)
     } else {
-        let t = text.context_window().await;
-        let v = match &vision {
-            Some(v) => v.context_window().await,
-            None => None,
+        let window = async |model: &str| {
+            for id in untagged(model) {
+                if let Some(n) = make(id, true).ok()?.context_window().await {
+                    return Some(n);
+                }
+            }
+            None
         };
+        let t = window(&cfg.model).await;
+        let v = if has_vision { window(&cfg.vision_model).await } else { None };
         t.into_iter().chain(v).min()
     };
     let llm = Models {
@@ -810,6 +815,11 @@ async fn main_inner() -> Result<()> {
     }
 }
 
+/// The id, then the id with its last `:tag`s dropped: servers list `m:free` but not `m:free:nitro`.
+fn untagged(id: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(id), |m| m.rsplit_once(':').map(|(base, _)| base))
+}
+
 /// Decision models (typed answers on /systemone, no chat): OpenRouter and llama-swap (v262+) list
 /// them with `architecture.output_modalities` holding "decisions".
 fn decision_ids(models: &[Value]) -> Vec<&str> {
@@ -861,6 +871,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tags_are_dropped_from_the_end() {
+        assert_eq!(untagged("a/m:free:nitro").collect::<Vec<_>>(), ["a/m:free:nitro", "a/m:free", "a/m"]);
+        assert_eq!(untagged("a/m").collect::<Vec<_>>(), ["a/m"]);
+    }
 
     #[test]
     fn a_stopped_turn_answers_its_open_calls() {

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "Tags.js" as Tags
 
 // The AI panel's settings page (the gear). Text rows save on Enter or when the field loses focus.
 // The API key is optional (local llama.cpp needs none) and goes to the Secret Service, per base URL.
@@ -27,7 +28,7 @@ Column {
     width: 70; height: 26; radius: 7
     opacity: enabled ? 1 : 0.45
     color: primary && enabled ? root.t.accent : bma.containsMouse && enabled ? root.ink(0.1) : root.ink(0.06)
-    Text { anchors.centerIn: parent; text: bt.text; font.family: root.t.font; font.pixelSize: root.t.textXs
+    Text { anchors.centerIn: parent; width: Math.min(implicitWidth, bt.width - 8); elide: Text.ElideRight; text: bt.text; font.family: root.t.font; font.pixelSize: root.t.textXs
       color: bt.primary && bt.enabled ? (root.t.onAccent ?? "white") : root.t.fg }
     MouseArea { id: bma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (bt.enabled) bt.clicked() }
   }
@@ -118,6 +119,99 @@ Column {
       font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
     MouseArea { id: jia; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ji.picked() }
   }
+  // A model's tags: "Listed" from the fetched list (one), "Yours" typed (any number, offered on every model of the provider)
+  component TagChip: Rectangle {
+    id: tc
+    property string text
+    property bool on
+    property bool removable
+    property bool can: true   // false: picking it would give an id that is on already
+    signal picked()
+    signal removed()
+    width: Math.min(tcRow.width + 16, 300); height: 24; radius: 7; clip: true
+    opacity: can ? 1 : 0.45
+    color: on ? root.t.accent : tca.containsMouse ? root.ink(0.08) : (root.t.card ?? "white")
+    border.color: on ? "transparent" : root.ink(0.1)
+    readonly property color fg: on ? (root.t.onAccent ?? "white") : root.t.fg
+    MouseArea { id: tca; anchors.fill: parent; enabled: tc.can; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: tc.picked() }
+    Row {
+      id: tcRow
+      x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6
+      Value { text: tc.text; color: tc.fg }
+      Text { visible: tc.removable; anchors.verticalCenter: parent.verticalCenter; text: "×"; font.family: root.t.font; font.pixelSize: root.t.textSm; color: tc.fg
+        MouseArea { anchors.fill: parent; anchors.margins: -5; cursorShape: Qt.PointingHandCursor; onClicked: tc.removed() } }
+    }
+  }
+  component TagLabel: Text {
+    width: 48; height: 24; verticalAlignment: Text.AlignVCenter
+    font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim
+  }
+  component TagBox: Rectangle {
+    id: tb
+    property string modelId
+    property var tp   // Tags.parts(modelId)
+    function free(listed, yours) { const n = Tags.join(tp.base, listed, yours); return n === modelId || !root.st.isOn(n); }   // else that id is on already
+    function toggled(tag) { return tp.yours.includes(tag) ? tp.yours.filter(y => y !== tag) : tp.yours.concat([tag]); }
+    width: parent?.width ?? 0; height: tbCol.height + 16; radius: 8
+    color: root.ink(0.04)
+    Column {
+      id: tbCol
+      x: 10; y: 8; width: parent.width - 20; spacing: 6
+      Row {
+        visible: tb.tp.options.some(o => o)
+        width: parent.width
+        TagLabel { text: "Listed" }
+        Flow {
+          width: parent.width - 48; spacing: 5
+          Repeater {
+            model: tb.tp.options
+            TagChip {
+              required property string modelData
+              text: modelData ? ":" + modelData : "none"; on: tb.tp.listed === modelData
+              can: tb.free(modelData, tb.tp.yours)
+              onPicked: root.setTags(tb.modelId, modelData, tb.tp.yours)
+            }
+          }
+        }
+      }
+      Row {
+        width: parent.width
+        TagLabel { text: "Yours" }
+        Flow {
+          width: parent.width - 48; spacing: 5
+          Repeater {
+            model: root.st.tagChoices(tb.modelId)
+            TagChip {
+              required property string modelData
+              text: ":" + modelData; on: tb.tp.yours.includes(modelData); removable: can || !on
+              can: tb.free(tb.tp.listed, tb.toggled(modelData))
+              onPicked: root.setTags(tb.modelId, tb.tp.listed, tb.toggled(modelData))
+              onRemoved: {   // no longer offered, and off this model; other models keep it
+                const tag = modelData;
+                root.setTags(tb.modelId, tb.tp.listed, tb.tp.yours.filter(y => y !== tag), (root.st.editing.tags ?? []).filter(x => x !== tag));
+              }
+            }
+          }
+          Input {
+            width: 170; height: 24; placeholder: "Add a tag, then Enter"
+            onEntered: v => {   // a typed tag that is in the list picks it there
+              const tp = tb.tp, saved = root.st.editing.tags ?? [], words = Tags.typed(v);
+              if (!words.length) return;
+              const add = words.filter((x, i) => words.indexOf(x) === i && !tp.options.includes(x));
+              clear();
+              root.setTags(tb.modelId, words.find(x => tp.options.includes(x)) ?? tp.listed, tp.yours.concat(add.filter(x => !tp.yours.includes(x))),
+                saved.concat(add.filter(x => !saved.includes(x))));
+            }
+          }
+        }
+      }
+      Row {
+        width: parent.width
+        TagLabel { text: "Sends" }
+        Value { anchors.verticalCenter: undefined; width: parent.width - 48; height: Math.max(24, implicitHeight); verticalAlignment: Text.AlignVCenter; wrapMode: Text.WrapAnywhere; text: tb.modelId }
+      }
+    }
+  }
   component Section: Text {
     topPadding: 8
     font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; font.letterSpacing: 0.6
@@ -174,6 +268,14 @@ Column {
   property bool more: false
   property string modelQuery: ""
   property bool onOnly: false
+  property string tagOpen: ""   // the model whose tags are open below its row
+  // `saved` (optional): the provider's new list of typed tags
+  function setTags(id, listed, yours, saved) {
+    let next = Tags.join(Tags.split(id).base, listed, yours);
+    if (st.isOn(next)) next = id;
+    tagOpen = next;   // before the list is rebuilt, so the box stays open
+    st.retag(id, next, saved);
+  }
   readonly property var rows: root.st ? root.st.modelRows(modelQuery, onOnly) : []
   readonly property int shownMax: 60   // a long list (OpenRouter has hundreds) only draws the first rows
   Column {
@@ -233,29 +335,47 @@ Column {
       onEntered: v => { if (v.trim() && root.rows.length === 0) { root.st.setModelOn(v, true); clear(); } }
     }
     Scroll {
-      width: parent.width; height: root.more ? 90 : 240
+      width: parent.width; height: root.more ? 90 : root.st?.isOn(root.tagOpen) ? 300 : 240
       contentHeight: mlist.implicitHeight
       Column {
         id: mlist
         width: parent.width
         Repeater {
           model: root.rows.slice(0, root.shownMax)
-          Item {
+          Column {
             id: mr
             required property string modelData
             readonly property bool on: root.st.isOn(modelData)
+            readonly property bool open: on && root.tagOpen === modelData
+            readonly property var tp: on ? root.st.tagParts(modelData) : null
             readonly property string eff: (root.st.editing.models ?? []).find(m => m.id === modelData)?.effort ?? "low"
-            width: mlist.width; height: 30
-            Switch2 { anchors.verticalCenter: parent.verticalCenter; scale: 0.75; transformOrigin: Item.Left; on: mr.on; onToggled: root.st.setModelOn(mr.modelData, !mr.on) }
-            Text { x: 40; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 40 - 80; elide: Text.ElideMiddle
-              text: mr.modelData; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: mr.on ? root.t.fg : root.t.fgDim }
-            Btn {   // reasoning effort: click to step through
-              visible: mr.on && steps.length > 0
-              anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: 74
-              readonly property var steps: root.st.effortSteps(mr.modelData)   // from the provider's /models when it says
-              text: (mr.eff || "effort off") + (steps.length > 1 ? " ▾" : "")
-              onClicked: root.st.setModelEffort(mr.modelData, steps[(steps.indexOf(mr.eff) + 1) % steps.length])
+            width: mlist.width
+            Item {
+              width: parent.width; height: 30
+              Switch2 { anchors.verticalCenter: parent.verticalCenter; scale: 0.75; transformOrigin: Item.Left; on: mr.on; onToggled: root.st.setModelOn(mr.modelData, !mr.on) }
+              Text { x: 40; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 40 - (mr.on ? mbtns.width + 6 : 0); elide: Text.ElideMiddle
+                text: mr.tp?.base ?? mr.modelData; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: mr.on ? root.t.fg : root.t.fgDim }
+              Row {
+                id: mbtns
+                visible: mr.on
+                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
+                Btn {   // the id's tags: click to pick
+                  readonly property string tags: mr.tp ? mr.modelData.slice(mr.tp.base.length) : ""
+                  width: Math.min(150, tagm.width + 20)
+                  text: (tags || "Tag") + (mr.open ? " ▴" : " ▾")
+                  onClicked: root.tagOpen = mr.open ? "" : mr.modelData
+                  TextMetrics { id: tagm; font.family: root.t.font; font.pixelSize: root.t.textXs; text: (mr.tp && mr.modelData.slice(mr.tp.base.length) || "Tag") + " ▾" }
+                }
+                Btn {   // reasoning effort: click to step through
+                  visible: steps.length > 0
+                  width: 74
+                  readonly property var steps: root.st.effortSteps(mr.modelData)   // from the provider's /models when it says
+                  text: (mr.eff || "effort off") + (steps.length > 1 ? " ▾" : "")
+                  onClicked: root.st.setModelEffort(mr.modelData, steps[(steps.indexOf(mr.eff) + 1) % steps.length])
+                }
+              }
             }
+            Loader { active: mr.open; visible: active; width: parent.width; sourceComponent: TagBox { modelId: mr.modelData; tp: mr.tp } }
           }
         }
         Text {

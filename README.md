@@ -116,7 +116,10 @@ Providers and models: a provider is a named endpoint + key + vision model (setti
 models switched on for chat, each with its reasoning effort. In the panel's settings, *Fetch list* reads the
 provider's `GET /models` (cached in `~/.cache/irori/ai-models.json`); every model starts off, and the list is
 searchable. The chip under the input lists the switched-on models of all providers, flat (`current` remembers the
-choice); Ctrl+P steps to the next. Older `profiles` (or the flat `baseUrl` / `model` keys) read as one provider each.
+choice); Ctrl+P steps to the next. A model id may carry tags, `model:tag` (OpenRouter
+`:free` / `:nitro`, Hugging Face `:cheapest`, Ollama versions): the *Tag* button on a switched-on model picks one from
+the fetched list and any number of your own (typed once, kept in the provider's `tags`). irori only appends them to the
+id; what they mean, and which go together, is up to the server. Older `profiles` (or the flat `baseUrl` / `model` keys) read as one provider each.
 
 Auto approval (off by default; settings `autoApprove`, chip "Auto" / Ctrl+A in the panel): a call that would show a
 confirm card first goes to a judge model (`judgeModel`): a decision model only, i.e. one whose `/models` entry has
