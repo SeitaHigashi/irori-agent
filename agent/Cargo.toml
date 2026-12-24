@@ -9,7 +9,7 @@ license = "MIT"
 anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-gotoku = { git = "https://github.com/SeitaHigashi/gotoku", features = ["web", "memory"] }
+gotoku = { git = "https://github.com/SeitaHigashi/gotoku", branch = "claude/project-thread-lu54sk", features = ["web", "memory"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rquickjs = "0.9"
 rusqlite = { version = "0.37", features = ["bundled"] }

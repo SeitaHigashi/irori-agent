@@ -849,7 +849,7 @@ QtObject {
     onExited: {
       let j = null;
       try { j = JSON.parse(searchOut.text); } catch (x) {}
-      s.searchStatus = j ? "Works · " + j.results + " results"
+      s.searchStatus = j ? "Works · " + j.results + " results" + (j.descriptions_only ? ", no page text" : "")
         : searchErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 140) || "Failed";
     }
   }

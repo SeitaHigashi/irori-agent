@@ -142,7 +142,8 @@ Service, per base URL), or `secret-tool store --label="irori AI" service irori-a
 Web search: Settings > Tools > *Web search* picks the service (`searchService`: `off` or `brave`) and saves its key
 (Secret Service, `url https://api.search.brave.com`; `~/.config/irori/search-key-brave` without one). Without a key the
 model gets no `web_search`. Brave's LLM Context returns the matching passages of each page (6,000 chars per search), so the
-model opens fewer pages with `web_fetch`. To add a service: implement `SearchService` in gotoku's `web.rs`, give it an id in
+model opens fewer pages with `web_fetch`; a key without LLM Context gets Web Search's short descriptions instead (*Check now* says
+"no page text"). To add a service: implement `SearchService` in gotoku's `web.rs`, give it an id in
 `search_service`, and add a row to `searchServices` in `State.qml`.
 
 Bottom island: the expand button above the panel moves the chat to irori's bottom island (half the screen, or all of it),

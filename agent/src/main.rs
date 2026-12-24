@@ -809,7 +809,7 @@ async fn main_inner() -> Result<()> {
         "search-test" => {
             let web = Web::with_search(cli_config(&args)?.search(), USER_AGENT)?;
             let r = web.search("Hyprland", 5).await?;
-            print(&json!({"results": r["results"].as_array().map_or(0, Vec::len)}));
+            print(&json!({"results": r["results"].as_array().map_or(0, Vec::len), "descriptions_only": !r["note"].is_null()}));
             Ok(())
         }
         _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models | judge-test | search-test | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
