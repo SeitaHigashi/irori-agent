@@ -125,7 +125,7 @@ Column {
   property var openGroups: ({})   // group uid -> expanded
   property var openTools: ({})    // tool row uid -> its detail card is open
   function flip(map, uid) { const o = Object.assign({}, map); o[uid] = !o[uid]; return o; }
-  function toggleTool(uid) { openTools = flip(openTools, uid); flick.anchor = uid; if (openTools[uid]) flick.follow = false; }
+  function toggleTool(uid) { openTools = flip(openTools, uid); flick.anchor = uid; if (openTools[uid]) { flick.follow = false; flick.openedAt = Date.now(); } }
   function toggleGroup(uid) { openGroups = flip(openGroups, uid); flick.anchor = 0; if (openGroups[uid]) flick.follow = false; }
   readonly property int firstUid: st?.items[0]?.uid ?? 0
   onFirstUidChanged: flick.latest()   // another conversation
@@ -214,12 +214,13 @@ Column {
     // Follow the stream only from the bottom and with no detail card open; otherwise the view stays where it is
     // (design doc "詳細を見ている間は動かさない").
     property bool follow: true
-    property bool own: false       // contentY is being set here, not by the user
+    property real goal: Infinity   // the end when the user began to scroll: reaching it is enough while the text still grows
     property real backTo: -1       // where to return to once the content is laid out again
     property int anchor: 0         // the tool row last clicked: it keeps its place when rows above it come and go
     readonly property int cards: (root.st?.items ?? []).filter(it => root.openTools[it.uid]).length
     function atEnd() { return contentY >= contentHeight - height - 1; }
-    function moveTo(y) { own = true; contentY = Math.max(0, y); own = false; }
+    function moveTo(y) { contentY = Math.max(0, y); }
+    function track() { backTo = -1; follow = !cards && (atEnd() || contentY >= goal - 1); }
     function latest() { follow = true; backTo = -1; settle(); }
     function settle() {
       if (follow) moveTo(contentHeight - height);
@@ -227,9 +228,13 @@ Column {
       else if (!cards && atEnd()) follow = true;
     }
     function shift(from, to, h) { if (!follow && backTo < 0 && from < contentY + height && from + h > contentY) moveTo(contentY + to - from); }
+    property real openedAt: 0
+    function show(y, h) { if (Date.now() - openedAt < 300 && y + h > contentY + height) moveTo(Math.min(y, y + h - height)); }   // a card just opened at the bottom
     onContentHeightChanged: settle()
     onHeightChanged: settle()
-    onContentYChanged: if (!own) { backTo = -1; follow = !cards && atEnd(); }
+    onMovementStarted: goal = contentHeight - height
+    onContentYChanged: if (moving) track()   // Flickable corrects contentY by itself too
+    onMovementEnded: { track(); goal = Infinity; settle(); }
 
     Btn {
       z: 1
@@ -326,16 +331,24 @@ Column {
   }
   Component {
     id: mdC
-    Text {
+    Column {
+      id: md
       readonly property var seg: parent?.seg ?? ({ text: "" })
       width: parent?.width ?? 0
-      rightPadding: 16
-      wrapMode: Text.Wrap
-      textFormat: Text.MarkdownText
-      // a single newline is a line break here, not a space (models write "five lines" with plain newlines)
-      text: seg.text.replace(/([^\n])\n(?!\n)/g, "$1  \n")
-      font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
-      onLinkActivated: link => Qt.openUrlExternally(link)
+      Repeater {   // a new Text for each change: Qt drops the space between paragraphs when Markdown is set a second time
+        // a single newline is a line break here, not a space (models write "five lines" with plain newlines)
+        model: [md.seg.text.replace(/([^\n])\n(?!\n)/g, "$1  \n")]
+        Text {
+          required property string modelData
+          width: md.width
+          rightPadding: 16
+          wrapMode: Text.Wrap
+          textFormat: Text.MarkdownText
+          text: modelData
+          font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
+          onLinkActivated: link => Qt.openUrlExternally(link)
+        }
+      }
     }
   }
   Component {
@@ -397,6 +410,9 @@ Column {
       readonly property var it: parent?.it ?? ({})
       readonly property var rows: it.rows ?? []
       readonly property bool open: rows.length < 2 || !!root.openGroups[it.uid]
+      property var held: []   // what was shown when a card opened: it stays, so nothing moves above the card
+      readonly property bool hasCard: rows.some(r => root.openTools[r.uid])
+      onHasCardChanged: held = hasCard ? [...shownRows.values] : []
       readonly property real rowY: parent?.parent?.y ?? 0
       readonly property int inner: rows.filter(r => r.sub).length
       readonly property int failed: rows.filter(r => r.ok === false || r.why?.by === "declined").length
@@ -426,8 +442,9 @@ Column {
       }
       Repeater {
         model: ScriptModel {   // closed: the last two, open calls and cards, and the programs of the shown ones
+          id: shownRows
           values: {
-            const shown = grp.rows.filter((r, i) => grp.open || i >= grp.rows.length - 2 || r.ok === undefined || root.openTools[r.uid]);
+            const shown = grp.rows.filter((r, i) => grp.open || i >= grp.rows.length - 2 || r.ok === undefined || root.openTools[r.uid] || grp.held.includes(r.uid));
             return grp.rows.filter(r => shown.includes(r) || shown.some(o => o.of && o.of === r.id)).map(r => r.uid);
           }
         }
@@ -452,6 +469,7 @@ Column {
       readonly property real place: parent?.place ?? 0
       property real lastPlace: 0
       onPlaceChanged: { if (flick.anchor === it.uid) flick.shift(lastPlace, place, height); lastPlace = place; }
+      onHeightChanged: if (open && flick.anchor === it.uid) flick.show(place, height)
       readonly property var names: ({ look_screen: "Looked at the screen", run_code: "Ran code", irori__windows: "Read the window list", irori__clipboard_read: "Read the clipboard",
         irori__now_playing: "Checked what is playing", irori__status: "Checked the desktop state", irori__volume_set: "Changed the volume",
         active_window: "Checked the active window", list_windows: "Read the window list",
@@ -654,7 +672,7 @@ Column {
       readonly property var it: parent?.it ?? ({})
       width: parent?.width ?? 0
       wrapMode: Text.Wrap
-      text: it.text
+      text: it.text ?? ""
       font.family: root.t.font; font.pixelSize: root.small
       color: it.kind === "error" ? root.warn : root.t.fgDim
     }
