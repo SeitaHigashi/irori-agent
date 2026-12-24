@@ -417,7 +417,8 @@ Column {
       readonly property real rowY: parent?.parent?.y ?? 0
       readonly property int inner: rows.filter(r => r.sub).length
       readonly property int failed: rows.filter(r => r.ok === false || r.why?.by === "declined").length
-      readonly property int waiting: rows.filter(r => r.ok === undefined && (r.phase === "asking" || r.phase === "queued")).length
+      // not finished: at a card, queued or running; a program counts only while none of its calls is open
+      readonly property int waiting: rows.filter(r => r.ok === undefined && !rows.some(o => o.of === r.id && o.ok === undefined)).length
       readonly property bool running: rows.some(r => r.ok === undefined)
       width: parent?.width ?? 0
       Item {
