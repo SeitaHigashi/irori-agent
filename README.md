@@ -89,12 +89,14 @@ when overlayfs isn't available. Writes can't be allowed for good; "Always allow"
 With *tool mode* "code" (or "auto" once the definitions pass the tool budget) the model gets one `run_code`
 tool instead: it writes JavaScript in which every tool is a function (`irori.volume_set({level: 40})`,
 `agent.web_fetch({url})`, `tools.search("words")`), so one round trip can look up, filter and act. The functions return
-Promises: `return {a: agent.web_fetch({url: A}), b: agent.web_fetch({url: B})}` runs both and hands over each result when it is
-there. The program comes back 1 s after the first result (`until: "all"`: when all are there); what is still open comes later as
+Promises and a call starts when it is made, so ordinary `await` / `Promise.all` code runs independent reads together;
+`return {a: agent.web_fetch({url: A}), b: agent.web_fetch({url: B})}` also hands over each result on its own. The program
+comes back when everything is there, or after 5 s (3 s when only a card is open) with what is ready; the rest comes later as
 above. Up to four reads run at once; calls that change something or need an OK run one at a time, in call order. A result used
 without `await` throws a message that says what to write. It runs in
 an embedded QuickJS with no file, network or process access (10 s of JS time, 32 MB, 20 tool calls, 4,000
-chars of output); `ask` tools still need the panel's OK. Tools are grouped by source (`agent/src/sources.rs`:
+chars of output). The system prompt lists the functions as one-line signatures while those fit the tool budget (own tools first,
+then `always` ones, then matches for the question) and the rest by name. `ask` tools still need the panel's OK. Tools are grouped by source (`agent/src/sources.rs`:
 irori-agent's own, irori's registry); a new source such as an MCP server only implements `ToolSource`.
 
 Nothing runs between turns. Closing the panel does not stop a turn; Esc in the panel kills it.
