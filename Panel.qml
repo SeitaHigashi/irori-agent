@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
+import Quickshell
 import Quickshell.Io
 import "Fences.js" as F
 
@@ -59,8 +60,18 @@ Column {
   width: 440
   spacing: 10
 
-  Component.onCompleted: { if (st) { st.views++; st.unread = false; input.text = st.draft; input.cursorPosition = input.length; } input.forceActiveFocus(); }
-  Component.onDestruction: if (st) st.views--
+  Component.onCompleted: { if (st) { st.views++; st.unread = false; input.text = st.draft; input.cursorPosition = input.length; restore(); } input.forceActiveFocus(); }
+  Component.onDestruction: if (st) {
+    if (st.reopen && !stage) st.kept = { tools: openTools, groups: openGroups, y: flick.follow ? -1 : flick.contentY };
+    st.views--;
+  }
+  function restore() {
+    const k = st.kept;
+    if (!k) return;
+    st.kept = null;
+    openTools = k.tools; openGroups = k.groups;
+    if (k.y >= 0) { flick.follow = false; flick.backTo = k.y; flick.settle(); }
+  }
 
   component Icon: Text {
     property int code
@@ -100,11 +111,24 @@ Column {
       const last = out[out.length - 1];
       if (it.kind !== "tool") out.push(it);
       else if (last?.kind === "tools") last.rows.push(it);
-      else out.push({ kind: "tools", rows: [it] });
+      else out.push({ kind: "tools", uid: "g" + it.uid, rows: [it] });
     }
     return out;
   }
-  property var openGroups: ({})   // first row id -> expanded; kept here because rows are rebuilt on every event
+  readonly property var blocks: grouped(st?.items ?? [])
+  readonly property var byUid: {
+    const m = {};
+    for (const it of st?.items ?? []) m[it.uid] = it;
+    for (const b of blocks) m[b.uid] = b;
+    return m;
+  }
+  property var openGroups: ({})   // group uid -> expanded
+  property var openTools: ({})    // tool row uid -> its detail card is open
+  function flip(map, uid) { const o = Object.assign({}, map); o[uid] = !o[uid]; return o; }
+  function toggleTool(uid) { openTools = flip(openTools, uid); flick.anchor = uid; if (openTools[uid]) flick.follow = false; }
+  function toggleGroup(uid) { openGroups = flip(openGroups, uid); flick.anchor = 0; if (openGroups[uid]) flick.follow = false; }
+  readonly property int firstUid: st?.items[0]?.uid ?? 0
+  onFirstUidChanged: flick.latest()   // another conversation
   component Small: Text {
     width: parent?.width ?? 0
     wrapMode: Text.Wrap
@@ -187,7 +211,35 @@ Column {
     clip: true
     contentHeight: msgs.implicitHeight
     boundsBehavior: Flickable.StopAtBounds
-    onContentHeightChanged: if (contentHeight > height) contentY = contentHeight - height   // follow the stream
+    // Follow the stream only from the bottom and with no detail card open; otherwise the view stays where it is
+    // (design doc "詳細を見ている間は動かさない").
+    property bool follow: true
+    property bool own: false       // contentY is being set here, not by the user
+    property real backTo: -1       // where to return to once the content is laid out again
+    property int anchor: 0         // the tool row last clicked: it keeps its place when rows above it come and go
+    readonly property int cards: (root.st?.items ?? []).filter(it => root.openTools[it.uid]).length
+    function atEnd() { return contentY >= contentHeight - height - 1; }
+    function moveTo(y) { own = true; contentY = Math.max(0, y); own = false; }
+    function latest() { follow = true; backTo = -1; settle(); }
+    function settle() {
+      if (follow) moveTo(contentHeight - height);
+      else if (backTo >= 0) { if (contentHeight - height >= backTo) { moveTo(backTo); backTo = -1; } }
+      else if (!cards && atEnd()) follow = true;
+    }
+    function shift(from, to, h) { if (!follow && backTo < 0 && from < contentY + height && from + h > contentY) moveTo(contentY + to - from); }
+    onContentHeightChanged: settle()
+    onHeightChanged: settle()
+    onContentYChanged: if (!own) { backTo = -1; follow = !cards && atEnd(); }
+
+    Btn {
+      z: 1
+      visible: !flick.follow && !flick.atEnd()
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: flick.contentY + flick.height - height - 8
+      radius: 15
+      label: "↓ Latest"; primary: true
+      onClicked: flick.latest()
+    }
 
     Column {
       id: msgs
@@ -206,17 +258,19 @@ Column {
       }
 
       Repeater {
-        model: root.grouped(root.st?.items ?? [])
+        model: ScriptModel { values: root.blocks.map(b => b.uid) }
         delegate: Item {
           id: row
           required property var modelData
-          readonly property var it: modelData
+          readonly property var now: root.byUid[modelData]
+          property var it: null   // set only when it really changed: the rest of the chat isn't evaluated again on every event
+          onNowChanged: if (now && now !== it) it = now
           width: msgs.width
           height: content.height
           Loader {
             id: content
             width: parent.width
-            sourceComponent: row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
+            sourceComponent: !row.it ? null : row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
               : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : noteC
             property var it: row.it
           }
@@ -342,10 +396,11 @@ Column {
       id: grp
       readonly property var it: parent?.it ?? ({})
       readonly property var rows: it.rows ?? []
-      readonly property string key: rows[0]?.id ?? ""
-      readonly property bool open: rows.length < 2 || !!root.openGroups[key]
+      readonly property bool open: rows.length < 2 || !!root.openGroups[it.uid]
+      readonly property real rowY: parent?.parent?.y ?? 0
       readonly property int inner: rows.filter(r => r.sub).length
       readonly property int failed: rows.filter(r => r.ok === false || r.why?.by === "declined").length
+      readonly property int waiting: rows.filter(r => r.ok === undefined && (r.phase === "asking" || r.phase === "queued")).length
       readonly property bool running: rows.some(r => r.ok === undefined)
       width: parent?.width ?? 0
       Item {
@@ -360,22 +415,30 @@ Column {
           font.pixelSize: root.body
         }
         Text {
-          x: gm.width + 8
+          x: gm.width + 8; width: grp.width - x; elide: Text.ElideRight
           anchors.verticalCenter: parent.verticalCenter
-          text: grp.rows.length + " tool calls" + (grp.inner ? " · " + grp.inner + " in code" : "") + (grp.failed ? " · " + grp.failed + " failed" : "")
+          text: grp.rows.length + " tool calls" + (grp.inner ? " · " + grp.inner + " in code" : "") + (grp.waiting ? " · " + grp.waiting + " waiting" : "") + (grp.failed ? " · " + grp.failed + " failed" : "")
             + (grp.open ? "  ▾" : "  ▸")
           font.family: root.t.font; font.pixelSize: root.body; font.weight: Font.Medium; color: root.t.fg
         }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor   // allow-raw: group header toggle
-          onClicked: { const o = Object.assign({}, root.openGroups); o[grp.key] = !o[grp.key]; root.openGroups = o; } }
+          onClicked: root.toggleGroup(grp.it.uid) }
       }
       Repeater {
-        model: grp.open ? grp.rows : grp.rows.filter((r, i) => i >= grp.rows.length - 2 || r.ok === undefined || r.id === grp.rows[grp.rows.length - 2].of)   // also open calls, and the program of the shown ones
+        model: ScriptModel {   // closed: the last two, open calls and cards, and the programs of the shown ones
+          values: {
+            const shown = grp.rows.filter((r, i) => grp.open || i >= grp.rows.length - 2 || r.ok === undefined || root.openTools[r.uid]);
+            return grp.rows.filter(r => shown.includes(r) || shown.some(o => o.of && o.of === r.id)).map(r => r.uid);
+          }
+        }
         delegate: Loader {
           required property var modelData
-          property var it: modelData
+          readonly property var now: root.byUid[modelData]
+          property var it: null
+          onNowChanged: if (now && now !== it) it = now
+          readonly property real place: grp.rowY + y
           width: grp.width
-          sourceComponent: toolC
+          sourceComponent: it ? toolC : null
         }
       }
     }
@@ -385,7 +448,10 @@ Column {
     Column {
       id: tc
       readonly property var it: parent?.it ?? ({})
-      property bool open: false
+      readonly property bool open: !!root.openTools[it.uid]
+      readonly property real place: parent?.place ?? 0
+      property real lastPlace: 0
+      onPlaceChanged: { if (flick.anchor === it.uid) flick.shift(lastPlace, place, height); lastPlace = place; }
       readonly property var names: ({ look_screen: "Looked at the screen", run_code: "Ran code", irori__windows: "Read the window list", irori__clipboard_read: "Read the clipboard",
         irori__now_playing: "Checked what is playing", irori__status: "Checked the desktop state", irori__volume_set: "Changed the volume",
         active_window: "Checked the active window", list_windows: "Read the window list",
@@ -458,7 +524,7 @@ Column {
         Text { id: nm; anchors.verticalCenter: parent.verticalCenter; text: (tc.it.sub ? "└ " : "") + tc.it.name
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
       }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tc.open = !tc.open }   // allow-raw: row toggle
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(tc.it.uid) }   // allow-raw: row toggle
         Btn { id: stopBtn; visible: tc.open_ && tc.it.phase === "running" && /run_shell$/.test(tc.it.name) && tc.secs >= 3   // over the row toggle
           anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; height: 22; label: "Stop"; onClicked: root.st.stopCall(tc.it.id) }
       }
@@ -837,7 +903,7 @@ Column {
   }
 
   function sendInput() {
-    if (st.send(input.text)) input.text = "";
+    if (st.send(input.text)) { input.text = ""; flick.latest(); }
   }
   function key(e) {
     const ctrl = e.modifiers & Qt.ControlModifier;
