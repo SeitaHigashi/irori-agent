@@ -93,7 +93,7 @@ Promises: `return {a: agent.web_fetch({url: A}), b: agent.web_fetch({url: B})}` 
 there. The program comes back 1 s after the first result (`until: "all"`: when all are there); what is still open comes later as
 above. Up to four reads run at once; calls that change something or need an OK run one at a time, in call order. A result used
 without `await` throws a message that says what to write. It runs in
-an embedded QuickJS with no file, network or process access (10 s of JS time, 32 MB, 20 tool calls, 4,000
+an embedded QuickJS with no file, network or process access (10 s of JS time, 32 MB, 20 tool calls, 7,000
 chars of output); `ask` tools still need the panel's OK. Tools are grouped by source (`agent/src/sources.rs`:
 irori-agent's own, irori's registry); a new source such as an MCP server only implements `ToolSource`.
 
@@ -139,7 +139,8 @@ Service, per base URL), or `secret-tool store --label="irori AI" service irori-a
 
 Web search: Settings > Tools > *Web search* picks the service (`searchService`: `off` or `brave`) and saves its key
 (Secret Service, `url https://api.search.brave.com`; `~/.config/irori/search-key-brave` without one). Without a key the
-model gets no `web_search`. To add a service: implement `SearchService` in gotoku's `web.rs`, give it an id in
+model gets no `web_search`. Brave's LLM Context returns the matching passages of each page (6,000 chars per search), so the
+model opens fewer pages with `web_fetch`. To add a service: implement `SearchService` in gotoku's `web.rs`, give it an id in
 `search_service`, and add a row to `searchServices` in `State.qml`.
 
 Bottom island: the expand button above the panel moves the chat to irori's bottom island (half the screen, or all of it),

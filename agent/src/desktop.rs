@@ -55,7 +55,7 @@ impl Tool<Turn> for LookScreen {
         let bytes = tokio::fs::read(path).await.with_context(|| format!("reading {path}"))?;
         let _ = tokio::fs::remove_file(path).await;
         t.images = true;
-        Ok(Output { value: json!({"ok": true, "what": what, "window": ans["window"]}), images: vec![Part::image("image/jpeg", &bytes)] })
+        Ok(Output { value: json!({"ok": true, "what": what, "window": ans["window"]}), images: vec![Part::image("image/jpeg", &bytes)], end: false })
     }
 }
 
