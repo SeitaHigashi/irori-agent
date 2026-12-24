@@ -27,11 +27,9 @@ pub struct Limits {
     pub ask: Duration,
     /// A call that started and has not finished.
     pub run: Duration,
-    /// run_code: how long to gather more results after the first one.
-    pub gather: Duration,
 }
 
-pub const LIMITS: Limits = Limits { ask: Duration::from_secs(3), run: Duration::from_secs(5), gather: Duration::from_secs(1) };
+pub const LIMITS: Limits = Limits { ask: Duration::from_secs(3), run: Duration::from_secs(5) };
 /// Chars of one late result the model gets.
 const MAX_LATE: usize = 8000;
 
@@ -542,7 +540,7 @@ pub mod tests {
     }
 
     pub fn quick() -> Limits {
-        Limits { ask: Duration::from_millis(100), run: Duration::from_millis(200), gather: Duration::from_millis(50) }
+        Limits { ask: Duration::from_millis(100), run: Duration::from_millis(200) }
     }
 
     struct Slow {
