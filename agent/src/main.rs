@@ -37,14 +37,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use proto::Io;
 use store::Store;
 
-/// What the tools of one turn share.
+/// gotoku's per-turn context; the tools keep what they need themselves.
 #[derive(Default)]
-pub struct Turn {
-    /// look_screen calls so far.
-    pub looks: usize,
-    /// An image is in this turn (attachment or look_screen): use the vision model.
-    pub images: bool,
-}
+pub struct Turn {}
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -176,10 +171,18 @@ const SYSTEM: &str = "あなたは Hyprland + irori のデスクトップにい�
 /// Sent when the turn ran out of rounds before any reply.
 const WRAP_UP: &str = "(system) このターンの手数を使い切りました。これ以上は調べられません。ここまでに分かったことと、分からなかったことを reply でユーザーに伝え、done を呼んでください。";
 
-fn system_prompt(cfg: &Config, now_ms: i64, memories: usize) -> String {
+/// [`SYSTEM`]'s lines about tools that code mode does not offer directly, and what it says instead.
+const IN_CODE: [(&str, &str); 3] = [
+    ("必要なときだけ look_screen で見る", "必要なときだけ agent.look_screen で見る（画像はコードには渡らず、run_code の結果のあとに見える）"),
+    ("最初に plan で手順を見せ、進むたびに", "最初の reply に plan を付けて手順を見せ、進むたびに reply で"),
+    ("ほかにすることがなければ wait で待つ。", "ほかにすることがなければ done を呼ぶ（次の結果が届くまで待ち、ターンは続く）。"),
+];
+
+fn system_prompt(cfg: &Config, now_ms: i64, memories: usize, code_mode: bool) -> String {
     let now = gotoku::text::fmt_local(now_ms, cfg.tz_offset_h);
+    let base = if code_mode { IN_CODE.iter().fold(SYSTEM.to_string(), |s, (a, b)| s.replace(a, b)) } else { SYSTEM.to_string() };
     // without a search service there is no web_search to point at
-    let system = if cfg.search().is_some() { SYSTEM.to_string() } else { SYSTEM.replace("web_search / web_fetch", "web_fetch") };
+    let system = if cfg.search().is_some() { base } else { base.replace("web_search / web_fetch", "web_fetch") };
     let mut s = format!("{system}\n\n現在時刻: {now}（UTC{:+}）。記憶: {memories} 件（search_memory で探せる）。", cfg.tz_offset_h);
     if !cfg.system.trim().is_empty() {
         s.push_str("\n\n");
@@ -259,6 +262,7 @@ struct Panel {
     untold: bool,
     /// Set when a call reads from this PC.
     read: sources::ReadPc,
+    code_mode: bool,
     /// irori's tool definitions, the calls that started, and why each ran (saved with its result).
     defs: Vec<Value>,
     started_args: std::collections::HashMap<String, Value>,
@@ -267,7 +271,7 @@ struct Panel {
 
 impl Panel {
     fn new(io: Io, max_steps: usize, work: work::Work) -> Self {
-        Self { io, work, untold: false, read: Default::default(), said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps, defs: Vec::new(), started_args: Default::default(), whys: Default::default() }
+        Self { io, work, untold: false, read: Default::default(), code_mode: false, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps, defs: Vec::new(), started_args: Default::default(), whys: Default::default() }
     }
     /// The round about to start: the panel's status line shows it.
     fn step(&self) {
@@ -295,7 +299,17 @@ impl Panel {
 }
 
 /// The `reply` tool: the panel already showed the text while it streamed (see [`Panel`]).
-struct ReplyTool;
+struct ReplyTool {
+    /// Takes the steps of a longer task too (code mode, where `plan` is no tool of its own).
+    plan: bool,
+}
+
+/// The steps of a plan, as `plan` and `reply` take them.
+fn steps_schema() -> Value {
+    json!({"type": "array", "items": {"type": "object", "properties": {
+        "text": {"type": "string"},
+        "status": {"type": "string", "enum": ["todo", "doing", "done"]}}, "required": ["text", "status"]}})
+}
 
 /// The `plan` tool: the steps of a longer task, shown as one card that each call rewrites.
 struct PlanTool;
@@ -307,9 +321,7 @@ impl gotoku::Tool<Turn> for PlanTool {
             "plan",
             "Show the user your plan for a task that takes two or more steps, and update it as you go: send the whole list \
              each time, every step with its status. Skip it for a simple question.",
-            json!({"steps": {"type": "array", "items": {"type": "object", "properties": {
-                "text": {"type": "string"},
-                "status": {"type": "string", "enum": ["todo", "doing", "done"]}}, "required": ["text", "status"]}}}),
+            json!({"steps": steps_schema()}),
             &["steps"],
         )
     }
@@ -325,7 +337,13 @@ impl gotoku::Tool<Turn> for PlanTool {
 #[async_trait]
 impl gotoku::Tool<Turn> for ReplyTool {
     fn schema(&self) -> Value {
-        gotoku::agent::reply_schema()
+        let mut s = gotoku::agent::reply_schema();
+        if self.plan {
+            let mut p = steps_schema();
+            p["description"] = "for a task of two or more steps: the whole list with each step's status, shown as one card that the next plan rewrites".into();
+            s["function"]["parameters"]["properties"]["plan"] = p;
+        }
+        s
     }
     async fn call(&self, _: &mut Turn, args: Value) -> Result<gotoku::Output> {
         gotoku::tool::req_str(&args, "text")?;
@@ -373,6 +391,9 @@ impl Hooks for Panel {
                 // whatever did not stream (a server that sends whole replies)
                 let sent = self.round.get(i).copied().unwrap_or(0);
                 self.say(args["text"].as_str().unwrap_or_default(), sent);
+                if args["plan"].as_array().is_some_and(|p| !p.is_empty()) {
+                    self.emit(json!({"ev": "plan", "steps": args["plan"]}));
+                }
             }
             "done" | "wait" => {} // wait has no row: the status line says it (`idle` event)
             "plan" => self.emit(json!({"ev": "plan", "steps": args["steps"]})),
@@ -404,10 +425,14 @@ impl Hooks for Panel {
         self.untold |= l.is_some();
         l
     }
-    /// The turn goes on until every open call has its result, so the model can report them.
+    /// The turn goes on until every open call has its result, so the model can report them. In code mode
+    /// `done` stands in for `wait`: the next result is enough to go on.
     async fn late_at_end(&mut self) -> Option<String> {
-        self.work.wait(true).await;
+        self.work.wait(!self.code_mode).await;
         self.late().await
+    }
+    fn late_images(&mut self) -> Vec<Part> {
+        self.work.take_images()
     }
 }
 
@@ -508,7 +533,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         _ => !fits,
     };
     let with_files = cfg.files.unwrap_or(cfg.shell);
-    let own = {
+    let mut own = {
         let web = Arc::new(Web::with_search(cfg.search(), USER_AGENT)?);
         io.sites.add(cfg.web_allow.iter().cloned());
         let mut v: Vec<Box<dyn Tool<Turn>>> = gotoku::web::tools(Arc::clone(&web))
@@ -535,14 +560,15 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         }
         v
     };
-    let mut sys = system_prompt(cfg, now, memories);
+    let mut sys = system_prompt(cfg, now, memories, code_mode);
     if with_files {
         sys.push_str("\n\nファイルは read_file で読み、一部の変更は edit_file、新しいファイルは write_file で書く。");
     }
     let mut tools = Toolbox::<Turn>::new();
-    tools.add(ReplyTool).add(PlanTool).add(work::Wait(work.clone()));
-    tools.extend(desktop::tools(io.clone(), cfg.look));
+    tools.add(ReplyTool { plan: code_mode });
+    let look = desktop::tools(io.clone(), cfg.look);
     if code_mode {
+        own.extend(look);
         let mut catalog = sources::Catalog::default();
         let mut agent = sources::AgentSource::new(own);
         agent.shell_allow.clone_from(&cfg.shell_allow);
@@ -551,7 +577,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         let all = catalog.defs();
         let (list, names) = code::listing(&all, &req.text, cfg.tool_budget.max(300));
         sys.push_str(&format!(
-            "\n\nツールは run_code の JavaScript から関数として呼ぶ（look_screen・reply・plan・wait・done だけは直接）。\
+            "\n\nツールは run_code の JavaScript から関数として呼ぶ（reply と done だけは直接）。\
              1 回の run_code で調べる・絞る・操作するをまとめ、結果は必要な分だけ return する。\
              関数は Promise を返す。普通の非同期 JavaScript として書けばよい。約 5 秒で終わらない分は status で返り、結果は後から自動で届く。\
              irori.* はデスクトップ（音量・明るさ・通知など）を操作するので頼まれたときだけ使う。使える関数:\n{list}"
@@ -563,6 +589,8 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         rc.read = Arc::clone(&read);
         tools.add(rc);
     } else {
+        tools.add(PlanTool).add(work::Wait(work.clone()));
+        tools.extend(look);
         let irori = tools::select(io, defs, &req.text, cfg.tool_budget);
         if !irori.tools.is_empty() {
             sys.push_str("\n\nirori__ で始まるツールはデスクトップ（音量・明るさ・通知など）を操作する。頼まれたときだけ使う。");
@@ -616,8 +644,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let mut panel = Panel::new(io.clone(), max_steps, work.clone());
     panel.read = Arc::clone(&read);
     panel.defs = all_defs;
+    panel.code_mode = code_mode;
     panel.step();
-    let mut turn = Turn { looks: 0, images: !req.attachments.is_empty() };
+    let mut turn = Turn::default();
     let lc = LoopConfig {
         max_steps,
         nudge: Some(NUDGE.into()),
@@ -631,8 +660,14 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         let mut result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await;
         // Out of rounds: calls still open finish first, so the last reply can tell how they went.
         if matches!(&result, Ok(out) if out.end == EndReason::MaxSteps) {
-            if let Some(l) = panel.late_at_end().await {
+            work.wait(true).await;
+            if let Some(l) = panel.late().await {
                 msgs.push(Message::new("user", format!("{LATE_RESULTS}\n{l}")));
+                let images = panel.late_images();
+                if !images.is_empty() {
+                    let label = Part::Text { text: "[images returned by late results]".into() };
+                    msgs.push(Message::with_parts("user", [label].into_iter().chain(images).collect()));
+                }
             }
         }
         // Out of rounds without a word to the user (seen with orfree/hybrid: 15 web fetches, no answer):
@@ -643,7 +678,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                 panel.max_steps += 1;
                 panel.step();
                 let mut last = Toolbox::<Turn>::new();
-                last.add(ReplyTool);
+                last.add(ReplyTool { plan: false });
                 // one round: the reply is the answer, no second round just to call done
                 let wrap = LoopConfig { max_steps: 1, coach: false, ..Default::default() };
                 match run(&llm, &mut msgs, &last, &mut turn, &mut panel, &wrap).await {
@@ -943,10 +978,16 @@ mod tests {
     #[test]
     fn prompt_has_time_and_extra_instructions() {
         let cfg = Config { system: "敬語で".into(), ..Default::default() };
-        let p = system_prompt(&cfg, 1_797_294_600_000, 3);
+        let p = system_prompt(&cfg, 1_797_294_600_000, 3, false);
         assert!(!p.contains("web_search") && p.contains("web_fetch"));
         assert!(p.contains("2026-12-15 09:30（UTC+9）"));
         assert!(p.contains("記憶: 3 件"));
         assert!(p.ends_with("敬語で"));
+    }
+
+    #[test]
+    fn code_mode_names_only_its_own_direct_tools() {
+        let p = system_prompt(&Config::default(), 0, 0, true);
+        assert!(IN_CODE.iter().all(|(a, b)| SYSTEM.contains(a) && p.contains(b)), "{p}");
     }
 }

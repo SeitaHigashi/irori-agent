@@ -13,6 +13,7 @@ use std::time::Duration;
 use anyhow::Result;
 use async_trait::async_trait;
 use gotoku::tool::{function, Output, Tool};
+use gotoku::Part;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 use tokio::time::{sleep_until, Instant};
@@ -73,6 +74,8 @@ pub struct Unit {
     pub phase: Phase,
     pub since: Instant,
     pub result: Option<Value>,
+    /// Pictures it returned that the model has not been given yet.
+    images: Vec<Part>,
     /// What the model knows it by, once it was told that it is still open.
     pub id: Option<String>,
     /// Its result goes to the model as a late result (calls inside a waiting program have an id but
@@ -208,11 +211,20 @@ impl Work {
         let mut s = self.lock();
         s.next += 1;
         let key = s.next;
-        s.units.insert(key, Unit { call, tool: tool.into(), args, phase, since: Instant::now(), result: None, id: None, late: false, abort: None, cancel: None });
+        s.units.insert(key, Unit { call, tool: tool.into(), args, phase, since: Instant::now(), result: None, images: Vec::new(), id: None, late: false, abort: None, cancel: None });
         key
     }
     pub fn get<T>(&self, key: u64, f: impl FnOnce(&Unit) -> T) -> T {
         f(&self.lock().units[&key])
+    }
+
+    /// Keeps a call's pictures for the model; set before the call finishes.
+    pub fn put_images(&self, key: u64, images: Vec<Part>) {
+        self.lock().units.get_mut(&key).expect("unit").images = images;
+    }
+    /// The pictures of finished calls the model has not been given yet.
+    pub fn take_images(&self) -> Vec<Part> {
+        self.lock().units.values_mut().filter(|u| u.result.is_some()).flat_map(|u| std::mem::take(&mut u.images)).collect()
     }
 
     pub async fn phase(&self, key: u64, phase: Phase) {
@@ -275,20 +287,20 @@ impl Work {
                 self.io.set_why(c, json!({"by": "declined", "note": format!("Never ran: {why}")}));
             }
             u.abort = None;
-            u.call.clone().map(|c| (c, u.tool.clone(), u.args.clone()))
+            u.call.clone().map(|c| (c, u.tool.clone(), u.args.clone(), u.images.len()))
         };
-        if let Some((call, tool, args)) = row {
-            self.close_row(&call, &tool, &args, &v).await;
+        if let Some((call, tool, args, images)) = row {
+            self.close_row(&call, &tool, &args, &v, images).await;
         }
         self.bump();
     }
 
-    pub async fn close_row(&self, call: &str, tool: &str, args: &Value, v: &Value) {
+    pub async fn close_row(&self, call: &str, tool: &str, args: &Value, v: &Value, images: usize) {
         let why = crate::why::of(self.io.take_why(call), tool, args, v, &self.defs);
         self.lock().whys.insert(call.into(), why.clone());
         self.io
             .emit(json!({"ev": "result", "id": call, "name": crate::tools::api_name(tool), "ok": v.get("error").is_none(),
-                         "result": gotoku::text::truncate(&v.to_string(), crate::SHOWN_RESULT), "images": 0, "why": why}))
+                         "result": gotoku::text::truncate(&v.to_string(), crate::SHOWN_RESULT), "images": images, "why": why}))
             .await;
     }
 

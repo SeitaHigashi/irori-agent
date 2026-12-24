@@ -5,6 +5,8 @@
 //! (`capture` event), the panel knows the monitor, hides itself first (or leaves itself out
 //! while pinned) and runs grim; this side only reads the JPEG it wrote. Read-only, so no approval.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use gotoku::tool::{function, Output, Tool};
@@ -20,42 +22,45 @@ pub const MAX_LOOKS: usize = 3;
 pub fn tools(io: Io, look: bool) -> Vec<Box<dyn Tool<Turn>>> {
     let mut v: Vec<Box<dyn Tool<Turn>>> = Vec::new();
     if look {
-        v.push(Box::new(LookScreen(io)));
+        v.push(Box::new(LookScreen { io, looks: AtomicUsize::new(0) }));
     }
     v
 }
 
-pub struct LookScreen(pub Io);
+pub struct LookScreen {
+    io: Io,
+    /// Calls so far.
+    looks: AtomicUsize,
+}
+
 #[async_trait]
 impl Tool<Turn> for LookScreen {
     fn schema(&self) -> Value {
         function(
             "look_screen",
-            "Take a screenshot and look at it. Use it when the question is about what is on the screen \
+            "Take a screenshot; you see the picture right after the result, in the next message. Use it when the question is about what is on the screen \
              (an error, a window, a page) and you cannot answer from the text alone. `what`: \"window\" \
              (default, the focused window) or \"screen\" (the whole focused monitor). At most 3 per turn.",
             json!({"what": {"type": "string", "enum": ["window", "screen"]}}),
             &[],
         )
     }
-    async fn call(&self, t: &mut Turn, args: Value) -> Result<Output> {
-        if t.looks >= MAX_LOOKS {
-            bail!("you already looked {MAX_LOOKS} times this turn: answer with what you saw");
-        }
+    async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
         let what = match args["what"].as_str().unwrap_or("window") {
             w @ ("window" | "screen") => w,
             other => bail!("what must be window or screen, got {other:?}"),
         };
-        t.looks += 1;
-        let ans = self.0.ask(json!({"ev": "capture", "what": what})).await?;
+        if self.looks.fetch_add(1, Ordering::Relaxed) >= MAX_LOOKS {
+            bail!("you already looked {MAX_LOOKS} times this turn: answer with what you saw");
+        }
+        let ans = self.io.ask(json!({"ev": "capture", "what": what})).await?;
         if let Some(e) = ans["error"].as_str() {
             bail!("screenshot failed: {e}");
         }
         let path = ans["path"].as_str().ok_or_else(|| anyhow!("screenshot failed: no file"))?;
         let bytes = tokio::fs::read(path).await.with_context(|| format!("reading {path}"))?;
         let _ = tokio::fs::remove_file(path).await;
-        t.images = true;
-        Ok(Output { value: json!({"ok": true, "what": what, "window": ans["window"]}), images: vec![Part::image("image/jpeg", &bytes)] })
+        Ok(Output { images: vec![Part::image("image/jpeg", &bytes)], ..json!({"ok": true, "what": what, "window": ans["window"]}).into() })
     }
 }
 
@@ -78,11 +83,10 @@ mod tests {
         tokio::io::AsyncWriteExt::write_all(&mut feed, answer.as_bytes()).await.unwrap();
 
         let mut t = Turn::default();
-        let out = LookScreen(io).call(&mut t, json!({})).await.unwrap();
+        let look = LookScreen { io, looks: AtomicUsize::new(MAX_LOOKS - 1) };
+        let out = look.call(&mut t, json!({})).await.unwrap();
         assert_eq!(out.images.len(), 1);
-        assert!(t.images && t.looks == 1);
         assert!(!shot.exists(), "the screenshot is removed after reading");
-        t.looks = MAX_LOOKS;
-        assert!(LookScreen(Io::new(tokio::io::sink())).call(&mut t, json!({})).await.is_err());
+        assert!(look.call(&mut t, json!({})).await.unwrap_err().to_string().contains("already looked"));
     }
 }
