@@ -34,7 +34,7 @@ use crate::Turn;
 pub const CPU_LIMIT: Duration = Duration::from_secs(10);
 pub const MEMORY_LIMIT: usize = 32 << 20;
 pub const MAX_CALLS: usize = 20;
-pub const MAX_OUTPUT: usize = 4000;
+pub const MAX_OUTPUT: usize = 7000; // a whole web_search result fits; the loop cuts at 8000
 /// Calls that only read, running at once.
 pub const READS: usize = 4;
 /// Matches `tools.search()` returns.

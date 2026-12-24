@@ -680,7 +680,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                 let mut last = Toolbox::<Turn>::new();
                 last.add(ReplyTool { plan: false });
                 // one round: the reply is the answer, no second round just to call done
-                let wrap = LoopConfig { max_steps: 1, coach: false, ..Default::default() };
+                let wrap = LoopConfig { max_steps: 1, coach: false, require_answer: false, ..Default::default() };
                 match run(&llm, &mut msgs, &last, &mut turn, &mut panel, &wrap).await {
                     Ok(w) => {
                         let mut o = out.clone();
