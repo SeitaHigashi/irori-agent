@@ -209,18 +209,19 @@ Column {
       ? Screen.height - ((root.t.islandHeight ?? 40) + 1 + 24 + 14) - 14 - 16 - others : 460
     height: root.stage ? maxH : Math.max(Math.min(460, maxH), Math.min(contentHeight, maxH))
     clip: true
-    contentHeight: msgs.implicitHeight
+    // Held while the user scrolls: Flickable cuts a wheel movement off when its content grows. Reaching the end the
+    // movement began with counts as reaching the end.
+    Binding on contentHeight { value: msgs.implicitHeight; when: !flick.moving; restoreMode: Binding.RestoreNone }
     boundsBehavior: Flickable.StopAtBounds
     // Follow the stream only from the bottom and with no detail card open; otherwise the view stays where it is
     // (design doc "詳細を見ている間は動かさない").
     property bool follow: true
-    property real goal: Infinity   // the end when the user began to scroll: reaching it is enough while the text still grows
     property real backTo: -1       // where to return to once the content is laid out again
     property int anchor: 0         // the tool row last clicked: it keeps its place when rows above it come and go
     readonly property int cards: (root.st?.items ?? []).filter(it => root.openTools[it.uid]).length
     function atEnd() { return contentY >= contentHeight - height - 1; }
     function moveTo(y) { contentY = Math.max(0, y); }
-    function track() { backTo = -1; follow = !cards && (atEnd() || contentY >= goal - 1); }
+    function track() { backTo = -1; follow = !cards && atEnd(); }
     function latest() { follow = true; backTo = -1; settle(); }
     function settle() {
       if (follow) moveTo(contentHeight - height);
@@ -232,9 +233,9 @@ Column {
     function show(y, h) { if (Date.now() - openedAt < 300 && y + h > contentY + height) moveTo(Math.min(y, y + h - height)); }   // a card just opened at the bottom
     onContentHeightChanged: settle()
     onHeightChanged: settle()
-    onMovementStarted: goal = contentHeight - height
+    onMovementStarted: track()
     onContentYChanged: if (moving) track()   // Flickable corrects contentY by itself too
-    onMovementEnded: { track(); goal = Infinity; settle(); }
+    onMovementEnded: track()
 
     Btn {
       z: 1
