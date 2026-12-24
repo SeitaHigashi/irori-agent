@@ -536,7 +536,7 @@ QtObject {
       if (!approvals.length) approvalAt = Date.now();
       approvals = approvals.concat([{ id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, file: e.file ?? null, web: e.web ?? null, judge: e.judge ?? null,
                    command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd ? "   (in " + e.args.cwd + ")" : "") : "" }]);
-      if (!panelOpen) api.openPanel("Chat");
+      if (!panelOpen) api.openPanel("Chat", "panel");   // it opens by itself: never over the work in the bottom island
       break;
     case "error": push({ kind: "error", text: e.message + authHint(e.message) }); errText = ""; break;
     case "end": {
@@ -645,7 +645,7 @@ QtObject {
     onExited: code => s.finishShot(code === 0 ? shot.out : null, shotErr.text.trim() || "grim failed")
   }
   function finishShot(path, err) {
-    if (reopen) api.openPanel("Chat");
+    if (reopen) api.openPanel("Chat", "panel");
     if (stages) api.hideSheet(false);
     reopen = false;
     const d = shotDone, f = shotFail;
