@@ -238,6 +238,19 @@ fn fill_late(out: &mut [Value], text: &str) {
     }
 }
 
+/// One plan card per question: a later plan rewrites the earlier one.
+fn put_plan(out: &mut Vec<Value>, steps: &Value) {
+    if steps.as_array().is_none_or(Vec::is_empty) {
+        return;
+    }
+    let card = json!({"kind": "plan", "steps": steps});
+    let since = out.iter().rposition(|r| r["kind"] == "user").map_or(0, |i| i + 1);
+    match out[since..].iter().position(|r| r["kind"] == "plan") {
+        Some(i) => out[since + i] = card,
+        None => out.push(card),
+    }
+}
+
 /// A conversation as the panel draws it: user / assistant text, and one row per tool call.
 pub fn display(msgs: &[Message]) -> Vec<Value> {
     let mut out = Vec::new();
@@ -268,17 +281,12 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                                 Some(r) => r["text"] = format!("{}\n\n{text}", r["text"].as_str().unwrap_or_default()).into(),
                                 None => out.push(json!({"kind": "assistant", "text": text})),
                             }
+                            put_plan(&mut out, &v["plan"]);
                         }
                         "done" | "wait" => {}
-                        // one card per question: a later plan rewrites the earlier one
                         "plan" => {
                             let v: Value = serde_json::from_str(&c.function.arguments).unwrap_or(Value::Null);
-                            let card = json!({"kind": "plan", "steps": v["steps"]});
-                            let since = out.iter().rposition(|r| r["kind"] == "user").map_or(0, |i| i + 1);
-                            match out[since..].iter().position(|r| r["kind"] == "plan") {
-                                Some(i) => out[since + i] = card,
-                                None => out.push(card),
-                            }
+                            put_plan(&mut out, &v["steps"]);
                         }
                         _ => out.push(json!({"kind": "tool", "id": c.id, "name": c.function.name, "args": c.function.arguments})),
                     }
@@ -403,6 +411,14 @@ mod tests {
         assert_eq!(s.prune(3).unwrap(), 1);
         assert!(s.list().unwrap().is_empty());
         assert!(!s.delete("c1").unwrap());
+    }
+
+    #[test]
+    fn a_plan_in_a_reply_is_one_card() {
+        let say = |text: &str, status: &str| reply(vec![call("reply", json!({"text": text, "plan": [{"text": "読む", "status": status}]}))]);
+        let d = display(&[Message::new("user", "q"), say("a", "doing"), say("b", "done"), reply(vec![call("reply", json!({"text": "c"}))])]);
+        assert_eq!(d.iter().map(|r| r["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["user", "assistant", "plan", "assistant"]);
+        assert_eq!((&d[2]["steps"][0]["status"], &d[3]["text"]), (&json!("done"), &json!("b\n\nc")));
     }
 
     #[test]

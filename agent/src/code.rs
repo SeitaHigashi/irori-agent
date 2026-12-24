@@ -75,7 +75,7 @@ impl Tool<Turn> for RunCode {
              run together, with Promise.all or by returning them: `return {a: agent.web_fetch({url: A}), b: agent.web_fetch({url: B})}` \
              (then a failure or a slow one touches only its own value). What is not ready after about 5 s comes back as \
              {\"status\", \"id\"} and its result arrives later by itself. Calls that change something run one at a time, in order. \
-             An awaited call that fails or is refused throws. \
+             An awaited call that fails or is refused throws. The code never sees pictures: they reach you after the result, so look first and act in the next call. \
              `tools.search(\"words\")` finds tools and their full descriptions, `tools.list()` lists all names (both without await). \
              console.log output is returned too. No files, network or imports: only tool calls.",
             json!({"code": {"type": "string"}}),
@@ -119,7 +119,8 @@ impl Tool<Turn> for RunCode {
         self.work.program_started();
         let (front, answer) = oneshot::channel();
         tokio::spawn(p.drive(rx, front));
-        Ok(answer.await.map_err(|_| anyhow!("run_code crashed"))?.into())
+        let value = answer.await.map_err(|_| anyhow!("run_code crashed"))?;
+        Ok(Output { images: self.work.take_images(), ..value.into() })
     }
 }
 
@@ -147,7 +148,10 @@ impl Job {
                 }
                 w.phase(key, Phase::Running).await;
                 match src.call(&name, args).await {
-                    Ok(o) => o.value,
+                    Ok(o) => {
+                        w.put_images(key, o.images);
+                        o.value
+                    }
                     Err(e) => json!({"error": e.to_string()}),
                 }
             })
@@ -234,7 +238,7 @@ impl Program {
             }
         }
         let whole = self.value(false);
-        self.work.close_row(&self.call, "run_code", &self.args, &whole).await;
+        self.work.close_row(&self.call, "run_code", &self.args, &whole, 0).await;
         self.work.program_ended();
     }
 
@@ -740,6 +744,7 @@ mod tests {
                 json!({"name": "irori.volume_set", "description": "Set the volume. 0-100.", "inputSchema": {"type": "object", "properties": {"level": {"type": "integer"}}, "required": ["level"]}, "policy": "ask"}),
                 json!({"name": "irori.slow", "inputSchema": ms, "policy": "auto", "annotations": {"readOnlyHint": true}}),
                 json!({"name": "irori.set", "inputSchema": ms, "policy": "auto"}),
+                json!({"name": "agent.look_screen", "inputSchema": ms, "policy": "auto"}),
             ]
         }
         async fn call(&self, name: &str, args: Value) -> Result<Output> {
@@ -750,6 +755,9 @@ mod tests {
             self.order.lock().unwrap().push(args["n"].clone());
             if args["fail"] == true {
                 return Err(anyhow!("boom"));
+            }
+            if name == "agent.look_screen" {
+                return Ok(Output { images: vec![gotoku::Part::image("image/jpeg", b"x")], ..json!({"ok": true}).into() });
             }
             Ok(match name {
                 "irori.windows" => json!({"ok": true, "data": [{"title": "a", "ws": 1}, {"title": "b", "ws": 2}]}),
@@ -879,6 +887,21 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_picture_follows_the_result_it_came_with() {
+        let e = env(Some(300));
+        let call = async |code: &str| e.rc.call(&mut Turn::default(), json!({"code": code})).await.unwrap();
+        // whether or not the program returns the call
+        let o = call("await irori.set({n: 1}); const s = await agent.look_screen({}); return s.ok").await;
+        assert_eq!((&o.value["result"], o.images.len()), (&json!(true), 1));
+        assert!(e.seen.lock().unwrap().iter().any(|x| x["ev"] == "result" && x["name"] == "agent__look_screen" && x["images"] == 1));
+        // behind a card it comes with the late result
+        let o = call("await irori.volume_set({level: 1}); return agent.look_screen({})").await;
+        assert_eq!((o.value["status"].as_str(), o.images.len()), (Some("waiting"), 0));
+        late(&e).await;
+        assert_eq!((e.rc.work.take_images().len(), e.rc.work.take_images().len()), (1, 0), "handed over once");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn stop_ends_a_program_for_good() {
         let e = env(None);
         assert_eq!(run(&e, "try { await irori.volume_set({level: 1}) } catch (x) {} return irori.set({n: 9})").await["status"], "waiting");
@@ -921,7 +944,7 @@ mod tests {
     async fn search_and_list() {
         let e = env(None);
         let v = run(&e, "return [tools.list().length, tools.search('volume')[0].name]").await;
-        assert_eq!(v["result"], json!([4, "irori.volume_set"]));
+        assert_eq!(v["result"], json!([5, "irori.volume_set"]));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -954,8 +977,8 @@ mod tests {
     fn over_the_budget_own_tools_and_matches_keep_their_signatures() {
         let mut defs = Fake::default().defs();
         defs.push(json!({"name": "agent.web_fetch", "description": "Fetch.", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}));
-        let (s, rest) = listing(&defs, "volume", 40);
-        assert_eq!(s.lines().map(|l| l.split('(').next().unwrap()).collect::<Vec<_>>(), ["agent.web_fetch", "irori.volume_set"], "{s}");
+        let (s, rest) = listing(&defs, "volume", 62);
+        assert_eq!(s.lines().map(|l| l.split('(').next().unwrap()).collect::<Vec<_>>(), ["agent.look_screen", "agent.web_fetch", "irori.volume_set"], "{s}");
         assert_eq!(rest, ["irori.windows", "irori.slow", "irori.set"]);
     }
 }
