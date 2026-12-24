@@ -117,7 +117,7 @@ binary on `PATH` (or at `bin/irori-agent` in the plugin folder) and copy the QML
 `plugin.json` to `~/.config/irori/plugins/ai/`.
 
 Providers and models: a provider is a named endpoint + key + vision model (settings `providers`), and holds the
-models switched on for chat, each with its reasoning effort. In the panel's settings, *Fetch list* reads the
+models switched on for chat, each with its reasoning effort. On the AI page of irori Settings (irori 0.20 or later), *Fetch list* reads the
 provider's `GET /models` (cached in `~/.cache/irori/ai-models.json`); every model starts off, and the list is
 searchable. The chip under the input lists the switched-on models of all providers, flat (`current` remembers the
 choice); Ctrl+P steps to the next. A model id may carry tags, `model:tag` (OpenRouter
@@ -137,7 +137,7 @@ Each tool row says why the call ran: `Judge NN%` (the judge let it), `Allowed` (
 list, a tool on Auto, a built-in), `Isolated` (ran in the isolation and wrote nothing) or `You` (approved on a card);
 the reason is on the row's detail card and saved with the conversation.
 
-Keys: an API key is optional (local servers need none). Save it from the panel's settings (Secret
+Keys: an API key is optional (local servers need none). Save it from the AI page of irori Settings (Secret
 Service, per base URL), or `secret-tool store --label="irori AI" service irori-ai url <base URL>`;
 `~/.config/irori/ai-key` is read where there is no Secret Service.
 
