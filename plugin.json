@@ -5,6 +5,7 @@
   "state": "State.qml",
   "items": [
     { "kind": "island", "island": "right", "name": "Ai", "source": "Widget.qml", "panel": "Chat" },
-    { "kind": "panel", "island": "right", "name": "Chat", "source": "Panel.qml", "keys": true }
+    { "kind": "panel", "island": "right", "name": "Chat", "source": "Panel.qml", "keys": true, "sheet": "Stage" },
+    { "kind": "sheet", "name": "Stage", "source": "Stage.qml", "size": "half" }
   ]
 }
