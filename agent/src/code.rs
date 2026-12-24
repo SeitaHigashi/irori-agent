@@ -4,8 +4,8 @@
 //! instead of the model's context.
 //!
 //! Tool functions return Promises. The program returns one, or an array / object with Promises in it,
-//! and each value reaches the model on its own: what is settled goes back at once, the rest as a status
-//! with an id and later as a late result (see [`crate::work`]). Calls that only read run together (up to
+//! and each value reaches the model on its own: what settles within [`crate::work::Limits::run`] goes back
+//! together, the rest as a status with an id and later as a late result (see [`crate::work`]). Calls that only read run together (up to
 //! [`READS`]); calls that change something or need the user's OK run one at a time, in call order.
 //!
 //! The program has no file, network or process access: the only way out is a tool call, which goes
@@ -70,22 +70,20 @@ impl Tool<Turn> for RunCode {
         function(
             "run_code",
             "Run JavaScript (the body of an async function) that calls tools as functions. Every tool function takes one object \
-             of arguments and returns a Promise of the tool's data (an irori tool's `data`, else its `text`). Return the Promises: \
-             `return {a: agent.web_fetch({url: A}), b: agent.web_fetch({url: B})}` runs both together and you get each result as soon \
-             as it is there; one still open comes back as {\"status\", \"id\"} and its result arrives later by itself (Promise.all would hold back the ones that are ready). Use `await` only when \
-             the code itself needs the value: `const w = await irori.windows({}); return w.filter(x => x.active)`. A failed or refused \
-             call is an error for that value only. Calls that change something run one at a time, in order. \
-             `tools.search(\"words\")` finds tools and their arguments, `tools.list()` lists all names (both without await). \
+             of arguments and returns a Promise of the tool's data (an irori tool's `data`, else its `text`). Write ordinary async code: \
+             `const w = await irori.windows({}); return w.filter(x => x.active)`. A call starts when you make it, so independent calls \
+             run together, with Promise.all or by returning them: `return {a: agent.web_fetch({url: A}), b: agent.web_fetch({url: B})}` \
+             (then a failure or a slow one touches only its own value). What is not ready after about 5 s comes back as \
+             {\"status\", \"id\"} and its result arrives later by itself. Calls that change something run one at a time, in order. \
+             An awaited call that fails or is refused throws. \
+             `tools.search(\"words\")` finds tools and their full descriptions, `tools.list()` lists all names (both without await). \
              console.log output is returned too. No files, network or imports: only tool calls.",
-            json!({"code": {"type": "string"},
-                   "until": {"type": "string", "enum": ["first", "all"],
-                             "description": "first (default): come back once one result is there. all: only when every result is there (use it when you need them together)"}}),
+            json!({"code": {"type": "string"}}),
             &["code"],
         )
     }
     async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
         let code = req_str(&args, "code")?.to_string();
-        let all = args["until"] == "all";
         let run = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
         let call = self.work.own_current();
         let defs = self.catalog.defs();
@@ -107,7 +105,6 @@ impl Tool<Turn> for RunCode {
             run,
             call,
             args,
-            all,
             unit,
             start: Instant::now(),
             settle,
@@ -117,7 +114,6 @@ impl Tool<Turn> for RunCode {
             sent: 0,
             ret: None,
             slots: Vec::new(),
-            first: None,
             told: false,
         };
         self.work.program_started();
@@ -184,7 +180,6 @@ struct Program {
     /// The model's call id and arguments.
     call: String,
     args: Value,
-    all: bool,
     /// The program as a whole, for when it is still going.
     unit: u64,
     start: Instant,
@@ -196,8 +191,6 @@ struct Program {
     sent: usize,
     ret: Option<Ret>,
     slots: Vec<Slot>,
-    /// When the first returned Promise settled.
-    first: Option<Instant>,
     /// The model has its answer (the first one).
     told: bool,
 }
@@ -216,7 +209,7 @@ impl Program {
                     let _ = front.take().expect("first answer").send(v);
                     self.told = true;
                 }
-            } else if self.ret.is_some() && !self.done(self.unit) && (!self.all || self.open() == 0) {
+            } else if self.ret.is_some() && !self.done(self.unit) {
                 // it was still going when the model went on: its value is a late result
                 let v = self.answer();
                 self.work.finish(self.unit, v).await;
@@ -273,13 +266,10 @@ impl Program {
                 }
             });
         }
-        let far = self.start + Duration::from_secs(86_400);
-        let by_card = if running { far } else { asking.map_or(far, |t: Instant| t + l.ask) };
-        if self.all {
-            return Some(by_card);
-        }
-        let by_time = self.first.filter(|_| self.ret.is_some()).map_or(last + l.run, |t| t + l.gather);
-        Some(if asking.is_some() && !running && self.first.is_none() { by_card } else { by_card.min(by_time) })
+        Some(match asking {
+            Some(t) if !running => t + l.ask,
+            _ => last + l.run,
+        })
     }
 
     /// What the model is told now; whatever is still open gets an id and comes later.
@@ -451,7 +441,6 @@ impl Program {
             Some("slot") => {
                 if let Some(s) = v["i"].as_u64().and_then(|i| self.slots.get(i as usize)) {
                     let unit = s.unit;
-                    self.first.get_or_insert_with(Instant::now);
                     let got = match v["error"].as_str() {
                         Some(e) => json!({"error": e}),
                         None => cap(v["value"].clone()),
@@ -489,31 +478,63 @@ fn unknown_arg(def: &Value, args: &Value) -> Option<String> {
     args.as_object()?.keys().find(|k| !props.contains_key(*k)).cloned()
 }
 
-/// Short signatures of the tools for the system prompt, one line each:
-/// `irori.volume_set({level: number, mute?: boolean}) — Set the volume.`
-pub fn signatures(defs: &[Value]) -> String {
-    defs.iter()
-        .map(|d| {
-            let s = &d["inputSchema"];
-            let req: Vec<&str> = s["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let args: Vec<String> = s["properties"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(k, p)| {
-                    let ty = match p["enum"].as_array() {
-                        Some(e) => e.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("|"),
-                        None => p["type"].as_str().unwrap_or("any").to_string(),
-                    };
-                    format!("{k}{}: {ty}", if req.contains(&k.as_str()) { "" } else { "?" })
-                })
-                .collect();
-            let desc = d["description"].as_str().or(d["title"].as_str()).unwrap_or_default();
-            let first = desc.split_inclusive(['.', '。']).next().unwrap_or(desc).trim();
-            format!("{}({{{}}}) — {}", d["name"].as_str().unwrap_or_default(), args.join(", "), first)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// A JSON schema as a short TypeScript-like type.
+fn ty(p: &Value) -> String {
+    if let Some(e) = p["enum"].as_array() {
+        return e.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("|");
+    }
+    match p["type"].as_str() {
+        Some("array") => format!("Array<{}>", ty(&p["items"])),
+        Some("object") if p["properties"].is_object() => fields(p),
+        t => t.unwrap_or("any").to_string(),
+    }
+}
+
+fn fields(s: &Value) -> String {
+    let req: Vec<&str> = s["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let args: Vec<String> =
+        s["properties"].as_object().into_iter().flatten().map(|(k, p)| format!("{k}{}: {}", if req.contains(&k.as_str()) { "" } else { "?" }, ty(p))).collect();
+    format!("{{{}}}", args.join(", "))
+}
+
+/// The first sentence ("e.g. this" does not end one).
+fn first_sentence(s: &str) -> &str {
+    let end = s.char_indices().find_map(|(i, c)| match c {
+        '。' => Some(i + c.len_utf8()),
+        '.' => s[i + 1..].strip_prefix(' ').is_some_and(|r| !r.starts_with(|c: char| c.is_lowercase())).then_some(i + 1),
+        _ => None,
+    });
+    s[..end.unwrap_or(s.len())].trim()
+}
+
+/// A tool in one line: `irori.volume_set({level: number, mute?: boolean}) — Set the volume.`
+fn signature(d: &Value) -> String {
+    let desc = d["description"].as_str().or(d["title"].as_str()).unwrap_or_default();
+    format!("{}({}) — {}", d["name"].as_str().unwrap_or_default(), fields(&d["inputSchema"]), first_sentence(desc))
+}
+
+/// The tools for the system prompt: signatures while they fit `budget` tokens, and the names of the rest.
+/// irori-agent's own tools go first, then irori's `always` ones, then the best matches for `query`.
+pub fn listing(defs: &[Value], query: &str, budget: usize) -> (String, Vec<String>) {
+    let found = toolsearch::search(defs, query, defs.len());
+    let mut order: Vec<usize> = (0..defs.len()).collect();
+    order.sort_by_key(|&i| {
+        let d = &defs[i];
+        let own = d["name"].as_str().is_some_and(|n| n.starts_with("agent."));
+        (!own, d["always"] != true, found.iter().position(|&f| f == i).unwrap_or(usize::MAX))
+    });
+    let (mut lines, mut names, mut left) = (Vec::new(), Vec::new(), budget);
+    for i in order {
+        let s = signature(&defs[i]);
+        let n = s.chars().count().div_ceil(3); // as toolsearch::tokens_of counts
+        if n <= left {
+            left -= n;
+            lines.push(s);
+        } else {
+            names.extend(defs[i]["name"].as_str().map(String::from));
+        }
+    }
+    (lines.join("\n"), names)
 }
 
 /// Builds `irori.volume_set = (a) => __tool("irori.volume_set", a)` for every tool, nesting by dots.
@@ -758,12 +779,9 @@ mod tests {
         Env { rc: RunCode::new(work, c), most, order, seen }
     }
 
-    async fn run_with(e: &Env, args: Value) -> Value {
-        e.rc.work.begin("call");
-        e.rc.call(&mut Turn::default(), args).await.unwrap().value
-    }
     async fn run(e: &Env, code: &str) -> Value {
-        run_with(e, json!({"code": code})).await
+        e.rc.work.begin("call");
+        e.rc.call(&mut Turn::default(), json!({"code": code})).await.unwrap().value
     }
     async fn late(e: &Env) -> Vec<Value> {
         e.rc.work.wait(true).await;
@@ -796,7 +814,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_first_result_comes_back_and_the_rest_later() {
+    async fn what_is_ready_comes_back_and_the_rest_later() {
         let e = env(None);
         let v = run(&e, "return {a: irori.slow({n: 1, ms: 10}), b: irori.slow({n: 2, ms: 400})}").await;
         assert_eq!(v["result"], json!({"a": 1, "b": {"status": "running", "id": "w1"}}), "{v}");
@@ -806,25 +824,23 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let row = e.seen.lock().unwrap().iter().find(|x| x["ev"] == "result" && x["id"] == "call").cloned().unwrap();
         assert_eq!(serde_json::from_str::<Value>(row["result"].as_str().unwrap()).unwrap()["result"], json!({"a": 1, "b": 2}));
-        // until: all waits for both
-        let v = run_with(&e, json!({"code": "return [irori.slow({n: 1}), irori.slow({n: 2, ms: 400})]", "until": "all"})).await;
+        // both within the limit: nothing is left for later
+        let v = run(&e, "return [irori.slow({n: 1}), irori.slow({n: 2, ms: 100})]").await;
         assert_eq!(v, json!({"ok": true, "result": [1, 2]}));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_card_does_not_hold_the_reads() {
-        for until in ["first", "all"] {
-            let e = env(Some(500));
-            let v = run_with(&e, json!({"code": "return {v: irori.volume_set({level: 4}), a: irori.slow({n: 1})}", "until": until})).await;
-            assert_eq!(v["result"], json!({"v": {"status": "waiting", "id": "w1"}, "a": 1}), "{v}");
-            // the same call from another program: no second card, the same answer
-            let again = run(&e, "return [irori.volume_set({level: 4})]").await;
-            assert_eq!(again["result"][0]["status"], "waiting");
-            let l = late(&e).await;
-            assert_eq!(l.len(), 2);
-            assert!(l.iter().all(|x| x["result"]["set"] == 4), "{l:?}");
-            assert_eq!(e.seen.lock().unwrap().iter().filter(|x| x["ev"] == "approve").count(), 1);
-        }
+        let e = env(Some(500));
+        let v = run(&e, "return {v: irori.volume_set({level: 4}), a: irori.slow({n: 1})}").await;
+        assert_eq!(v["result"], json!({"v": {"status": "waiting", "id": "w1"}, "a": 1}), "{v}");
+        // the same call from another program: no second card, the same answer
+        let again = run(&e, "return [irori.volume_set({level: 4})]").await;
+        assert_eq!(again["result"][0]["status"], "waiting");
+        let l = late(&e).await;
+        assert_eq!(l.len(), 2);
+        assert!(l.iter().all(|x| x["result"]["set"] == 4), "{l:?}");
+        assert_eq!(e.seen.lock().unwrap().iter().filter(|x| x["ev"] == "approve").count(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -912,8 +928,9 @@ mod tests {
     async fn endless_loop_stops() {
         let e = env(None);
         let t = Instant::now();
-        let v = run_with(&e, json!({"code": "while (true) {}", "until": "all"})).await;
-        assert!(v["error"].as_str().unwrap().contains("JS time"), "{v}");
+        assert_eq!(run(&e, "while (true) {}").await["status"], "running");
+        let l = late(&e).await;
+        assert!(l[0]["result"]["error"].as_str().unwrap().contains("JS time"), "{l:?}");
         assert!(t.elapsed() < CPU_LIMIT + Duration::from_secs(3));
     }
 
@@ -926,7 +943,19 @@ mod tests {
 
     #[test]
     fn signature_lines() {
-        let s = signatures(&Fake::default().defs());
-        assert!(s.contains("irori.volume_set({level: integer}) — Set the volume."), "{s}");
+        let (s, rest) = listing(&Fake::default().defs(), "", 1000);
+        assert!(s.contains("irori.volume_set({level: integer}) — Set the volume.") && rest.is_empty(), "{s}");
+        let edits = json!({"name": "agent.edit", "description": "Edit, e.g. a line. More.", "inputSchema": {"type": "object", "required": ["edits"], "properties": {
+            "edits": {"type": "array", "items": {"type": "object", "required": ["old"], "properties": {"old": {"type": "string"}, "how": {"enum": ["a", "b"]}}}}}}});
+        assert_eq!(signature(&edits), "agent.edit({edits: Array<{how?: \"a\"|\"b\", old: string}>}) — Edit, e.g. a line.");
+    }
+
+    #[test]
+    fn over_the_budget_own_tools_and_matches_keep_their_signatures() {
+        let mut defs = Fake::default().defs();
+        defs.push(json!({"name": "agent.web_fetch", "description": "Fetch.", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}));
+        let (s, rest) = listing(&defs, "volume", 40);
+        assert_eq!(s.lines().map(|l| l.split('(').next().unwrap()).collect::<Vec<_>>(), ["agent.web_fetch", "irori.volume_set"], "{s}");
+        assert_eq!(rest, ["irori.windows", "irori.slow", "irori.set"]);
     }
 }

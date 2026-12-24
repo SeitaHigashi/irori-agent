@@ -549,15 +549,16 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         catalog.add(Arc::new(agent));
         catalog.add(Arc::new(sources::IroriSource { io: io.clone(), defs }));
         let all = catalog.defs();
-        let full = all.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget.max(300);
-        let list = if full { code::signatures(&all) } else { all.iter().filter_map(|d| d["name"].as_str()).collect::<Vec<_>>().join(", ") };
+        let (list, names) = code::listing(&all, &req.text, cfg.tool_budget.max(300));
         sys.push_str(&format!(
             "\n\nツールは run_code の JavaScript から関数として呼ぶ（look_screen・reply・plan・wait・done だけは直接）。\
              1 回の run_code で調べる・絞る・操作するをまとめ、結果は必要な分だけ return する。\
-             関数は Promise を返す。互いに頼らない呼び出しは await せず、return {{a: ..., b: ...}} のようにそのまま返す（await Promise.all でまとめない。先に届いた分から使えなくなる）。\
-             irori.* はデスクトップ（音量・明るさ・通知など）を操作するので頼まれたときだけ使う。{}\n{list}",
-            if full { "使える関数:" } else { "使える関数の名前（引数は tools.search(\"言葉\") で調べる）:" }
+             関数は Promise を返す。普通の非同期 JavaScript として書けばよい。約 5 秒で終わらない分は status で返り、結果は後から自動で届く。\
+             irori.* はデスクトップ（音量・明るさ・通知など）を操作するので頼まれたときだけ使う。使える関数:\n{list}"
         ));
+        if !names.is_empty() {
+            sys.push_str(&format!("\nほかの関数は名前だけ（引数は tools.search(\"言葉\") で調べる）: {}", names.join(", ")));
+        }
         let mut rc = code::RunCode::new(work.clone(), catalog);
         rc.read = Arc::clone(&read);
         tools.add(rc);
