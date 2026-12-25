@@ -511,6 +511,7 @@ QtObject {
     case "folder":      // at the start of a turn, and after change_folder
       takeFolder(e);
       if (e.note) push({ kind: "note", text: e.note });
+      if (e.handover) push({ kind: "handover", folder: e.path, text: e.handover });
       break;
     case "scratch": scratchUsed = e.used; break;   // after run_shell / the turn: how full the shell's /tmp is
     case "step": stepN = e.n; endOfReply(); activity = "Thinking"; break;

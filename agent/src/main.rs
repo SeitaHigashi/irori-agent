@@ -240,6 +240,9 @@ impl Llm for Models {
             }
             _ => messages,
         };
+        // after a handover only the request, the notes and what followed are sent; the records keep everything
+        let cut = store::fresh(messages);
+        let messages = cut.as_deref().unwrap_or(messages);
         let img = has_image(messages);
         let pick = |forced: bool| match (forced, img) {
             (true, true) => self.vision.as_ref().unwrap_or(&self.text),

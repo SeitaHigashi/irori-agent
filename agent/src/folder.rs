@@ -197,8 +197,10 @@ impl Tool<Turn> for ChangeFolder {
         function(
             "change_folder",
             "Change the current folder of this chat, when the user asks about a project or folder somewhere else. \
-             run_shell starts there, file paths are relative to it, and its instruction files (AGENTS.md / CLAUDE.md) are added to your instructions.",
-            json!({"path": {"type": "string", "description": "absolute, ~/..., or relative to the current folder"}}),
+             run_shell starts there, file paths are relative to it, and its instruction files (AGENTS.md / CLAUDE.md) are added to your instructions. \
+             When the earlier conversation is no longer needed there, pass summary: your context is then cleared and you go on from the summary alone.",
+            json!({"path": {"type": "string", "description": "absolute, ~/..., or relative to the current folder"},
+                   "summary": {"type": "string", "description": "handover notes for a fresh context: the goal, what you found, what is done, what to do next. Omit to keep the conversation."}}),
             &["path"],
         )
     }
@@ -208,6 +210,10 @@ impl Tool<Turn> for ChangeFolder {
             bail!("calls are still waiting or running: wait for them first");
         }
         let new = check(&resolve(&self.folder.get(), req_str(&args, "path")?))?;
+        let notes = args["summary"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        if notes.is_some() && new == self.folder.get() {
+            bail!("already in this folder: call change_folder without summary, or just go on");
+        }
         let loaded = load(&new, self.max);
         self.folder.set(new);
         if loaded.from_repo {
@@ -215,6 +221,9 @@ impl Tool<Turn> for ChangeFolder {
         }
         let mut ev = loaded.json();
         ev["ev"] = "folder".into();
+        if let Some(notes) = notes {
+            ev["handover"] = notes.into();
+        }
         self.io.emit(ev).await;
         *self.prompt.lock().unwrap() = Some(loaded.text.clone());
         Ok(loaded.json().into())

@@ -62,6 +62,8 @@ the agent runs with its own tools only.
 
 Every chat has a current folder, `~` at first. Pick another with the chip above the input (recent folders, or type a path),
 or ask: the model has `change_folder` (no card). `run_shell` starts there and the file tools take paths relative to it.
+When the model moves with a `summary` of where it stands, it goes on with a fresh context: it is sent only the instructions,
+your last question and that summary. The chat and its history keep everything, with a divider and the summary where it moved.
 Before each question the agent adds to its instructions `~/.config/irori/AGENTS.md`, then each folder's `AGENTS.md`
 (`CLAUDE.md` where there is none) from the git repository's top down to the current folder; outside a repository only the
 folder itself. Together they get at most 32 KiB and a quarter of the model's window, the nearest files first. A link out of

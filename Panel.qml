@@ -278,7 +278,7 @@ Column {
             id: content
             width: parent.width
             sourceComponent: !row.it ? null : row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
-              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : noteC
+              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : noteC
             property var it: row.it
           }
         }
@@ -678,6 +678,39 @@ Column {
       Text { id: rep; text: "Progress · step " + (it.step ?? ""); font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.accent }
       Rectangle { width: parent.width - rep.implicitWidth - 8; height: 1; anchors.verticalCenter: rep.verticalCenter
         color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.25) }
+    }
+  }
+  Component {
+    id: handoverC   // where the AI cleared its context: a divider, and the notes it went on from
+    Column {
+      id: hc
+      readonly property var it: parent?.it ?? ({})
+      readonly property bool open: root.openTools[it.uid] === true
+      width: parent?.width ?? 0
+      spacing: 6
+      Row {
+        width: parent.width
+        spacing: 8
+        Text { id: moved; width: Math.min(implicitWidth, parent.width - 24); elide: Text.ElideMiddle
+          text: "Moved to " + (hc.it.folder ?? "") + " · fresh context"; font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.accent }
+        Rectangle { width: Math.max(0, parent.width - moved.width - 8); height: 1; anchors.verticalCenter: moved.verticalCenter
+          color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.25) }
+      }
+      Rectangle {
+        width: parent.width
+        height: notes.implicitHeight + 16
+        radius: 10
+        color: root.ink(0.05)
+        Column {
+          id: notes
+          x: 10; y: 8
+          width: parent.width - 20
+          spacing: 4
+          Text { text: "Handover " + (hc.open ? "▾" : "▸"); font.family: root.t.font; font.pixelSize: root.small; color: root.t.fgDim }
+          Text { visible: hc.open; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: hc.it.text ?? ""; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
+        }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(hc.it.uid) }
+      }
     }
   }
   Component {
