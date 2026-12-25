@@ -1,7 +1,7 @@
 //! Conversations in agent.db (the memories live in the same file, in gotoku's table).
 //!
 //! Images are never stored: a message with image parts is saved with its text and a
-//! "[スクショ]" placeholder per image, so the history stays small and the next turn does not
+//! "[screenshot]" placeholder per image, so the history stays small and the next turn does not
 //! resend old pictures.
 
 use std::collections::HashMap;

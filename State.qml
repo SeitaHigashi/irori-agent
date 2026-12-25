@@ -184,7 +184,7 @@ QtObject {
   // sites web_fetch opens without a card after the chat read from this PC: "docs.rs" or "github.com/me"
   readonly property var webAllow: api.settings.webAllow ?? []
 
-  // Auto-approval (design doc "判定モデルによる自動許可"): a judge model decides before a confirm card.
+  // Auto-approval (design doc: auto-approval by a judge model): a judge model decides before a confirm card.
   readonly property bool autoApprove: api.settings.autoApprove ?? false
   readonly property var judgeRef: api.settings.judgeModel ?? null          // {provider, id}; null = same as chat
   // judge candidates: only decision models (typed answers on <base>/systemone, no chat); chat LLMs are never

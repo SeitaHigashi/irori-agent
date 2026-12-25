@@ -22,7 +22,7 @@ Column {
   property string view: "chat"     // chat | history
   property bool profMenu: false    // the model list above the bottom row
   property bool folderMenu: false  // recent folders and the instruction files, above the folder chip
-  // Chat text size: one of irori's type-scale steps (Settings > 表示 > 文字サイズ); notes and tool
+  // Chat text size: one of irori's type-scale steps (Settings > Appearance > text size); notes and tool
   // details go one step smaller.
   readonly property var smaller: ({ textSm: "textXs", textMd: "textSm", textLg: "textMd", textXl: "textLg" })
   readonly property string sizeKey: smaller[st?.textSize] ? st.textSize : "textSm"
@@ -104,7 +104,7 @@ Column {
       color: b.primary ? root.t.onAccent : root.t.fg }
     MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked() }
   }
-  // Consecutive tool rows become one {kind: "tools", rows} block (design doc "ツール呼び出しのまとめ表示");
+  // Consecutive tool rows become one {kind: "tools", rows} block (design doc: grouped tool calls);
   // run_code's own calls (sub) stay in it, drawn under run_code
   function grouped(items) {
     const out = [];
@@ -215,7 +215,7 @@ Column {
     Binding on contentHeight { value: msgs.implicitHeight; when: !flick.moving; restoreMode: Binding.RestoreNone }
     boundsBehavior: Flickable.StopAtBounds
     // Follow the stream only from the bottom and with no detail card open; otherwise the view stays where it is
-    // (design doc "詳細を見ている間は動かさない").
+    // (design doc: stay put while a detail is open).
     property bool follow: true
     property real backTo: -1       // where to return to once the content is laid out again
     property int anchor: 0         // the tool row last clicked: it keeps its place when rows above it come and go
@@ -525,7 +525,7 @@ Column {
           }
           font.family: root.t.font; font.pixelSize: root.body; color: root.t.fgDim
         }
-        Rectangle {   // who let it run (design doc "実行が許可された理由の表示"); a declined row has its ✕ only
+        Rectangle {   // who let it run (design doc: why a call was allowed); a declined row has its ✕ only
           id: jt
           readonly property string by: tc.it.judging ? "judging" : tc.it.why?.by ?? (tc.it.judge ? "judge" : "")
           readonly property var p: (tc.it.why?.judge ?? tc.it.judge)?.p ?? null
@@ -553,7 +553,7 @@ Column {
         property var it: tc.it }
     }
   }
-  // A tool call's detail card (design doc "ツール呼び出しの詳細カード"): arguments and result,
+  // A tool call's detail card (design doc: tool call detail card): arguments and result,
   // pretty-printed, selectable, Copy; made only while its row is open.
   Component {
     id: detailC

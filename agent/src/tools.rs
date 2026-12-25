@@ -115,7 +115,7 @@ impl Tool<Turn> for ToolSearch {
     fn schema(&self) -> Value {
         function(
             "tool_search",
-            "Look for a desktop tool by what it does (e.g. \"volume\", \"night light\", \"画面を暗く\"). Returns the matching tools with \
+            "Look for a desktop tool by what it does (e.g. \"volume\", \"night light\", \"dim the screen\"). Returns the matching tools with \
              their arguments; run one with call_tool. Tools already in your tool list are not repeated here.",
             json!({"query": {"type": "string"}}),
             &["query"],
