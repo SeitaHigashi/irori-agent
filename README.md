@@ -27,6 +27,7 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 | `capture` | "take a screenshot" (`what`: window / screen); the panel steps aside, runs grim, answers `{"id", "path"}` |
 | `tools` | "list irori's AI tools"; the panel answers `{"id", "tools": [...]}` from `api.tools.list()` (MCP-shaped definitions) |
 | `call_tool` | "run this irori tool" (`name`, `args`, `confirmed`); the panel answers `{"id", ok, text?, data?, error?}` from `api.tools.call()` |
+| `folder` | the chat's folder and the instruction files read there (`path`, `files`, `skipped`, `note`); the request's `folder` sets it |
 | `approve` | a state-changing tool waits for the user's OK; the panel answers `{"id", "ok"}`. Several can be open: the panel shows them one at a time |
 | `withdraw` | an `approve` nobody waits for any more (`id`) |
 | `usage`, `end`, `error` | tokens; end of turn (reason, steps, `context` window used, and the loop guards: `repairs`, `blocked`, `masked`); failure |
@@ -56,6 +57,18 @@ function of its own (`irori__volume_set`: `.` becomes `__` for OpenAI-compatible
 irori would ask about (policy `ask`) is approved in this panel and then run with `confirmed`, so the user answers once;
 policy `auto` runs directly and `off` tools are not listed. With an irori that has no registry the list is empty and
 the agent runs with its own tools only.
+
+### Current folder and AGENTS.md
+
+Every chat has a current folder, `~` at first. Pick another with the chip above the input (recent folders, or type a path),
+or ask: the model has `change_folder` (no card). `run_shell` starts there and the file tools take paths relative to it.
+When the model moves with a `summary` of where it stands, it goes on with a fresh context: it is sent only the instructions,
+your last question and that summary. The chat and its history keep everything, with a divider and the summary where it moved.
+Before each question the agent adds to its instructions `~/.config/irori/AGENTS.md`, then each folder's `AGENTS.md`
+(`CLAUDE.md` where there is none) from the git repository's top down to the current folder; outside a repository only the
+folder itself. Together they get at most 32 KiB and a quarter of the model's window, the nearest files first. A link out of
+the repository is not followed, a temporary folder can't be chosen, and nothing in these files loosens a confirm card. Reading
+a folder's file counts as reading this PC (see `web_fetch` below).
 
 ### Files
 
@@ -108,7 +121,7 @@ irori-agent's own, irori's registry); a new source such as an MCP server only im
 Nothing runs between turns. Closing the panel does not stop a turn; Esc in the panel kills it.
 Conversations and memories are in `$XDG_STATE_HOME/irori/ai/agent.db` (images are never stored).
 
-Other subcommands: `list`, `show <id>`, `delete <id>`, `prune <days>`, `models` (all take `--config '{...}'`).
+Other subcommands: `list`, `show <id>`, `folder [path]`, `delete <id>`, `prune <days>`, `models` (all take `--config '{...}'`).
 
 ## Install (Nix, home-manager)
 

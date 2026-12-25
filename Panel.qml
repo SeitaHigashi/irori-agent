@@ -21,6 +21,7 @@ Column {
   readonly property color warn: t.danger ?? "#B03A2E"
   property string view: "chat"     // chat | history
   property bool profMenu: false    // the model list above the bottom row
+  property bool folderMenu: false  // recent folders and the instruction files, above the folder chip
   // Chat text size: one of irori's type-scale steps (Settings > 表示 > 文字サイズ); notes and tool
   // details go one step smaller.
   readonly property var smaller: ({ textSm: "textXs", textMd: "textSm", textLg: "textMd", textXl: "textLg" })
@@ -60,7 +61,7 @@ Column {
   width: 440
   spacing: 10
 
-  Component.onCompleted: { if (st) { st.views++; st.unread = false; input.text = st.draft; input.cursorPosition = input.length; restore(); } input.forceActiveFocus(); }
+  Component.onCompleted: { if (st) { st.views++; st.unread = false; input.text = st.draft; input.cursorPosition = input.length; restore(); st.loadFolder(st.folder); } input.forceActiveFocus(); }
   Component.onDestruction: if (st) {
     if (st.reopen && !stage) st.kept = { tools: openTools, groups: openGroups, y: flick.follow ? -1 : flick.contentY };
     st.views--;
@@ -277,7 +278,7 @@ Column {
             id: content
             width: parent.width
             sourceComponent: !row.it ? null : row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
-              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : noteC
+              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : noteC
             property var it: row.it
           }
         }
@@ -680,6 +681,39 @@ Column {
     }
   }
   Component {
+    id: handoverC   // where the AI cleared its context: a divider, and the notes it went on from
+    Column {
+      id: hc
+      readonly property var it: parent?.it ?? ({})
+      readonly property bool open: root.openTools[it.uid] === true
+      width: parent?.width ?? 0
+      spacing: 6
+      Row {
+        width: parent.width
+        spacing: 8
+        Text { id: moved; width: Math.min(implicitWidth, parent.width - 24); elide: Text.ElideMiddle
+          text: "Moved to " + (hc.it.folder ?? "") + " · fresh context"; font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.accent }
+        Rectangle { width: Math.max(0, parent.width - moved.width - 8); height: 1; anchors.verticalCenter: moved.verticalCenter
+          color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.25) }
+      }
+      Rectangle {
+        width: parent.width
+        height: notes.implicitHeight + 16
+        radius: 10
+        color: root.ink(0.05)
+        Column {
+          id: notes
+          x: 10; y: 8
+          width: parent.width - 20
+          spacing: 4
+          Text { text: "Handover " + (hc.open ? "▾" : "▸"); font.family: root.t.font; font.pixelSize: root.small; color: root.t.fgDim }
+          Text { visible: hc.open; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: hc.it.text ?? ""; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
+        }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(hc.it.uid) }
+      }
+    }
+  }
+  Component {
     id: noteC
     Text {
       readonly property var it: parent?.it ?? ({})
@@ -798,6 +832,73 @@ Column {
         text: statusLine.secs + " s" + ((root.st?.stepN ?? 0) ? " · step " + root.st.stepN : "")
               + (tk ? " · " + (tk >= 1000 ? (tk / 1000).toFixed(1) + "k" : tk) : "")
         font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
+    }
+  }
+  Rectangle {   // the folder menu (the chip below toggles it)
+    visible: root.view === "chat" && root.folderMenu
+    width: parent.width; height: fm.implicitHeight + 8; radius: 10
+    color: root.card; border.color: root.ink(0.1)
+    Column {
+      id: fm
+      x: 4; y: 4; width: parent.width - 8
+      Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Folder for this chat"; font.pixelSize: root.t.textXs }
+      Repeater {
+        model: [root.st?.folder ?? "~"].concat((root.st?.folderRecent ?? []).filter(f => f !== root.st.folder && f !== "~")).concat(root.st?.folder !== "~" ? ["~"] : [])
+        Rectangle {
+          id: fo
+          required property string modelData
+          readonly property bool cur: modelData === root.st.folder
+          width: fm.width; height: 28; radius: 7
+          color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : foma.containsMouse ? root.ink(0.05) : "transparent"
+          Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle
+            text: (fo.cur ? "✓ " : "") + fo.modelData
+            font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: fo.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
+          MouseArea { id: foma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: menu row
+            onClicked: { root.st.loadFolder(fo.modelData); root.folderMenu = false; input.forceActiveFocus(); } }
+        }
+      }
+      Rectangle {
+        width: fm.width; height: 28; radius: 7
+        color: root.ink(0.04)
+        TextInput {   // allow-raw: path field inside a plugin (irori's Field is not exported to plugins)
+          id: fq
+          x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; clip: true
+          font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
+          Keys.onEscapePressed: e => { root.folderMenu = false; input.forceActiveFocus(); e.accepted = true; }
+          onAccepted: { root.st.loadFolder(text); text = ""; }
+          Text { visible: !fq.text; text: "Type a path, then Enter"; font: fq.font; color: root.t.fgDim }
+        }
+      }
+      Small { visible: !!root.st?.folderError; leftPadding: 8; topPadding: 4; font.pixelSize: root.t.textXs; color: root.warn; text: root.st?.folderError ?? "" }
+      Small { visible: (root.st?.folderFiles.length ?? 0) > 0; leftPadding: 8; topPadding: 8; bottomPadding: 2; font.pixelSize: root.t.textXs; text: "Instructions read" }
+      Repeater {
+        model: root.st?.folderFiles ?? []
+        Small { required property var modelData; leftPadding: 8; width: fm.width; wrapMode: Text.NoWrap; elide: Text.ElideMiddle; font.pixelSize: root.t.textXs
+          text: modelData.path + "  ·  " + (modelData.bytes / 1024).toFixed(1) + " KB" + (modelData.cut ? " (cut)" : "") }
+      }
+      Repeater {
+        model: root.st?.folderSkipped ?? []
+        Small { required property string modelData; leftPadding: 8; width: fm.width; font.pixelSize: root.t.textXs; color: root.warn; text: "Left out: " + modelData }
+      }
+    }
+  }
+  Row {
+    visible: root.view === "chat"
+    width: parent.width
+    spacing: 8
+    Rectangle {   // the chat's current folder; click to change it (not while a turn runs)
+      id: folderChip
+      width: Math.min(fct.implicitWidth + 16, parent.width - 140); height: 22; radius: 7
+      color: fma.containsMouse || root.folderMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
+      Text { id: fct; anchors.centerIn: parent; width: Math.min(implicitWidth, folderChip.width - 16); elide: Text.ElideMiddle
+        text: (root.st?.folder ?? "~") + (root.folderMenu ? " ▾" : " ▴"); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
+      MouseArea { id: fma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: chip toggle
+        onClicked: { if (root.st.busy) return; root.folderMenu = !root.folderMenu; root.profMenu = false; if (root.folderMenu) root.st.loadFolder(root.st.folder); } }
+    }
+    Small {
+      readonly property int n: root.st?.folderFiles.length ?? 0
+      width: 130; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.NoWrap; font.pixelSize: root.t.textXs
+      text: n ? n + (n > 1 ? " instruction files" : " instruction file") : ""
     }
   }
   Row {
@@ -934,12 +1035,13 @@ Column {
   }
 
   function sendInput() {
-    if (st.send(input.text)) { input.text = ""; flick.latest(); }
+    if (st.send(input.text)) { input.text = ""; folderMenu = false; flick.latest(); }
   }
   function key(e) {
     const ctrl = e.modifiers & Qt.ControlModifier;
     if (st.approval && (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && !input.text) { st.approve(true); e.accepted = true; return; }
     if (e.key === Qt.Key_Escape && st.busy && st.tooSoon()) { e.accepted = true; return; }   // a second Esc must not stop the turn
+    if (e.key === Qt.Key_Escape && folderMenu) { folderMenu = false; e.accepted = true; return; }
     if (e.key === Qt.Key_Escape && profMenu) { profMenu = false; e.accepted = true; return; }
     if (e.key === Qt.Key_Escape) {
       e.accepted = true;

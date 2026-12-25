@@ -3,11 +3,12 @@
 //! `irori-agent turn` reads the request (one JSON line) on stdin, runs gotoku's tool loop
 //! against an OpenAI-compatible server and writes JSON Lines events on stdout; approvals and
 //! screenshots are asked of the panel over the same pipes (see `proto`). Other subcommands
-//! serve the history: `list`, `show <id>`, `delete <id>`, `prune <days>`, and `models`.
+//! serve the history: `list`, `show <id>`, `delete <id>`, `prune <days>`, the folder menu `folder [path]`, and `models`.
 
 mod code;
 mod desktop;
 mod files;
+mod folder;
 mod highlight;
 mod judge;
 mod proto;
@@ -154,6 +155,9 @@ struct Request {
     attachments: Vec<Attachment>,
     #[serde(default)]
     config: Config,
+    /// The current folder; empty keeps the conversation's (home for a new one).
+    #[serde(default)]
+    folder: String,
 }
 
 const USER_AGENT: &str = "irori-agent/0.1";
@@ -207,6 +211,9 @@ struct Models {
     text_auto: OpenAiLlm,
     vision_auto: Option<OpenAiLlm>,
     auto: std::sync::atomic::AtomicBool,
+    /// The system prompt up to the folder's block, and that block once `change_folder` rewrote it.
+    base: String,
+    folder: Arc<Mutex<Option<String>>>,
 }
 
 /// Whether a failed round looks like the server refusing `tool_choice: "required"`.
@@ -223,6 +230,19 @@ fn has_image(msgs: &[Message]) -> bool {
 impl Llm for Models {
     async fn chat(&self, messages: &[Message], tools: &[Value], on_delta: &mut (dyn for<'d> FnMut(Delta<'d>) + Send)) -> Result<gotoku::Reply> {
         use std::sync::atomic::Ordering::Relaxed;
+        // the history keeps the prompt the turn began with; a changed folder rewrites what is sent
+        let changed = self.folder.lock().unwrap().as_ref().map(|f| format!("{}\n\n{f}", self.base));
+        let rewritten: Vec<Message>;
+        let messages = match changed {
+            Some(sys) if messages.first().is_some_and(|m| m.role == "system") => {
+                rewritten = std::iter::once(Message::new("system", sys)).chain(messages[1..].iter().cloned()).collect();
+                &rewritten[..]
+            }
+            _ => messages,
+        };
+        // after a handover only the request, the notes and what followed are sent; the records keep everything
+        let cut = store::fresh(messages);
+        let messages = cut.as_deref().unwrap_or(messages);
         let img = has_image(messages);
         let pick = |forced: bool| match (forced, img) {
             (true, true) => self.vision.as_ref().unwrap_or(&self.text),
@@ -558,6 +578,53 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     });
     let read = sources::ReadPc::default();
     read.store(store.has_read(&conv)? || !req.attachments.is_empty(), Relaxed);
+    let make = |model: &str, forced: bool| -> Result<OpenAiLlm> {
+        let mut l = OpenAiLlm::new(&cfg.base_url, model)?;
+        l.api_key = cfg.api_key.clone().filter(|k| !k.is_empty());
+        l.reasoning_effort = cfg.reasoning_effort.clone().filter(|e| !e.is_empty());
+        l.tool_choice = forced.then(|| "required".into());
+        Ok(l)
+    };
+    let has_vision = !cfg.vision_model.is_empty() && cfg.vision_model != cfg.model;
+    let text = make(&cfg.model, true)?;
+    let vision = if has_vision { Some(make(&cfg.vision_model, true)?) } else { None };
+    // the smaller window of the models this turn may use
+    let ctx_tokens = if cfg.context_tokens > 0 {
+        Some(cfg.context_tokens)
+    } else {
+        let window = async |model: &str| {
+            for id in untagged(model) {
+                if let Some(n) = make(id, true).ok()?.context_window().await {
+                    return Some(n);
+                }
+            }
+            None
+        };
+        let t = window(&cfg.model).await;
+        let v = if has_vision { window(&cfg.vision_model).await } else { None };
+        t.into_iter().chain(v).min()
+    };
+    // the chat's folder and its instruction files
+    let wanted = if req.folder.is_empty() { store.folder(&conv)?.unwrap_or_else(|| "~".into()) } else { req.folder.clone() };
+    let home = std::path::PathBuf::from(shell::home());
+    let (cwd, gone) = match folder::check(&folder::resolve(&home, &wanted)) {
+        Ok(p) => (p, None),
+        Err(e) => (home, Some(format!("{e:#}; using ~"))),
+    };
+    let max_instructions = folder::budget(ctx_tokens);
+    let loaded = folder::load(&cwd, max_instructions);
+    if loaded.from_repo {
+        read.store(true, Relaxed);
+    }
+    let cwd = folder::Folder::new(cwd);
+    store.set_folder(&conv, &cwd.get().to_string_lossy())?;
+    let mut ev = loaded.json();
+    ev["ev"] = "folder".into();
+    if let Some(note) = gone {
+        ev["note"] = note.into();
+    }
+    io.emit(ev).await;
+    let prompt: Arc<Mutex<Option<String>>> = Default::default();
     let work = work::Work::new(io.clone(), judge, cfg.shell_allow.clone(), defs.clone());
     let fits = defs.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget;
     let code_mode = match cfg.tool_mode.as_str() {
@@ -585,11 +652,11 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             now_ms: now,
         }));
         if cfg.shell {
-            v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)) }));
+            v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)), folder: cwd.clone() }));
         }
         if with_files {
             let max = if code_mode { files::READ_IN_CODE } else { files::READ_DIRECT };
-            v.extend(files::Files::new(io.clone(), shell::Judge::new(cfg.shell_allow.clone()), work.judge.clone(), Some(shell::Scratch::new(&conv, cfg.scratch_mb)), max).tools());
+            v.extend(files::Files::new(io.clone(), shell::Judge::new(cfg.shell_allow.clone()), work.judge.clone(), Some(shell::Scratch::new(&conv, cfg.scratch_mb)), cwd.clone(), max).tools());
         }
         v
     };
@@ -599,6 +666,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     let mut tools = Toolbox::<Turn>::new();
     tools.add(ReplyTool { plan: code_mode });
+    tools.add(folder::ChangeFolder { folder: cwd.clone(), io: io.clone(), work: work.clone(), read: Arc::clone(&read), max: max_instructions, prompt: Arc::clone(&prompt) });
     let look = desktop::tools(io.clone(), cfg.look);
     if code_mode {
         own.extend(look);
@@ -634,43 +702,22 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         tools.extend(work::Later::all(irori.tools, &work));
         tools.extend(work::Later::all(own, &work));
     }
+    let base = sys.clone();
+    sys.push_str("\n\n");
+    sys.push_str(&loaded.text);
     let mut msgs = vec![Message::new("system", sys)];
     msgs.extend(store.context(&conv, cfg.history)?);
     let first_new = msgs.len();
     msgs.push(user);
 
-    let make = |model: &str, forced: bool| -> Result<OpenAiLlm> {
-        let mut l = OpenAiLlm::new(&cfg.base_url, model)?;
-        l.api_key = cfg.api_key.clone().filter(|k| !k.is_empty());
-        l.reasoning_effort = cfg.reasoning_effort.clone().filter(|e| !e.is_empty());
-        l.tool_choice = forced.then(|| "required".into());
-        Ok(l)
-    };
-    let has_vision = !cfg.vision_model.is_empty() && cfg.vision_model != cfg.model;
-    let text = make(&cfg.model, true)?;
-    let vision = if has_vision { Some(make(&cfg.vision_model, true)?) } else { None };
-    // the smaller window of the models this turn may use
-    let ctx_tokens = if cfg.context_tokens > 0 {
-        Some(cfg.context_tokens)
-    } else {
-        let window = async |model: &str| {
-            for id in untagged(model) {
-                if let Some(n) = make(id, true).ok()?.context_window().await {
-                    return Some(n);
-                }
-            }
-            None
-        };
-        let t = window(&cfg.model).await;
-        let v = if has_vision { window(&cfg.vision_model).await } else { None };
-        t.into_iter().chain(v).min()
-    };
     let llm = Models {
         text,
         vision,
         text_auto: make(&cfg.model, false)?,
         vision_auto: if has_vision { Some(make(&cfg.vision_model, false)?) } else { None },
         auto: false.into(),
+        base,
+        folder: prompt,
     };
 
     let mut panel = Panel::new(io.clone(), work.clone());
@@ -744,6 +791,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         msgs.push(Message::new("user", format!("{LATE_RESULTS}\n{l}")));
     }
     let saver = panel.save.take().context("no saver")?;
+    store.set_folder(&conv, &cwd.get().to_string_lossy())?;
     let Some(result) = result else {
         if read.load(Relaxed) {
             store.mark_read(&conv)?;
@@ -827,7 +875,19 @@ async fn main_inner() -> Result<()> {
         "show" => {
             let id = args.get(1).ok_or_else(|| anyhow!("usage: irori-agent show <id>"))?;
             let store = Store::open(&db_path(&cli_config(&args)?)?)?;
-            print(&json!({"conversation": id, "items": store.show(id)?}));
+            let folder = store.folder(id)?.map_or_else(|| "~".into(), |f| folder::short(f.as_ref()));
+            print(&json!({"conversation": id, "items": store.show(id)?, "folder": folder}));
+            Ok(())
+        }
+        // irori-agent folder [path]: what a chat in that folder would read, and the folders used lately
+        "folder" => {
+            let cfg = cli_config(&args)?;
+            let path = args.get(1).filter(|p| *p != "--config").map_or("~", String::as_str);
+            let p = folder::check(&folder::resolve(shell::home().as_ref(), path))?;
+            let max = folder::budget((cfg.context_tokens > 0).then_some(cfg.context_tokens));
+            let mut v = folder::load(&p, max).json();
+            v["recent"] = Store::open(&db_path(&cfg)?)?.recent_folders(6)?.iter().map(|f| folder::short(f.as_ref())).collect::<Vec<_>>().into();
+            print(&v);
             Ok(())
         }
         "delete" => {
@@ -883,7 +943,7 @@ async fn main_inner() -> Result<()> {
             print(&json!({"results": r["results"].as_array().map_or(0, Vec::len)}));
             Ok(())
         }
-        _ => bail!("usage: irori-agent turn | list | show <id> | delete <id> | prune <days> | models | judge-test | search-test | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
+        _ => bail!("usage: irori-agent turn | list | show <id> | folder [path] | delete <id> | prune <days> | models | judge-test | search-test | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
     }
 }
 

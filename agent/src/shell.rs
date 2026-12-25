@@ -872,6 +872,8 @@ pub struct RunShell {
     pub io: Option<Io>,
     /// The conversation's /tmp (None: an empty one per command).
     pub scratch: Option<Scratch>,
+    /// Where a command runs unless it says otherwise.
+    pub folder: crate::folder::Folder,
 }
 
 impl RunShell {
@@ -903,7 +905,7 @@ pub fn card_into(ev: &mut Value, allow: &Option<Vec<String>>, name: &str, args: 
     if name != NAME && name != "agent.run_shell" {
         return;
     }
-    ev["shell"] = RunShell { judge: Judge::new(allow.clone()), io: None, scratch: None }.card(args);
+    ev["shell"] = RunShell { judge: Judge::new(allow.clone()), io: None, scratch: None, folder: Default::default() }.card(args);
 }
 
 impl RunShell {
@@ -966,7 +968,7 @@ impl Tool<Turn> for RunShell {
                 TIMEOUT.as_secs() / 60,
                 MAX_OUTPUT
             ),
-            json!({"command": {"type": "string"}, "cwd": {"type": "string", "description": "working folder, default home"}}),
+            json!({"command": {"type": "string"}, "cwd": {"type": "string", "description": "working folder, default the current folder"}}),
             &["command"],
         )
     }
@@ -980,11 +982,9 @@ impl Tool<Turn> for RunShell {
     async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
         let line = parse(req_str(&args, "command")?)?;
         let sandbox = self.judge.judge(&line) == Verdict::Auto;
-        let cwd = match args["cwd"].as_str().filter(|s| !s.is_empty()) {
-            Some(c) if c.starts_with('~') => format!("{}{}", home(), &c[1..]),
-            Some(c) => c.to_string(),
-            None => home(),
-        };
+        let base = self.folder.get();
+        let cwd = args["cwd"].as_str().filter(|s| !s.is_empty()).map_or_else(|| base.clone(), |c| crate::folder::resolve(&base, c));
+        let cwd = cwd.to_string_lossy().into_owned();
         if self.isolated(&args, &line) {
             return Ok(self.run_isolated(&render(&line), &cwd, &args).await?.into());
         }
@@ -1130,7 +1130,7 @@ mod tests {
 
     #[test]
     fn the_card_carries_the_allow_list() {
-        let sh = RunShell { judge: Judge::new(Some(vec!["ls".into()])), io: None, scratch: None };
+        let sh = RunShell { judge: Judge::new(Some(vec!["ls".into()])), io: None, scratch: None, folder: Default::default() };
         assert_eq!(sh.card(&json!({"command": "journalctl"}))["allow"], json!(["ls"]));
     }
 

@@ -10,7 +10,7 @@ use anyhow::Result;
 use gotoku::agent::REPORT;
 use gotoku::context::LATE_RESULTS;
 use gotoku::{Content, Message, Part};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 pub const IMAGE_PLACEHOLDER: &str = "[screenshot]";
@@ -64,6 +64,7 @@ impl Store {
         )?;
         // added later: why a tool call ran, on its result's row (the model never sees it)
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN why TEXT", []);
+        let _ = conn.execute("ALTER TABLE conversations ADD COLUMN cwd TEXT", []);
         Ok(Self { conn })
     }
 
@@ -72,6 +73,22 @@ impl Store {
         let title = gotoku::text::truncate(first_text.lines().next().unwrap_or("").trim(), 40);
         self.conn.execute("INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![id, title, now_ms])?;
         Ok(())
+    }
+
+    pub fn set_folder(&self, id: &str, path: &str) -> Result<()> {
+        self.conn.execute("UPDATE conversations SET cwd = ?2 WHERE id = ?1", params![id, path])?;
+        Ok(())
+    }
+
+    pub fn folder(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT cwd FROM conversations WHERE id = ?1", params![id], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// Folders of past conversations, the latest first.
+    pub fn recent_folders(&self, limit: usize) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT cwd FROM conversations WHERE cwd IS NOT NULL GROUP BY cwd ORDER BY MAX(updated_at) DESC LIMIT ?1")?;
+        let rows = st.query_map(params![limit as i64], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn next_seq(&self, id: &str) -> Result<i64> {
@@ -139,7 +156,11 @@ impl Store {
     pub fn context(&self, id: &str, limit: usize) -> Result<Vec<Message>> {
         let mut v: Vec<Message> = Vec::new();
         let mut replies: Vec<String> = Vec::new(); // ids of the reply calls still waiting for their result
-        for mut m in self.history(id, i64::MAX as usize)? {
+        let mut all = self.history(id, i64::MAX as usize)?;
+        if let Some(cut) = fresh(&all) {
+            all = cut;
+        }
+        for mut m in all {
             m.reasoning = None;
             match m.role.as_str() {
                 "user" => {
@@ -199,6 +220,35 @@ impl Store {
         self.conn.execute("DELETE FROM messages WHERE conversation IN (SELECT id FROM conversations WHERE updated_at < ?1)", params![before_ms])?;
         Ok(self.conn.execute("DELETE FROM conversations WHERE updated_at < ?1", params![before_ms])?)
     }
+}
+
+/// The handover notes of a `change_folder` call that asked for a fresh context.
+fn handover_of(args: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(args).ok()?;
+    v["summary"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// The messages cut at the last `change_folder` that handed over: the system prompt, the user's last words
+/// before it with the notes, and everything from that call on. None when nothing handed over.
+// shortcut: a call whose refusal was masked counts as done, and `fold` (after a progress report) drops the call and so
+// the cut; keep the handover as state of the turn if either shows up in practice.
+pub fn fresh(msgs: &[Message]) -> Option<Vec<Message>> {
+    let done = |id: &str| msgs.iter().rev().any(|m| m.tool_call_id.as_deref() == Some(id) && !m.text().starts_with("{\"error\""));
+    let (at, notes) = msgs.iter().enumerate().rev().find_map(|(i, m)| {
+        let c = m.tool_calls.iter().flatten().rev().find(|c| c.function.name == "change_folder" && done(&c.id))?;
+        Some((i, handover_of(&c.function.arguments)?))
+    })?;
+    let own = |m: &&Message| m.role == "user" && !["(system)", "[images returned by", LATE_RESULTS].iter().any(|p| m.text().starts_with(p));
+    let mut request = msgs[..at].iter().rev().find(own)?.clone();
+    let words = request.text();
+    let words = words.split("\n\n[fresh context]").next().unwrap_or_default();
+    let note = format!("\n\n[fresh context] The earlier conversation and tool results are gone. Go on from your handover notes:\n{notes}");
+    match &mut request.content {
+        Some(Content::Parts(parts)) => parts.push(Part::Text { text: note }),
+        content => *content = Some(Content::Text(format!("{words}{note}"))),
+    }
+    let system = msgs.iter().take_while(|m| m.role == "system").cloned();
+    Some(system.chain([request]).chain(msgs[at..].iter().cloned()).collect())
 }
 
 /// What the user typed in a "user" message; None for the loop's own notes and tool images.
@@ -324,6 +374,10 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                 if let Some(row) = out.iter_mut().rev().find(|r| r["kind"] == "tool" && r["id"] == id.as_str()) {
                     row["ok"] = ok.into();
                     row["result"] = gotoku::text::truncate(&m.text(), crate::SHOWN_RESULT).into();
+                    let notes = handover_of(row["args"].as_str().unwrap_or_default()).filter(|_| ok && row["name"] == "change_folder");
+                    if let Some(notes) = notes {
+                        out.push(json!({"kind": "handover", "folder": v["path"], "text": notes}));
+                    }
                 }
             }
             _ => {}
@@ -336,6 +390,23 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
 mod tests {
     use super::*;
     use gotoku::testing::{call, reply};
+
+    #[test]
+    fn a_handover_cuts_what_is_sent() {
+        let call = |id: &str, args: &str| -> Message {
+            serde_json::from_value(json!({"role": "assistant", "tool_calls": [{"id": id, "type": "function", "function": {"name": "change_folder", "arguments": args}}]})).unwrap()
+        };
+        let mut msgs = vec![Message::new("system", "s"), Message::new("user", "old"), Message::new("user", "fix it"),
+            call("2", r#"{"path": "a"}"#), Message::tool_result("2", "{}".into())];
+        assert!(fresh(&msgs).is_none(), "no summary keeps the conversation");
+        msgs.extend([call("3", r#"{"path": "b", "summary": "do X"}"#), Message::tool_result("3", r#"{"error": "no"}"#.into())]);
+        assert!(fresh(&msgs).is_none(), "a refused call changes nothing");
+        msgs.extend([call("4", r#"{"path": "c", "summary": "do Y"}"#), Message::tool_result("4", "{}".into())]);
+        let cut = fresh(&msgs).unwrap();
+        assert_eq!(cut.len(), 4);
+        assert!(cut[1].text().starts_with("fix it\n\n[fresh context]") && cut[1].text().ends_with("do Y"));
+        assert_eq!(fresh(&cut).unwrap()[1].text(), cut[1].text(), "cutting twice changes nothing");
+    }
 
     #[test]
     fn a_report_gets_a_heading_and_saving_again_does_not_double_the_turn() {

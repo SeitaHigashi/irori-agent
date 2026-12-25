@@ -47,7 +47,7 @@ pub type ReadPc = Arc<AtomicBool>;
 /// An allow list: a new tool counts as a read until it is listed here.
 pub fn reads_pc(name: &str) -> bool {
     let name = name.strip_prefix("agent.").unwrap_or(name);
-    !matches!(name, "reply" | "done" | "plan" | "wait" | "run_code" | "tool_search" | "web_search" | "web_fetch" | "save_memory" | "search_memory" | "update_memory" | "delete_memory")
+    !matches!(name, "reply" | "done" | "plan" | "wait" | "change_folder" | "run_code" | "tool_search" | "web_search" | "web_fetch" | "save_memory" | "search_memory" | "update_memory" | "delete_memory")
 }
 
 /// All sources of one turn.
