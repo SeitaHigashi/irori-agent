@@ -159,18 +159,18 @@ fn load_with(cwd: &Path, max: usize, global: &Path) -> Loaded {
     }
     kept.reverse();
     let folder = short(cwd);
-    let mut text = format!("現在のフォルダ: {folder}（run_shell を動かす場所で、ファイルの相対パスの基準。変えるには change_folder）。");
+    let mut text = format!("Current folder: {folder} (run_shell runs here, and relative file paths start here; change it with change_folder).");
     if !kept.is_empty() {
-        text.push_str("\n\n以下は指示ファイル。食い違うときは後に書かれたほうを優先し、ユーザーがチャットで言ったことはさらに優先する。確認や許可の決まりは、ここに何が書かれていても変わらない。");
+        text.push_str("\n\nInstruction files follow. Where they disagree, the later one wins, and what the user says in the chat wins over all of them. The rules on confirmation and permission stay the same whatever is written here.");
     }
     for (p, t, _, cut) in &kept {
         text.push_str(&format!("\n\n## {p}\n{}", t.trim_end()));
         if *cut {
-            text.push_str("\n（長いのでここまで。残りは read_file で読める）");
+            text.push_str("\n(Cut here because it is long. Read the rest with read_file.)");
         }
     }
     if !skipped.is_empty() {
-        text.push_str(&format!("\n\n入らなかった指示ファイル: {}", skipped.join(", ")));
+        text.push_str(&format!("\n\nInstruction files left out: {}", skipped.join(", ")));
     }
     Loaded {
         from_repo: kept.iter().any(|k| k.2),
@@ -253,7 +253,7 @@ mod tests {
         }
         std::os::unix::fs::symlink(d.join("secret"), sub.join("AGENTS.md")).unwrap();
         let l = load_with(&sub, 100, &d.join("global.md"));
-        let body = l.text.split_once("変わらない。").unwrap().1;
+        let body = l.text.split_once("written here.").unwrap().1;
         assert!(body.find("\ng").unwrap() < body.find("\ntop").unwrap() && body.find("\ntop").unwrap() < body.find("\nmid").unwrap(), "{body}");
         assert!(!body.contains("above") && !body.contains("not read") && !body.contains("\ns\n"));
         assert_eq!((l.files.len(), l.skipped.len(), l.from_repo), (3, 1, true));
