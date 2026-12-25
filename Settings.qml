@@ -422,8 +422,8 @@ Column {
       Seg { value: root.st?.toolMode ?? "auto"; options: [{ l: "Each", v: "each" }, { l: "Code", v: "code" }, { l: "Auto", v: "auto" }]; onPicked: v => root.api.set("toolMode", v) } }
     Line { title: "irori tool budget"; note: "Past it, only tools matching the question are sent; the rest via tool_search (tokens)"
       Seg { value: root.st?.toolBudget ?? 1500; options: [{ l: "500", v: 500 }, { l: "1500", v: 1500 }, { l: "4000", v: 4000 }, { l: "All", v: 1000000 }]; onPicked: v => root.api.set("toolBudget", v) } }
-    Line { title: "Max steps"; note: "Model rounds per turn before it must wrap up (10-40)"
-      Input { width: 64; value: String(root.st?.maxSteps ?? 15); onSaved: v => { const n = parseInt(v); if (n) root.api.set("maxSteps", Math.max(10, Math.min(40, n))); } } }
+    Line { title: "Report every"; note: "Steps without a word before the AI must tell you how it is going"
+      Seg { value: root.st?.reportEvery ?? 10; options: [{ l: "5", v: 5 }, { l: "10", v: 10 }, { l: "20", v: 20 }]; onPicked: v => root.api.set("reportEvery", v) } }
   }
 
   // ---- Safety: auto approval and the shell ----

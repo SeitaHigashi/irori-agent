@@ -255,7 +255,7 @@ dependencies = [
 [[package]]
 name = "gotoku"
 version = "0.1.0"
-source = "git+https://github.com/SeitaHigashi/gotoku#21caf61da6eb2f344686aec5625992fdb37b539a"
+source = "git+https://github.com/SeitaHigashi/gotoku#0827f00defe2f9ceeff17d6dc5f178f937e2a6c6"
 dependencies = [
  "anyhow",
  "async-trait",

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use gotoku::agent::REPORT;
 use gotoku::context::LATE_RESULTS;
 use gotoku::{Content, Message, Part};
 use rusqlite::{params, Connection};
@@ -73,6 +74,19 @@ impl Store {
         Ok(())
     }
 
+    pub fn next_seq(&self, id: &str) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE conversation = ?1", params![id], |r| r.get(0))?)
+    }
+
+    /// Writes `msgs` as the conversation's rows from `seq` on, replacing what was there (a turn saved midway).
+    pub fn replace_from(&self, id: &str, seq: i64, msgs: &[Message], whys: &HashMap<String, Value>, now_ms: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.conn.execute("DELETE FROM messages WHERE conversation = ?1 AND seq >= ?2", params![id, seq])?;
+        self.append_with(id, msgs, whys, now_ms)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn append(&self, id: &str, msgs: &[Message], now_ms: i64) -> Result<()> {
         self.append_with(id, msgs, &HashMap::new(), now_ms)
@@ -80,7 +94,7 @@ impl Store {
 
     /// `whys`: call id → why it ran, kept beside the call's result.
     pub fn append_with(&self, id: &str, msgs: &[Message], whys: &HashMap<String, Value>, now_ms: i64) -> Result<()> {
-        let next: i64 = self.conn.query_row("SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE conversation = ?1", params![id], |r| r.get(0))?;
+        let next = self.next_seq(id)?;
         for (i, m) in msgs.iter().enumerate() {
             let m2 = strip_images(m);
             self.conn.execute(
@@ -254,9 +268,16 @@ fn put_plan(out: &mut Vec<Value>, steps: &Value) {
 /// A conversation as the panel draws it: user / assistant text, and one row per tool call.
 pub fn display(msgs: &[Message]) -> Vec<Value> {
     let mut out = Vec::new();
+    // rounds of the turn so far, and the step a progress report was asked for at
+    let (mut rounds, mut report) = (0, None);
     for m in msgs {
         match m.role.as_str() {
             "user" => {
+                if m.text().contains(REPORT) {
+                    report = Some(rounds + 1);
+                } else if user_words(m).is_some() {
+                    (rounds, report) = (0, None);
+                }
                 if m.text().starts_with(LATE_RESULTS) {
                     fill_late(&mut out, &m.text());
                 } else if let Some(t) = user_words(m) {
@@ -264,6 +285,7 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                 }
             }
             "assistant" => {
+                rounds += 1;
                 if let Some(r) = m.reasoning.as_deref().filter(|r| !r.is_empty()) {
                     out.push(json!({"kind": "reasoning", "text": r}));
                 }
@@ -277,6 +299,9 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                         "reply" => {
                             let v: Value = serde_json::from_str(&c.function.arguments).unwrap_or(Value::Null);
                             let text = v["text"].as_str().unwrap_or_default();
+                            if let Some(step) = report.take() {
+                                out.push(json!({"kind": "report", "step": step}));
+                            }
                             match out.last_mut().filter(|r| r["kind"] == "assistant") {
                                 Some(r) => r["text"] = format!("{}\n\n{text}", r["text"].as_str().unwrap_or_default()).into(),
                                 None => out.push(json!({"kind": "assistant", "text": text})),
@@ -311,6 +336,22 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
 mod tests {
     use super::*;
     use gotoku::testing::{call, reply};
+
+    #[test]
+    fn a_report_gets_a_heading_and_saving_again_does_not_double_the_turn() {
+        let say = |t: &str| reply(vec![call("reply", json!({"text": t}))]);
+        let msgs = [Message::new("user", "q"), reply(vec![call("look", json!({}))]), Message::new("user", REPORT), say("half way")];
+        let d = display(&msgs);
+        assert_eq!((d[2]["kind"].as_str(), d[2]["step"].as_u64(), d[3]["text"].as_str()), (Some("report"), Some(2), Some("half way")));
+
+        let s = Store::open(":memory:").unwrap();
+        s.ensure("c", "q", 0).unwrap();
+        s.append("c", &[Message::new("user", "before")], 0).unwrap();
+        let seq = s.next_seq("c").unwrap();
+        s.replace_from("c", seq, &msgs[..2], &HashMap::new(), 1).unwrap();
+        s.replace_from("c", seq, &msgs, &HashMap::new(), 2).unwrap();
+        assert_eq!(s.next_seq("c").unwrap(), 5);
+    }
 
     #[test]
     fn late_results_fill_their_rows_and_are_not_the_users_words() {
