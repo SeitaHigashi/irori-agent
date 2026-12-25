@@ -157,7 +157,7 @@ QtObject {
   // How reply text appears: "char" one character at a time (catches up in ~1.5 s; servers such as
   // OpenRouter send a reply in one piece), "line" whole lines, "raw" as it arrives.
   readonly property int toolBudget: api.settings.toolBudget ?? 1500   // tokens for irori's tool definitions
-  readonly property int maxSteps: api.settings.maxSteps ?? 15   // model rounds per turn (Settings: 10..40)
+  readonly property int reportEvery: api.settings.reportEvery ?? 10   // rounds without a reply before a progress report
   readonly property string toolMode: api.settings.toolMode ?? "auto"  // each | code | auto (code mode past the budget)
   readonly property string textMode: api.settings.textMode ?? "char"
   readonly property bool shell: api.settings.shell ?? true            // offer run_shell
@@ -259,7 +259,7 @@ QtObject {
     return activity + (r && (activity === "Thinking" || activity === "Writing") ? " · " + r + " running" : "");
   }
   property int stepN: 0
-  property int stepMax: 0
+  property int reportStep: 0
   property real startedAt: 0
   property int turnTokens: 0
   property int planAt: -1            // the plan card of this question
@@ -385,7 +385,7 @@ QtObject {
     flushReveal();
     busy = true; streamAt = -1; thinkAt = -1; errText = ""; planAt = -1;
     turnVia = model + " · " + providerName;
-    activity = "Thinking"; stepN = 0; stepMax = 0; startedAt = Date.now(); turnTokens = 0;
+    activity = "Thinking"; stepN = 0; reportStep = 0; startedAt = Date.now(); turnTokens = 0;
     keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(baseUrl)];
     keyLookup.running = true;
     return true;
@@ -393,7 +393,7 @@ QtObject {
 
   function config(key, searchKey) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
-      system: system, reasoning_effort: effort, look: look, search: search && searchKey ? { service: search.id, key: searchKey } : null, tool_budget: toolBudget, tool_mode: toolMode, max_steps: maxSteps,
+      system: system, reasoning_effort: effort, look: look, search: search && searchKey ? { service: search.id, key: searchKey } : null, tool_budget: toolBudget, tool_mode: toolMode, report_every: reportEvery,
       shell: shell, files: files, scratch_mb: scratchMb, shell_allow: shellAllow, web_allow: webAllow, judge: judgeConfig(judgeKey) };
   }
 
@@ -472,7 +472,8 @@ QtObject {
     switch (e.ev) {
     case "start": conversation = e.conversation; break;
     case "scratch": scratchUsed = e.used; break;   // after run_shell / the turn: how full the shell's /tmp is
-    case "step": stepN = e.n; stepMax = e.max; endOfReply(); activity = "Thinking"; break;
+    case "step": stepN = e.n; endOfReply(); activity = "Thinking"; break;
+    case "report": reportStep = e.n; break;   // the next reply is a progress report: it gets a heading
     case "reasoning":   // thinking, and plain text outside reply
       if (streamAt >= 0) endOfReply();
       streamAt = -1;
@@ -483,7 +484,13 @@ QtObject {
     case "text":        // the reply tool's text, streamed
       thinkAt = -1;
       activity = "Writing";
-      addText(e.d);
+      if (reportStep) {
+        flushReveal(); streamAt = -1;
+        push({ kind: "report", step: reportStep });
+        reportStep = 0;
+        if (!panelOpen) unread = true;
+        addText(e.d.replace(/^\n+/, ""));
+      } else addText(e.d);
       break;
     case "tool": {
       const row = { kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args), sub: e.in === "run_code", of: e.of,
@@ -543,7 +550,7 @@ QtObject {
     case "error": push({ kind: "error", text: e.message + authHint(e.message) }); errText = ""; break;
     case "end": {
       endOfReply();
-      if (e.reason === "max_steps") push({ kind: "note", text: "Stopped at the step limit" });
+      if (e.reason === "stalled") push({ kind: "note", text: "Stopped: no progress" });
       const secs = Math.round((Date.now() - startedAt) / 1000);
       const tk = turnTokens >= 1000 ? (turnTokens / 1000).toFixed(1) + "k" : String(turnTokens);
       push({ kind: "note", text: secs + " s · " + e.steps + " steps" + (turnTokens ? " · " + tk + " tokens (all steps)" : "") });
@@ -916,6 +923,7 @@ QtObject {
       case "tool": out.push((it.sub ? "  " : "") + "- " + describe(it.name, it.args) + " `" + it.name + "`"); break;
       case "plan": for (const st of it.steps ?? []) out.push("- [" + (st.status === "done" ? "x" : " ") + "] " + st.text); break;
       case "error": case "note": out.push("", "> " + it.text); break;
+      case "report": out.push("", "**Progress · step " + it.step + "**"); break;
       }
     }
     return out.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";

@@ -22,6 +22,7 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 | `text` / `reasoning` | the `reply` tool's text as it streams / thinking (and any plain text outside `reply`) |
 | `tool` / `result` | a tool call and its outcome (one row in the chat; calls from `run_code` carry `in` and `of`, its call id) |
 | `phase` | how an unfinished call stands: `queued`, `asking` (its card is up), `running` |
+| `step` / `report` | the round about to start (`n`); a progress report was asked for at round `n` (the next `text` gets a heading) |
 | `idle` | the model has nothing else to do until a card is answered or a call finishes (`on: false`: over) |
 | `capture` | "take a screenshot" (`what`: window / screen); the panel steps aside, runs grim, answers `{"id", "path"}` |
 | `tools` | "list irori's AI tools"; the panel answers `{"id", "tools": [...]}` from `api.tools.list()` (MCP-shaped definitions) |
@@ -29,6 +30,9 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 | `approve` | a state-changing tool waits for the user's OK; the panel answers `{"id", "ok"}`. Several can be open: the panel shows them one at a time |
 | `withdraw` | an `approve` nobody waits for any more (`id`) |
 | `usage`, `end`, `error` | tokens; end of turn (reason, steps, `context` window used, and the loop guards: `repairs`, `blocked`, `masked`); failure |
+
+A turn has no step limit. After "Report every" rounds (Settings > Tools, default 10) without a `reply`, the model is
+asked for a progress report and goes on; three rounds in a row in which no tool runs end the turn (`stalled`).
 
 The model speaks to the user only through the `reply` tool, as often as it likes; plain text does not end
 the turn (gotoku's `nudge`), only `done` does, and `done` is refused until a reply has been given.

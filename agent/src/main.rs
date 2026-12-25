@@ -52,7 +52,8 @@ struct Config {
     /// Extra instructions appended to the built-in system prompt.
     system: String,
     reasoning_effort: Option<String>,
-    max_steps: usize,
+    /// Model rounds without a reply before a progress report is asked for.
+    report_every: usize,
     /// Offer look_screen.
     look: bool,
     /// The web search service and its key; without them there is no web_search.
@@ -95,7 +96,7 @@ impl Default for Config {
             api_key: None,
             system: String::new(),
             reasoning_effort: Some("low".into()),
-            max_steps: 15,
+            report_every: 10,
             look: true,
             search: None,
             brave_key: None,
@@ -168,8 +169,11 @@ const SYSTEM: &str = "あなたは Hyprland + irori のデスクトップにい�
 - 結果が届くまで「済んだ」と言わず、同じ対象も変えない。ほかにすることがなければ wait で待つ。\n\
 - 必ず reply で返答してから done を呼ぶ。done を呼ぶまでターンは続く。";
 
-/// Sent when the turn ran out of rounds before any reply.
-const WRAP_UP: &str = "(system) このターンの手数を使い切りました。これ以上は調べられません。ここまでに分かったことと、分からなかったことを reply でユーザーに伝え、done を呼んでください。";
+/// Rounds in a row without a tool running before the turn is given up.
+const STALL_ROUNDS: usize = 3;
+
+/// Sent when the turn stopped making progress without a last word to the user.
+const WRAP_UP: &str = "(system) このターンは先に進めなくなったので、ここで終わります。これ以上は調べられません。ここまでに分かったことと、分からなかったことを reply でユーザーに伝え、done を呼んでください。";
 
 /// [`SYSTEM`]'s lines about tools that code mode does not offer directly, and what it says instead.
 const IN_CODE: [(&str, &str); 3] = [
@@ -253,9 +257,11 @@ struct Panel {
     /// The same for the round whose tools are running, and how many of its calls have started.
     round: Vec<usize>,
     started: usize,
-    /// LLM rounds done, and the most the loop allows (for the panel's "2/15").
+    /// LLM rounds done (the panel's "step 3").
     steps: usize,
-    max_steps: usize,
+    /// Saves the turn so far: a reply is worth keeping even if the turn dies later.
+    save: Option<Saver>,
+    reply_unsaved: bool,
     /// The calls that may outlive a round: their rows and results come from there.
     work: work::Work,
     /// Results came in after the last reply (the user has not heard about them).
@@ -270,12 +276,12 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(io: Io, max_steps: usize, work: work::Work) -> Self {
-        Self { io, work, untold: false, read: Default::default(), code_mode: false, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, max_steps, defs: Vec::new(), started_args: Default::default(), whys: Default::default() }
+    fn new(io: Io, work: work::Work) -> Self {
+        Self { io, work, untold: false, read: Default::default(), code_mode: false, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, save: None, reply_unsaved: false, defs: Vec::new(), started_args: Default::default(), whys: Default::default() }
     }
     /// The round about to start: the panel's status line shows it.
     fn step(&self) {
-        self.emit(json!({"ev": "step", "n": self.steps + 1, "max": self.max_steps}));
+        self.emit(json!({"ev": "step", "n": self.steps + 1}));
     }
     fn emit(&self, ev: Value) {
         // hooks are sync: queue the write on the runtime (writes stay in order behind the stdout lock)
@@ -295,6 +301,21 @@ impl Panel {
             self.emit(json!({"ev": "text", "d": d}));
         }
         n.max(sent)
+    }
+}
+
+/// Where this turn is saved: the messages from `first` on, as rows from `seq` on.
+struct Saver {
+    store: Store,
+    conv: String,
+    first: usize,
+    seq: i64,
+}
+
+impl Saver {
+    /// Rewrites the turn's rows, so saving again later only brings them up to date.
+    fn write(&self, msgs: &[Message], whys: &std::collections::HashMap<String, Value>, now_ms: i64) -> Result<()> {
+        self.store.replace_from(&self.conv, self.seq, &msgs[self.first..], whys, now_ms)
     }
 }
 
@@ -353,6 +374,17 @@ impl gotoku::Tool<Turn> for ReplyTool {
 
 #[async_trait]
 impl Hooks for Panel {
+    fn on_round(&mut self, msgs: &[Message]) {
+        if !std::mem::take(&mut self.reply_unsaved) {
+            return;
+        }
+        if let Some(Err(e)) = self.save.as_ref().map(|s| s.write(msgs, &self.whys, now_ms())) {
+            tracing::warn!(error = %e, "could not save the turn so far");
+        }
+    }
+    fn on_report(&mut self, step: usize) {
+        self.emit(json!({"ev": "report", "n": step}));
+    }
     fn on_delta(&mut self, d: Delta<'_>) {
         match d {
             // plain text is not a reply: show it with the thinking
@@ -373,7 +405,7 @@ impl Hooks for Panel {
         self.started = 0;
         self.steps += 1;
         // the next round, unless this one is ending the turn
-        if self.steps < self.max_steps && !r.message.tool_calls.iter().flatten().any(|c| c.function.name == "done") {
+        if !r.message.tool_calls.iter().flatten().any(|c| c.function.name == "done") {
             self.step();
         }
         if let Some(u) = &r.usage {
@@ -388,6 +420,7 @@ impl Hooks for Panel {
         }
         match c.function.name.as_str() {
             "reply" => {
+                self.reply_unsaved = true;
                 // whatever did not stream (a server that sends whole replies)
                 let sent = self.round.get(i).copied().unwrap_or(0);
                 self.say(args["text"].as_str().unwrap_or_default(), sent);
@@ -640,15 +673,18 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         auto: false.into(),
     };
 
-    let max_steps = cfg.max_steps.clamp(1, 40);
-    let mut panel = Panel::new(io.clone(), max_steps, work.clone());
+    let mut panel = Panel::new(io.clone(), work.clone());
+    let saver = || -> Result<Saver> { Ok(Saver { store: Store::open(&db)?, conv: conv.clone(), first: first_new, seq: store.next_seq(&conv)? }) };
+    panel.save = Some(saver()?);
     panel.read = Arc::clone(&read);
     panel.defs = all_defs;
     panel.code_mode = code_mode;
     panel.step();
     let mut turn = Turn::default();
     let lc = LoopConfig {
-        max_steps,
+        max_steps: usize::MAX,
+        report_every: cfg.report_every.max(1),
+        stall_rounds: STALL_ROUNDS,
         nudge: Some(NUDGE.into()),
         // leave room for the reply (and its thinking) after the prompt
         context_budget: ctx_tokens.map(|n| n.saturating_sub(2048).max(1024)),
@@ -658,8 +694,8 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let mut stopped = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let rounds = async {
         let mut result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await;
-        // Out of rounds: calls still open finish first, so the last reply can tell how they went.
-        if matches!(&result, Ok(out) if out.end == EndReason::MaxSteps) {
+        // Stuck: calls still open finish first, so the last reply can tell how they went.
+        if matches!(&result, Ok(out) if out.end == EndReason::Stalled) {
             work.wait(true).await;
             if let Some(l) = panel.late().await {
                 msgs.push(Message::new("user", format!("{LATE_RESULTS}\n{l}")));
@@ -670,12 +706,10 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                 }
             }
         }
-        // Out of rounds without a word to the user (seen with orfree/hybrid: 15 web fetches, no answer):
-        // one last round where reply is the only tool, so the user gets what was found so far.
+        // Stuck without a recent word to the user: one last round where reply is the only tool, so the user gets what was found so far.
         if let Ok(out) = &result {
-            if out.end == EndReason::MaxSteps && (!panel.said || panel.untold) {
+            if out.end == EndReason::Stalled && (!panel.said || panel.untold || out.quiet >= STALL_ROUNDS) {
                 gotoku::agent::push_note(&mut msgs, WRAP_UP.into());
-                panel.max_steps += 1;
                 panel.step();
                 let mut last = Toolbox::<Turn>::new();
                 last.add(ReplyTool { plan: false });
@@ -709,23 +743,25 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     if let Some(l) = rest {
         msgs.push(Message::new("user", format!("{LATE_RESULTS}\n{l}")));
     }
+    let saver = panel.save.take().context("no saver")?;
     let Some(result) = result else {
         if read.load(Relaxed) {
             store.mark_read(&conv)?;
         }
-        store.append_with(&conv, &msgs[first_new..], &panel.whys, now_ms())?;
+        saver.write(&msgs, &panel.whys, now_ms())?;
         return Ok(());
     };
     if read.load(Relaxed) {
         store.mark_read(&conv)?;
     }
     // save what happened even when the LLM failed midway
-    store.append_with(&conv, &msgs[first_new..], &panel.whys, now_ms())?;
+    saver.write(&msgs, &panel.whys, now_ms())?;
     let out = result?;
     let end = match out.end {
         EndReason::Done => "done",
         EndReason::NoToolCall => "no_tool_call",
         EndReason::MaxSteps => "max_steps",
+        EndReason::Stalled => "stalled",
     };
     if cfg.shell {
         let sc = shell::Scratch::new(&conv, cfg.scratch_mb);
@@ -955,7 +991,7 @@ mod tests {
         assert_eq!(c.model, "m");
         assert!(!c.look);
         assert_eq!(c.vision_model, "vision");
-        assert_eq!(c.max_steps, 15);
+        assert_eq!(c.report_every, 10);
         let r: Request = serde_json::from_str(r#"{"text": "hi"}"#).unwrap();
         assert!(r.conversation.is_empty() && r.attachments.is_empty());
         assert_eq!(r.config.base_url, "https://llm.tail5426c0.ts.net/v1");

@@ -277,7 +277,7 @@ Column {
             id: content
             width: parent.width
             sourceComponent: !row.it ? null : row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
-              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : noteC
+              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : noteC
             property var it: row.it
           }
         }
@@ -669,6 +669,17 @@ Column {
     }
   }
   Component {
+    id: reportC   // heading over a progress report, so it does not read as the final answer
+    Row {
+      readonly property var it: parent?.it ?? ({})
+      width: parent?.width ?? 0
+      spacing: 8
+      Text { id: rep; text: "Progress · step " + (it.step ?? ""); font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.accent }
+      Rectangle { width: parent.width - rep.implicitWidth - 8; height: 1; anchors.verticalCenter: rep.verticalCenter
+        color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.25) }
+    }
+  }
+  Component {
     id: noteC
     Text {
       readonly property var it: parent?.it ?? ({})
@@ -784,7 +795,7 @@ Column {
         textFormat: Text.PlainText; text: root.st?.statusText || "Thinking"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
       Text { id: meta; anchors.verticalCenter: parent.verticalCenter
         readonly property int tk: root.st?.turnTokens ?? 0
-        text: statusLine.secs + " s" + ((root.st?.stepN ?? 0) ? " · " + root.st.stepN + "/" + Math.max(root.st.stepN, root.st.stepMax) : "")
+        text: statusLine.secs + " s" + ((root.st?.stepN ?? 0) ? " · step " + root.st.stepN : "")
               + (tk ? " · " + (tk >= 1000 ? (tk / 1000).toFixed(1) + "k" : tk) : "")
         font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
     }
