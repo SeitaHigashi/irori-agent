@@ -10,7 +10,7 @@ use anyhow::Result;
 use gotoku::agent::REPORT;
 use gotoku::context::LATE_RESULTS;
 use gotoku::{Content, Message, Part};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 pub const IMAGE_PLACEHOLDER: &str = "[screenshot]";
@@ -64,6 +64,7 @@ impl Store {
         )?;
         // added later: why a tool call ran, on its result's row (the model never sees it)
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN why TEXT", []);
+        let _ = conn.execute("ALTER TABLE conversations ADD COLUMN cwd TEXT", []);
         Ok(Self { conn })
     }
 
@@ -72,6 +73,22 @@ impl Store {
         let title = gotoku::text::truncate(first_text.lines().next().unwrap_or("").trim(), 40);
         self.conn.execute("INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![id, title, now_ms])?;
         Ok(())
+    }
+
+    pub fn set_folder(&self, id: &str, path: &str) -> Result<()> {
+        self.conn.execute("UPDATE conversations SET cwd = ?2 WHERE id = ?1", params![id, path])?;
+        Ok(())
+    }
+
+    pub fn folder(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT cwd FROM conversations WHERE id = ?1", params![id], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// Folders of past conversations, the latest first.
+    pub fn recent_folders(&self, limit: usize) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT cwd FROM conversations WHERE cwd IS NOT NULL GROUP BY cwd ORDER BY MAX(updated_at) DESC LIMIT ?1")?;
+        let rows = st.query_map(params![limit as i64], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn next_seq(&self, id: &str) -> Result<i64> {

@@ -407,7 +407,7 @@ impl Work {
     }
 
     /// (results ready to hand over, still open)
-    fn late_counts(&self) -> (usize, usize) {
+    pub fn late_counts(&self) -> (usize, usize) {
         let s = self.lock();
         let ready = s.units.values().filter(|u| u.late && u.result.is_some()).count();
         (ready, s.units.values().filter(|u| u.late).count() - ready)

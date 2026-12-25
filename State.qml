@@ -245,6 +245,12 @@ QtObject {
   property int stages: 0             // bottom islands among them
   readonly property bool panelOpen: views > 0
   property string draft: ""          // the unsent question
+  // The chat's current folder and the instruction files read there (the agent's `folder` event / command)
+  property string folder: "~"
+  property var folderFiles: []       // [{path, bytes, cut}]
+  property var folderSkipped: []
+  property var folderRecent: []
+  property string folderError: ""
   property var history: []           // [{id, title, updated_at}]
   property string status: ""         // settings page: connection check result
 
@@ -315,11 +321,18 @@ QtObject {
     case "web_fetch": return "Reading " + String(a.url ?? "").replace(/^https?:\/\//, "").split("/")[0];
     case "search_memory": return "Searching memories";
     case "save_memory": case "update_memory": case "delete_memory": return "Saving a memory";
+    case "change_folder": return "Changing folder";
     default: return fileLabel({ name: name, args: JSON.stringify(a) }) || "Running " + name.replace("__", ".");
     }
   }
   // "Edited notes.md · +3 −1" for a file tool's row, "" for any other tool
   function fileLabel(it) {
+    if (it.name === "change_folder") {
+      let r = {};
+      try { r = JSON.parse(it.result) ?? {}; } catch (x) {}
+      const n = (r.files ?? []).length;
+      return r.path ? "Folder: " + r.path + (n ? " · read " + n + (n > 1 ? " instruction files" : " instruction file") : "") : "Change folder";
+    }
     const kind = /(?:^|__)(read|write|edit)_file$/.exec(it.name)?.[1];
     if (!kind) return "";
     let a = {}, r = {};
@@ -373,13 +386,37 @@ QtObject {
     if (conversation) clearScratch(conversation);
     conversation = ""; items = []; tokens = 0; attachments = []; unread = false;
     revealAt = -1; revealFull = ""; planAt = -1;
+    loadFolder("~");
+  }
+
+  // ---- current folder ----
+  function takeFolder(j) { folder = j.path; folderFiles = j.files ?? []; folderSkipped = j.skipped ?? []; folderError = ""; }
+  // Sets the chat's folder (used from the next question) and lists what it would read there
+  function loadFolder(path) {
+    path = String(path ?? "").trim();
+    if (busy || !path || folderProc.running) return;
+    folderProc.command = agentCmd(["folder", path]);
+    folderProc.running = true;
+  }
+  property Process folderProc: Process {
+    stdout: StdioCollector {
+      onStreamFinished: {
+        let j = null;
+        try { j = JSON.parse(text); } catch (x) {}
+        if (!j?.path) return;
+        s.takeFolder(j);
+        s.folderRecent = j.recent ?? [];
+      }
+    }
+    stderr: StdioCollector { id: folderErr }
+    onExited: code => { if (code !== 0) s.folderError = folderErr.text.trim().split("\n").pop().replace(/^irori-agent: /, ""); }
   }
 
   function send(text) {
     text = (text || "").trim();
     if (busy || (!text && attachments.length === 0)) return false;
     push({ kind: "user", text: text, images: attachments.length });
-    pending = { conversation: conversation, text: text,
+    pending = { conversation: conversation, text: text, folder: folder,
       attachments: attachments.map(a => ({ path: a.path, mime: "image/jpeg" })) };
     attachments = [];
     flushReveal();
@@ -471,6 +508,10 @@ QtObject {
     if (["step", "reasoning", "text"].includes(e.ev) || (e.ev === "tool" && !e.in)) idle = false;
     switch (e.ev) {
     case "start": conversation = e.conversation; break;
+    case "folder":      // at the start of a turn, and after change_folder
+      takeFolder(e);
+      if (e.note) push({ kind: "note", text: e.note });
+      break;
     case "scratch": scratchUsed = e.used; break;   // after run_shell / the turn: how full the shell's /tmp is
     case "step": stepN = e.n; endOfReply(); activity = "Thinking"; break;
     case "report": reportStep = e.n; break;   // the next reply is a progress report: it gets a heading
@@ -544,7 +585,7 @@ QtObject {
       patch(rowOf(e.call), { judging: false });
       if (!approvals.length) approvalAt = Date.now();
       approvals = approvals.concat([{ id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, file: e.file ?? null, web: e.web ?? null, judge: e.judge ?? null,
-                   command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd ? "   (in " + e.args.cwd + ")" : "") : "" }]);
+                   command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd || folder !== "~" ? "   (in " + (e.args?.cwd || folder) + ")" : "") : "" }]);
       if (!panelOpen) api.openPanel("Chat", "panel");   // it opens by itself: never over the work in the bottom island
       break;
     case "error": push({ kind: "error", text: e.message + authHint(e.message) }); errText = ""; break;
@@ -706,6 +747,8 @@ QtObject {
         if (!j?.items) return;
         s.flushReveal(); s.revealAt = -1; s.revealFull = ""; s.planAt = -1;
         s.conversation = j.conversation;
+        s.folder = j.folder ?? "~"; s.folderFiles = []; s.folderSkipped = [];
+        s.loadFolder(s.folder);
         s.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done")).map(s.tagged);
         s.tokens = 0;
       }

@@ -19,6 +19,7 @@ use gotoku::tool::{function, req_str, Output, Tool};
 use serde_json::{json, Value};
 use similar::{ChangeTag, TextDiff};
 
+use crate::folder::Folder;
 use crate::judge;
 use crate::proto::Io;
 use crate::shell::{self, Scratch};
@@ -41,6 +42,8 @@ pub struct Files {
     pub shell: shell::Judge,
     pub judge: Option<judge::Judge>,
     pub scratch: Option<Scratch>,
+    /// Relative paths start here.
+    pub folder: Folder,
     /// Chars one read returns.
     pub max_read: usize,
     /// Real files whose Apply card is still open.
@@ -75,14 +78,11 @@ fn writable(p: &Path) -> bool {
     std::ffi::CString::new(p.as_os_str().as_bytes()).is_ok_and(|c| unsafe { access(c.as_ptr(), W_OK) } == 0)
 }
 
-/// `~/x` or an absolute path; `..` is refused because it means something else once a folder is a link.
-fn absolute(path: &str) -> Result<PathBuf> {
-    let p = match path.strip_prefix("~/") {
-        Some(rest) => Path::new(&shell::home()).join(rest),
-        None => PathBuf::from(path),
-    };
-    if !p.is_absolute() || p.components().any(|c| c == Component::ParentDir) {
-        bail!("{path}: give an absolute path or ~/..., without ..");
+/// `~/x`, an absolute path or one relative to `base`; `..` is refused because it means something else once a folder is a link.
+fn absolute(base: &Path, path: &str) -> Result<PathBuf> {
+    let p = crate::folder::resolve(base, path);
+    if path.is_empty() || !p.is_absolute() || p.components().any(|c| c == Component::ParentDir) {
+        bail!("{path}: give an absolute path, ~/... or a path in the current folder, without ..");
     }
     Ok(p.components().collect())
 }
@@ -217,8 +217,8 @@ fn diff(old: &str, new: &str) -> (Vec<String>, usize, usize) {
 }
 
 impl Files {
-    pub fn new(io: Io, shell: shell::Judge, judge: Option<judge::Judge>, scratch: Option<Scratch>, max_read: usize) -> Arc<Self> {
-        Arc::new(Self { io, shell, judge, scratch, max_read, waiting: Default::default() })
+    pub fn new(io: Io, shell: shell::Judge, judge: Option<judge::Judge>, scratch: Option<Scratch>, folder: Folder, max_read: usize) -> Arc<Self> {
+        Arc::new(Self { io, shell, judge, scratch, folder, max_read, waiting: Default::default() })
     }
 
     pub fn tools(self: &Arc<Self>) -> Vec<Box<dyn Tool<Turn>>> {
@@ -227,7 +227,7 @@ impl Files {
 
     /// The scratch folder when `/tmp` means it: only where the isolation works (elsewhere run_shell uses the real /tmp).
     fn place(&self, path: &str) -> Result<Place> {
-        let p = absolute(path)?;
+        let p = absolute(&self.folder.get(), path)?;
         if p.starts_with("/tmp") && self.scratch.is_some() && shell::overlay_available() {
             return Ok(Place::Scratch(p));
         }
@@ -298,7 +298,7 @@ impl Files {
         let mut res = json!({"path": card["path"], "created": created, "added": added, "removed": removed});
         let Place::Real { path: real, .. } = &place else {
             let sc = self.scratch.as_ref().expect("place() checked scratch");
-            sc.write(Path::new(path), new.as_bytes()).await?;
+            sc.write(&absolute(&self.folder.get(), path)?, new.as_bytes()).await?;
             self.io.emit(sc.event()).await;
             res["isolated"] = json!(true);
             return Ok(res);
@@ -308,7 +308,7 @@ impl Files {
         card["removed"] = json!(removed);
         card["more"] = json!(lines.len().saturating_sub(MAX_DIFF));
         // irori's allow list and judge settings live there
-        card["settings"] = json!(in_settings(&Path::new(&shell::home()).join(".config/irori"), &absolute(path)?, real));
+        card["settings"] = json!(in_settings(&Path::new(&shell::home()).join(".config/irori"), &absolute(&self.folder.get(), path)?, real));
         let seen = gotoku::text::truncate(&lines.join("\n"), JUDGE_DIFF);
         card["diff"] = json!(lines.into_iter().take(MAX_DIFF).collect::<Vec<_>>());
         let args = json!({"path": real, "diff": seen});
@@ -352,7 +352,7 @@ impl Tool<Turn> for ReadFile {
             "read_file",
             "Read a text file on the user's PC, by lines. Returns content, from, to, total_lines, and next_offset when there is more. \
              Use this instead of cat.",
-            json!({"path": {"type": "string", "description": "absolute path or ~/..."},
+            json!({"path": {"type": "string", "description": "absolute, ~/..., or relative to the current folder"},
                    "offset": {"type": "integer", "description": "first line, default 1"},
                    "limit": {"type": "integer", "description": "number of lines, default as many as fit"}}),
             &["path"],
@@ -373,7 +373,7 @@ impl Tool<Turn> for WriteFile {
             "write_file",
             "Create a text file on the user's PC. The user sees it and applies or discards it (result: applied); /tmp is your scratch \
              folder and needs no OK. To change part of a file use edit_file; replacing a whole existing file needs overwrite.",
-            json!({"path": {"type": "string", "description": "absolute path or ~/..."}, "content": {"type": "string"}, "overwrite": {"type": "boolean"}}),
+            json!({"path": {"type": "string", "description": "absolute, ~/..., or relative to the current folder"}, "content": {"type": "string"}, "overwrite": {"type": "boolean"}}),
             &["path", "content"],
         )
     }
@@ -397,7 +397,7 @@ impl Tool<Turn> for EditFile {
             "edit_file",
             "Change parts of a text file on the user's PC: each edit replaces old with new. old must be copied exactly from the file and \
              occur once (or set all). Put all changes to one file in one call. The user sees the diff and applies or discards it (result: applied).",
-            json!({"path": {"type": "string", "description": "absolute path or ~/..."}, "edits": {"type": "array", "items": {"type": "object", "properties": {
+            json!({"path": {"type": "string", "description": "absolute, ~/..., or relative to the current folder"}, "edits": {"type": "array", "items": {"type": "object", "properties": {
                 "old": {"type": "string"}, "new": {"type": "string"}, "all": {"type": "boolean"}}, "required": ["old", "new"]}}}),
             &["path", "edits"],
         )
@@ -439,7 +439,7 @@ mod tests {
                 }
             }
         });
-        Files::new(io, shell::Judge::new(None), None, None, READ_DIRECT)
+        Files::new(io, shell::Judge::new(None), None, None, Folder::default(), READ_DIRECT)
     }
 
     async fn call(f: &Arc<Files>, i: usize, args: Value) -> Result<Value> {
@@ -477,10 +477,12 @@ mod tests {
     }
 
     #[test]
-    fn paths_are_absolute() {
-        assert_eq!(absolute("~/a").unwrap(), Path::new(&shell::home()).join("a"));
-        for bad in ["a", "./a", "/tmp/../etc/x", "~/../x", ""] {
-            assert!(absolute(bad).is_err(), "{bad}");
+    fn paths_resolve_from_the_folder() {
+        let base = Path::new("/a");
+        assert_eq!(absolute(base, "~/a").unwrap(), Path::new(&shell::home()).join("a"));
+        assert_eq!(absolute(base, "./b").unwrap(), Path::new("/a/b"));
+        for bad in ["/tmp/../etc/x", "~/../x", "../x", ""] {
+            assert!(absolute(base, bad).is_err(), "{bad}");
         }
     }
 
