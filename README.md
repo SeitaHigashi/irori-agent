@@ -84,7 +84,7 @@ characters per read (64 KB inside `run_code`).
 ### Shell
 
 `run_shell` runs a command line on the PC (Settings > Safety, on by default). The line is parsed by the agent, not a
-shell: words, quotes, the joins `|`, `||`, `&&` and the redirections `>`, `>>`, `<`, `2>`, `2>&1`; `;`, `&`, `$( )`
+shell: words, quotes, the joins `|`, `||`, `&&`, `;` and newlines, and the redirections `>`, `>>`, `<`, `2>`, `2>&1`; `&`, `$( )`
 and backquotes are refused and nothing is expanded. When every command is in the allow list it runs without asking,
 inside bubblewrap with `/` read-only. Unless every program on the line only asks the system or filters text (`ps`,
 `systemctl`, `journalctl`, `grep`, `rg` ...; `OPEN` in `agent/src/shell.rs`), it also gets no network, no other

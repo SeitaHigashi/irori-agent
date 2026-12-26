@@ -476,7 +476,7 @@ Column {
     Line { title: "Sites opened without asking"; note: "After the AI has read from this PC, pages on other sites ask first"
       Btn { width: 90; text: root.sites.length + (root.sites.length === 1 ? " site ›" : " sites ›"); onClicked: { root.help = ""; root.sitePage = true; } } }
     Section { text: "SHELL" }
-    Line { title: "Let the AI run commands"; note: "run_shell: joins with |, || and &&. Anything not allowed asks first"
+    Line { title: "Let the AI run commands"; note: "run_shell: joins with |, ||, && and ;. Anything not allowed asks first"
       Switch2 { on: root.st?.shell ?? true; onToggled: root.api.set("shell", !on) } }
     Column {
       visible: root.st?.shell ?? true

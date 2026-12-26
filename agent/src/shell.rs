@@ -1,8 +1,8 @@
 //! `run_shell`: runs a command line on the user's PC.
 //!
 //! The model's string never reaches a shell as typed: it is split here into words and the joins
-//! `|`, `||`, `&&` (plus `>`, `>>`, `<`, `2>`, `2>&1` redirections); `;`, `&`, `$( )`, backquotes and
-//! newlines are refused. Each command is then judged by [`Judge`]:
+//! `|`, `||`, `&&`, `;` and newlines (plus `>`, `>>`, `<`, `2>`, `2>&1` redirections); `&`, `$( )` and
+//! backquotes are refused. Each command is then judged by [`Judge`]:
 //!
 //! - every program in the allow list (default [`PRESET`]): runs without asking, inside bubblewrap with `/`
 //!   read-only, so a program that writes anyway (`awk`'s `system()`) can't; unless the line only has system
@@ -70,7 +70,7 @@ const WRITERS: &[&str] = &[
 #[derive(Debug, PartialEq, Clone)]
 enum Tok {
     Word(String),
-    /// `|`, `||`, `&&`
+    /// `|`, `||`, `&&`, `;` (a newline reads as `;`)
     Join(&'static str),
     /// `>`, `>>`, `<`, `2>`, `2>>`, `2>&1`
     Redir(&'static str),
@@ -154,7 +154,7 @@ fn lex(s: &str) -> Result<Vec<Tok>> {
                     flush!();
                     out.push(Tok::Join("&&"));
                 } else {
-                    bail!("& (background) is not supported: only |, || and && join commands");
+                    bail!("& (background) is not supported: only |, ||, && and ; join commands");
                 }
             }
             '>' => {
@@ -189,10 +189,21 @@ fn lex(s: &str) -> Result<Vec<Tok>> {
                 flush!();
                 out.push(Tok::Redir("<"));
             }
-            ';' | '\n' | '\r' => bail!("{c:?} is not supported: only |, || and && join commands"),
+            ';' => {
+                flush!();
+                out.push(Tok::Join(";"));
+            }
+            // a new line ends a command, unless the one before already ended (`a |`, a blank line)
+            '\n' => {
+                flush!();
+                if !matches!(out.last(), None | Some(Tok::Join(_))) {
+                    out.push(Tok::Join(";"));
+                }
+            }
+            '\r' => bail!("{c:?} is not supported"),
             '`' => bail!("command substitution (`) is not supported"),
             // `~` or `~/…` at the start of an unquoted word, as sh would; words are quoted again in render()
-            '~' if !word && matches!(it.peek(), None | Some(' ' | '\t' | '/' | '|' | '&' | '<' | '>')) => {
+            '~' if !word && matches!(it.peek(), None | Some(' ' | '\t' | '\n' | '/' | '|' | '&' | ';' | '<' | '>')) => {
                 word = true;
                 cur.push_str(&home());
             }
@@ -231,6 +242,11 @@ pub fn parse(s: &str) -> Result<Line> {
                 line.joins.push(j);
             }
         }
+    }
+    // `ls;` and a trailing newline end the last command, nothing follows
+    if cmd == Cmd::default() && line.joins.last() == Some(&";") {
+        line.joins.pop();
+        return Ok(line);
     }
     if cmd.words.is_empty() {
         bail!(if line.cmds.is_empty() { "empty command".to_string() } else { "empty command at the end".to_string() });
@@ -986,8 +1002,8 @@ impl Tool<Turn> for RunShell {
         function(
             NAME,
             &format!(
-                "Run a command on the user's PC and get its output (exit, stdout, stderr). Commands may be joined with |, || \
-                 and &&; ; & $( ) and backquotes are not supported, and there is no variable, glob or ~ expansion (use absolute paths). These run \
+                "Run a command on the user's PC and get its output (exit, stdout, stderr). Commands may be joined with |, ||, \
+                 &&, ; and newlines; & $( ) and backquotes are not supported, and there is no variable, glob or ~ expansion (use absolute paths). These run \
                  without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. {} min limit, {} chars of output.",
                 self.judge.allow.join(", "),
                 TIMEOUT.as_secs() / 60,
@@ -1036,6 +1052,16 @@ mod tests {
     }
 
     #[test]
+    fn semicolons_and_newlines_join_commands() {
+        assert_eq!(render(&parse("ls; pwd;").unwrap()), "ls ; pwd");
+        assert_eq!(render(&parse("\nls |\n\n wc\npwd 'a;b'\n").unwrap()), "ls | wc ; pwd 'a;b'");
+        assert_eq!(v("ls; df -h\nfree"), Verdict::Auto);
+        for s in ["ls; rm x", "ls\nrm x", "ls; echo a > f", "ls;foo"] {
+            assert!(matches!(v(s), Verdict::Ask { .. }), "{s}");
+        }
+    }
+
+    #[test]
     fn tilde_is_the_home_folder() {
         let h = home();
         let line = parse("touch ~/a ~ '~/q' \"~\" x~ ~bob > ~/log").unwrap();
@@ -1045,7 +1071,7 @@ mod tests {
 
     #[test]
     fn refuses_other_shell_syntax() {
-        for s in ["ls; rm x", "sleep 1 &", "echo $(id)", "echo `id`", "echo \"$(id)\"", "ls\nrm x", "(ls)", "ls |", "| ls", "echo 'x"] {
+        for s in ["; ls", "ls ;; ls", "ls |;ls", "ls\n;ls", "ls >\nf", "sleep 1 &", "echo $(id)", "echo `id`", "echo \"$(id)\"", "(ls)", "ls |", "| ls", "echo 'x"] {
             assert!(parse(s).is_err(), "{s}");
         }
     }
