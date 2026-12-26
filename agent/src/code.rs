@@ -471,15 +471,16 @@ fn unknown_arg(def: &Value, args: &Value) -> Option<String> {
 /// What a tool function hands the program: an irori tool's `data`, else its `text` (errors go as they are).
 fn for_js(v: &Value) -> String {
     match v.get("data").or_else(|| v.get("text")) {
+        // `data` may have an `error` key of its own: that call did not fail
+        Some(inner) if v.get("error").is_none() && inner.get("error").is_some() => json!({"__value": inner}).to_string(),
         Some(inner) if v.get("error").is_none() => inner.to_string(),
         _ => v.to_string(),
     }
 }
 
-/// A definition as the engine lists and searches it.
+/// A definition as the engine lists and searches it (`title` and `keywords` rank `tools.search()`).
 fn js_def(d: &Value) -> Value {
-    let description = d["description"].as_str().or(d["title"].as_str());
-    json!({"name": d["name"], "description": description, "inputSchema": d["inputSchema"], "needsApproval": needs_ok(d)})
+    json!({"name": d["name"], "title": d["title"], "keywords": d["keywords"], "description": d["description"], "inputSchema": d["inputSchema"], "needsApproval": needs_ok(d)})
 }
 
 /// The tools for the system prompt: signatures while they fit `budget` tokens, and the names of the rest.
@@ -572,6 +573,29 @@ mod tests {
     async fn late(e: &Env) -> Vec<Value> {
         e.rc.work.wait(true).await;
         e.rc.work.take_late().unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn search_ranks_by_title_and_keywords_and_data_may_hold_an_error_key() {
+        struct Lock;
+        #[async_trait]
+        impl ToolSource for Lock {
+            fn defs(&self) -> Vec<Value> {
+                vec![json!({"name": "irori.lock", "title": "Lock the screen", "keywords": ["away"], "description": "Lock with hyprlock.", "inputSchema": {"type": "object", "properties": {}}, "policy": "auto"})]
+            }
+            async fn call(&self, _: &str, _: Value) -> Result<Output> {
+                Ok(json!({"ok": true, "data": {"error": null, "n": 1}}).into())
+            }
+        }
+        let mut c = Catalog::default();
+        c.add(Arc::new(Lock));
+        let e = env(None);
+        let rc = RunCode::new(e.rc.work.clone(), c);
+        rc.work.begin("call");
+        let code = "const r = await irori.lock(); return [tools.search('screen'), tools.search('away').length, r.n]";
+        let v = rc.call(&mut Turn::default(), json!({"code": code})).await.unwrap().value;
+        let hit = json!({"name": "irori.lock", "description": "Lock with hyprlock.", "inputSchema": {"type": "object", "properties": {}}, "needsApproval": false});
+        assert_eq!(v["result"], json!([[hit], 1, 1]), "{v}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
