@@ -8,6 +8,7 @@
 //! The judge sees only the user's own messages, never tool results or web pages, so text the agent
 //! read along the way cannot talk it into allowing something.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
@@ -62,16 +63,26 @@ impl Verdict {
 #[derive(Clone)]
 pub struct Judge {
     pub cfg: JudgeConfig,
-    pub user: Vec<String>,
+    /// Shared by the turn's clones: a follow-up reaches them all.
+    user: Arc<Mutex<Vec<String>>>,
     /// irori's tool definitions (descriptions, destructiveHint).
     pub defs: Vec<Value>,
     client: reqwest::Client,
 }
 
 impl Judge {
-    pub fn new(cfg: JudgeConfig, mut user: Vec<String>, defs: Vec<Value>) -> Self {
-        let n = user.len().saturating_sub(USER_MESSAGES);
-        Self { cfg, user: user.split_off(n), defs, client: reqwest::Client::new() }
+    pub fn new(cfg: JudgeConfig, user: Vec<String>, defs: Vec<Value>) -> Self {
+        Self { cfg, user: Arc::new(Mutex::new(user)), defs, client: reqwest::Client::new() }
+    }
+
+    /// A message the user sent while the turn ran.
+    pub fn heard(&self, text: String) {
+        self.user.lock().unwrap().push(text);
+    }
+
+    fn latest(&self) -> Vec<String> {
+        let u = self.user.lock().unwrap();
+        u[u.len().saturating_sub(USER_MESSAGES)..].to_vec()
     }
 
     /// The definition of a call as the model named it (`irori__x`, `irori.x`, or call_tool's `name`).
@@ -90,7 +101,8 @@ impl Judge {
     pub async fn judge(&self, name: &str, args: &Value) -> Result<Verdict> {
         let (shown, a) = target(name, args);
         let desc = self.def(name, args).and_then(|d| d["description"].as_str()).unwrap_or_default();
-        let asked = if self.user.is_empty() { "(nothing)".to_string() } else { self.user.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n") };
+        let user = self.latest();
+        let asked = if user.is_empty() { "(nothing)".to_string() } else { user.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n") };
         let msg = format!("User's messages (latest last):\n{asked}\n\nTool: {shown}\nWhat it does: {desc}\nArguments: {a}");
         self.ask(&msg).await
     }
@@ -211,6 +223,9 @@ mod tests {
     #[test]
     fn keeps_the_last_user_messages() {
         let j = Judge::new(JudgeConfig::default(), (0..5).map(|i| i.to_string()).collect(), vec![]);
-        assert_eq!(j.user, vec!["2", "3", "4"]);
+        assert_eq!(j.latest(), ["2", "3", "4"]);
+        let shared = j.clone();
+        shared.heard("5".into());
+        assert_eq!(j.latest(), ["3", "4", "5"]);
     }
 }

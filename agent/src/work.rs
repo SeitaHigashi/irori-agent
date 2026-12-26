@@ -169,6 +169,14 @@ impl Work {
         self.lock().whys.clone()
     }
 
+    /// [`Table::wait`] that a follow-up cuts short: the model gets it before the results.
+    pub async fn wait_or_follow(&self, all: bool) {
+        tokio::select! {
+            _ = self.table.wait(all) => {}
+            _ = self.io.follow_arrived() => self.rows.idle(false).await,
+        }
+    }
+
     /// An open call the model was already told about, with the same tool and arguments.
     pub fn same(&self, tool: &str, args: &Value) -> Option<u64> {
         let norm = |n: &str| n.strip_prefix("agent.").unwrap_or(n).replace('.', "__");
@@ -286,8 +294,9 @@ impl Tool<Turn> for Wait {
         if self.0.late_counts() == (0, 0) {
             anyhow::bail!("nothing is waiting or running: go on, or finish");
         }
-        self.0.wait(false).await;
-        Ok(json!({"ok": true, "note": "the result is below"}).into())
+        self.0.wait_or_follow(false).await;
+        let note = if self.0.io.has_follow() { "the user sent a message; it is below" } else { "the result is below" };
+        Ok(json!({"ok": true, "note": note}).into())
     }
 }
 

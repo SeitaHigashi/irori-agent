@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Shapes
 import QtQuick.Window
 import Quickshell
 import Quickshell.Io
@@ -281,6 +282,40 @@ Column {
             sourceComponent: !row.it ? null : row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
               : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : noteC
             property var it: row.it
+          }
+        }
+      }
+
+      Repeater {   // follow-ups the model does not have yet
+        model: root.st?.follows ?? []
+        delegate: Column {
+          id: fu
+          required property var modelData
+          width: msgs.width
+          spacing: 2
+          Item {
+            id: fb
+            anchors.right: parent.right
+            width: Math.min(parent.width - 60, ft.implicitWidth + 24)
+            height: ft.implicitHeight + 16
+            Shape {
+              anchors.fill: parent
+              preferredRendererType: Shape.CurveRenderer
+              ShapePath {
+                strokeColor: root.t.accent; strokeWidth: 1; strokeStyle: ShapePath.DashLine; dashPattern: [4, 3]
+                fillColor: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.06)
+                PathRectangle { x: 0.5; y: 0.5; width: fb.width - 1; height: fb.height - 1; radius: 12 }
+              }
+            }
+            Text { id: ft; x: 12; y: 8; width: parent.width - 24; wrapMode: Text.Wrap
+              textFormat: Text.PlainText; text: fu.modelData.text + (fu.modelData.attachments.length ? "\n[screenshot ×" + fu.modelData.attachments.length + "]" : "")
+              font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg }
+          }
+          Row {
+            anchors.right: parent.right
+            spacing: 8
+            Small { anchors.verticalCenter: parent.verticalCenter; width: implicitWidth; wrapMode: Text.NoWrap; text: "Sends at the next step"; color: root.t.accent }
+            IconBtn { code: 0xF0156; tip: "Take back this follow-up"; onClicked: root.st.unfollow(fu.modelData.id) }   // close
           }
         }
       }
@@ -928,9 +963,11 @@ Column {
     }
     IconBtn {
       anchors.verticalCenter: parent.verticalCenter
-      code: (root.st?.busy ?? false) ? 0xF04DB : 0xF005D   // stop / arrow-up
+      // while a turn runs: stop, or send once there is something to send
+      readonly property bool stops: (root.st?.busy ?? false) && !input.text && !input.preeditText && !(root.st?.attachments.length ?? 0)
+      code: stops ? 0xF04DB : 0xF005D   // stop / arrow-up
       on: true
-      onClicked: root.st.busy ? root.st.stop() : root.sendInput()
+      onClicked: stops ? root.st.stop() : root.sendInput()
     }
   }
   Rectangle {   // model list (the chip below toggles it)
@@ -1032,9 +1069,13 @@ Column {
     Small { width: Math.max(0, foot.width - chip.width - foot.btns - 8 - (kh.visible ? kh.implicitWidth + 8 : 0)); elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
       text: root.st?.flash ? root.st.flash : (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
-    Small { id: kh; visible: chip.width + foot.btns + implicitWidth + 16 <= foot.width; width: implicitWidth; wrapMode: Text.NoWrap; text: (root.st?.busy ?? false) ? "Esc to stop" : "Enter send · Esc close" }
+    Small { id: kh; visible: chip.width + foot.btns + implicitWidth + 16 <= foot.width; width: implicitWidth; wrapMode: Text.NoWrap; text: (root.st?.busy ?? false) ? (input.text ? "Enter to follow up · Esc to stop" : "Esc to stop") : "Enter send · Esc close" }
   }
 
+  Connections {
+    target: root.st
+    function onReturned() { input.text = root.st.draft; input.cursorPosition = input.length; }
+  }
   function sendInput() {
     if (st.send(input.text)) { input.text = ""; folderMenu = false; flick.latest(); }
   }
