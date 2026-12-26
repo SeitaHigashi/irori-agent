@@ -41,6 +41,13 @@ nothing is still open), so a finished answer is not given twice. `done` is refus
 
 The panel can also send `{"stop": "<call id>"}`, which ends that one running call (Stop on a row).
 
+### Follow-ups
+
+Enter while a turn runs sends the message into that turn: the panel writes `{"follow": "<id>", "text", "attachments"}`, and the
+model gets it before its next round (a `follow` event). A `wait` or `done` that is waiting for results stops waiting, and the turn
+does not end before the model has answered. `{"unfollow": "<id>"}` takes it back if the model does not have it yet (`unfollow`
+event, `ok`). What a turn ended without is sent as the next one; what a stop or an error left goes back to the input.
+
 ### Calls that take time
 
 A card nobody answered for 3 s, or a call that runs longer than 5 s, does not hold the model (`agent/src/work.rs`):

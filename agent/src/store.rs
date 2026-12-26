@@ -183,7 +183,8 @@ impl Store {
             v.push(m);
         }
         let from = v.len().saturating_sub(limit);
-        let start = v[from..].iter().position(|m| m.role == "user").map(|i| from + i).or_else(|| v.iter().rposition(|m| m.role == "user"));
+        let asks = |m: &Message| m.role == "user" && !m.text().starts_with(FOLLOW_UP);
+        let start = v[from..].iter().position(asks).map(|i| from + i).or_else(|| v.iter().rposition(asks));
         Ok(v.split_off(start.unwrap_or(v.len())))
     }
 
@@ -238,13 +239,21 @@ pub fn fresh(msgs: &[Message]) -> Option<Vec<Message>> {
         let c = m.tool_calls.iter().flatten().rev().find(|c| c.function.name == "change_folder" && done(&c.id))?;
         Some((i, handover_of(&c.function.arguments)?))
     })?;
-    let own = |m: &&Message| m.role == "user" && !["(system)", "[images returned by", LATE_RESULTS].iter().any(|p| m.text().starts_with(p));
-    let mut request = msgs[..at].iter().rev().find(own)?.clone();
-    let words = request.text();
-    let words = words.split("\n\n[fresh context]").next().unwrap_or_default();
+    let own = |m: &&Message| m.role == "user" && !["(system)", "[images returned by", LATE_RESULTS, FOLLOW_UP].iter().any(|p| m.text().starts_with(p));
+    let asked = msgs[..at].iter().rposition(|m| own(&m))?;
+    let mut request = msgs[asked].clone();
+    let mut words = request.text().split("\n\n[fresh context]").next().unwrap_or_default().to_string();
+    let follows: Vec<&Message> = msgs[asked + 1..at].iter().filter(|m| m.role == "user" && m.text().starts_with(FOLLOW_UP)).collect();
+    for f in &follows {
+        words.push_str("\n\n");
+        words.push_str(&f.text());
+    }
     let note = format!("\n\n[fresh context] The earlier conversation and tool results are gone. Go on from your handover notes:\n{notes}");
     match &mut request.content {
-        Some(Content::Parts(parts)) => parts.push(Part::Text { text: note }),
+        Some(Content::Parts(parts)) => {
+            parts.extend(follows.iter().map(|f| Part::Text { text: f.text() }));
+            parts.push(Part::Text { text: note });
+        }
         content => *content = Some(Content::Text(format!("{words}{note}"))),
     }
     let system = msgs.iter().take_while(|m| m.role == "system").cloned();
@@ -285,11 +294,15 @@ fn is_open(v: &Value) -> bool {
     }
 }
 
+fn starts_turn(row: &Value) -> bool {
+    row["kind"] == "user" && row["follow"] != true
+}
+
 /// Late results go into the rows of this turn that wait for them (ids start again every turn).
 fn fill_late(out: &mut [Value], text: &str) {
     for l in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
         let Some(id) = l["id"].as_str() else { continue };
-        for row in out.iter_mut().rev().take_while(|r| r["kind"] != "user").filter(|r| r["kind"] == "tool") {
+        for row in out.iter_mut().rev().take_while(|r| !starts_turn(r)).filter(|r| r["kind"] == "tool") {
             let mut v: Value = row["result"].as_str().and_then(|r| serde_json::from_str(r).ok()).unwrap_or(Value::Null);
             if fill(&mut v, id, &l["result"]) {
                 if !is_open(&v) {
@@ -308,12 +321,15 @@ fn put_plan(out: &mut Vec<Value>, steps: &Value) {
         return;
     }
     let card = json!({"kind": "plan", "steps": steps});
-    let since = out.iter().rposition(|r| r["kind"] == "user").map_or(0, |i| i + 1);
+    let since = out.iter().rposition(starts_turn).map_or(0, |i| i + 1);
     match out[since..].iter().position(|r| r["kind"] == "plan") {
         Some(i) => out[since + i] = card,
         None => out.push(card),
     }
 }
+
+/// Starts a message the user sent while a turn ran, so it is not taken for the start of a new turn.
+pub const FOLLOW_UP: &str = "[follow-up] ";
 
 /// A conversation as the panel draws it: user / assistant text, and one row per tool call.
 pub fn display(msgs: &[Message]) -> Vec<Value> {
@@ -325,13 +341,16 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
             "user" => {
                 if m.text().contains(REPORT) {
                     report = Some(rounds + 1);
-                } else if user_words(m).is_some() {
+                } else if user_words(m).is_some_and(|t| !t.starts_with(FOLLOW_UP)) {
                     (rounds, report) = (0, None);
                 }
                 if m.text().starts_with(LATE_RESULTS) {
                     fill_late(&mut out, &m.text());
                 } else if let Some(t) = user_words(m) {
-                    out.push(json!({"kind": "user", "text": t}));
+                    out.push(match t.strip_prefix(FOLLOW_UP) {
+                        Some(t) => json!({"kind": "user", "text": t, "follow": true}),
+                        None => json!({"kind": "user", "text": t}),
+                    });
                 }
             }
             "assistant" => {
@@ -390,6 +409,22 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
 mod tests {
     use super::*;
     use gotoku::testing::{call, reply};
+
+    #[test]
+    fn a_follow_up_is_part_of_its_turn() {
+        let call = |id: &str, name: &str| -> Message {
+            serde_json::from_value(json!({"role": "assistant", "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": "{}"}}]})).unwrap()
+        };
+        let msgs = vec![Message::new("user", "q"), call("1", "look"), Message::tool_result("1", r#"{"status": "running", "id": "w1"}"#.into()),
+            Message::new("user", format!("{FOLLOW_UP}also this")), Message::new("user", format!("{LATE_RESULTS}\n{}", json!({"id": "w1", "result": {"seen": 1}})))];
+        let d = display(&msgs);
+        assert_eq!((d[2]["text"].as_str(), d[2]["follow"].as_bool()), (Some("also this"), Some(true)));
+        assert_eq!(d[1]["result"], r#"{"seen":1}"#);
+        let s = Store::open(":memory:").unwrap();
+        s.ensure("c", "q", 0).unwrap();
+        s.append("c", &msgs, 0).unwrap();
+        assert_eq!(s.context("c", 1).unwrap()[0].text(), "q", "the turn starts at the question");
+    }
 
     #[test]
     fn a_handover_cuts_what_is_sent() {

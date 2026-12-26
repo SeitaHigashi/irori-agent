@@ -245,6 +245,11 @@ QtObject {
   property int stages: 0             // bottom islands among them
   readonly property bool panelOpen: views > 0
   property string draft: ""          // the unsent question
+  // Sent while the turn runs, not with the model yet: [{id, text, attachments}]
+  property var follows: []
+  property int followSeq: 0
+  property bool agentUp: false       // the turn's process took its request and reads more lines
+  signal returned()                  // follow-ups that never got there went back into `draft`
   // The chat's current folder and the instruction files read there (the agent's `folder` event / command)
   property string folder: "~"
   property var folderFiles: []       // [{path, bytes, cut}]
@@ -414,7 +419,8 @@ QtObject {
 
   function send(text) {
     text = (text || "").trim();
-    if (busy || (!text && attachments.length === 0)) return false;
+    if (!text && attachments.length === 0) return false;
+    if (busy) { followUp(text); return true; }
     push({ kind: "user", text: text, images: attachments.length });
     pending = { conversation: conversation, text: text, folder: folder,
       attachments: attachments.map(a => ({ path: a.path, mime: "image/jpeg" })) };
@@ -426,6 +432,37 @@ QtObject {
     keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(baseUrl)];
     keyLookup.running = true;
     return true;
+  }
+
+  // A follow-up: the agent hands it to the model before its next round.
+  function followUp(text) {
+    const f = { id: "f" + (++followSeq), text: text, attachments: attachments };
+    attachments = [];
+    follows = follows.concat([f]);
+    if (agentUp) writeFollow(f);
+  }
+  function writeFollow(f) { answer({ follow: f.id, text: f.text, attachments: f.attachments.map(a => ({ path: a.path, mime: "image/jpeg" })) }); }
+  // the agent says whether it still could (it may be with the model already)
+  function unfollow(id) {
+    if (agentUp) answer({ unfollow: id });
+    else takeBack(id);
+  }
+  function takeBack(id) {
+    giveBack(follows.filter(f => f.id === id));
+    follows = follows.filter(f => f.id !== id);
+  }
+  function giveBack(list) {
+    if (!list.length) return;
+    draft = [draft].concat(list.map(f => f.text)).filter(t => t).join("\n");
+    attachments = list.reduce((a, f) => a.concat(f.attachments), attachments);
+    returned();
+  }
+  // the turn ended before they got to it: they are the next question
+  function sendLeft(list) {
+    const mine = attachments;
+    attachments = list.reduce((a, f) => a.concat(f.attachments), []);
+    send(list.map(f => f.text).filter(t => t).join("\n\n"));
+    attachments = mine;
   }
 
   function config(key, searchKey) {
@@ -490,13 +527,23 @@ QtObject {
   property Process agent: Process {
     property string request: ""
     stdinEnabled: true
-    onStarted: write(request + "\n")
+    onStarted: {
+      write(request + "\n");
+      s.follows.forEach(s.writeFollow);
+      s.agentUp = true;
+    }
     stdout: SplitParser { onRead: line => s.onEvent(line) }
     stderr: StdioCollector { onStreamFinished: if (text.trim()) s.errText = text.trim().split("\n").pop() }
     onExited: (code, status) => {
       if (s.busy && code !== 0 && s.errText) s.push({ kind: "error", text: s.errText + s.authHint(s.errText) });
+      s.agentUp = false;
       s.busy = false; s.closeTurn();
       if (!s.panelOpen) s.unread = true;
+      const left = s.follows;
+      s.follows = [];
+      if (!left.length) return;
+      if (code === 0) s.sendLeft(left);
+      else s.giveBack(left);
     }
   }
 
@@ -514,6 +561,13 @@ QtObject {
       if (e.handover) push({ kind: "handover", folder: e.path, text: e.handover });
       break;
     case "scratch": scratchUsed = e.used; break;   // after run_shell / the turn: how full the shell's /tmp is
+    case "follow":      // the model has it now: an ordinary message, where it arrived
+      follows = follows.filter(f => f.id !== e.id);
+      endOfReply();
+      streamAt = -1; thinkAt = -1;
+      push({ kind: "user", text: e.text, images: e.images ?? 0, follow: true });
+      break;
+    case "unfollow": if (e.ok) takeBack(e.id); break;
     case "step": stepN = e.n; endOfReply(); activity = "Thinking"; break;
     case "report": reportStep = e.n; break;   // the next reply is a progress report: it gets a heading
     case "reasoning":   // thinking, and plain text outside reply
@@ -642,6 +696,9 @@ QtObject {
     if (searchLookup.then) searchStatus = "";
     searchLookup.then = null;
     pending = null;
+    agentUp = false;
+    giveBack(follows);
+    follows = [];
     agent.running = false;
     flushReveal();
     push({ kind: "note", text: "Stopped" });

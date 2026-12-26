@@ -1,19 +1,35 @@
 //! The JSON Lines protocol with irori's State.qml.
 //!
 //! stdout: one event per line, `{"ev": ...}`. stdin: the request on the first line, then answers
-//! to `approve` and `capture` events, `{"id": "<event id>", ...}` (web_fetch's "Always allow" adds `allow_site`), and `{"stop": "<call id>"}` for one row. Closing stdin or killing the
+//! to `approve` and `capture` events, `{"id": "<event id>", ...}` (web_fetch's "Always allow" adds `allow_site`), and `{"stop": "<call id>"}` for one row.
+//! A message sent while the turn runs is `{"follow": "<id>", "text": .., "attachments": [..]}`; it is told back with a `follow`
+//! event when the model gets it. `{"unfollow": "<id>"}` takes it back unless it was handed over (`unfollow` event, `ok`). Closing stdin or killing the
 //! process (Esc in the panel) stops the turn.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
+
+use crate::Attachment;
 
 type Stop = Box<dyn Fn(&str) + Send>;
 type Out = Box<dyn AsyncWrite + Send + Unpin>;
+
+/// A message the user sent while the turn ran.
+#[derive(Deserialize)]
+pub struct Follow {
+    #[serde(rename = "follow")]
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
 
 /// Shared by the hooks and the tools: writes events, waits for answers.
 #[derive(Clone)]
@@ -26,6 +42,9 @@ pub struct Io {
     stop: Arc<Mutex<Option<Stop>>>,
     /// Sites web_fetch opens without asking.
     pub sites: crate::sites::Sites,
+    /// Follow-ups not yet handed to the model, oldest first.
+    follows: Arc<Mutex<Vec<Follow>>>,
+    followed: Arc<Notify>,
 }
 
 /// A question nobody waits for any more: the panel takes its card back.
@@ -46,7 +65,7 @@ impl Drop for Asked {
 
 impl Io {
     pub fn new(out: impl AsyncWrite + Send + Unpin + 'static) -> Self {
-        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default(), sites: Default::default() }
+        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default(), sites: Default::default(), follows: Default::default(), followed: Default::default() }
     }
 
     /// Writes one event line. A closed stdout (the panel went away) is ignored: the turn still finishes and is saved.
@@ -91,10 +110,45 @@ impl Io {
         *self.stop.lock().unwrap() = Some(Box::new(f));
     }
 
+    pub fn has_follow(&self) -> bool {
+        !self.follows.lock().unwrap().is_empty()
+    }
+
+    /// Hands over the follow-ups, so they can no longer be taken back.
+    pub fn take_follows(&self) -> Vec<Follow> {
+        std::mem::take(&mut *self.follows.lock().unwrap())
+    }
+
+    /// Waits until a follow-up is there.
+    pub async fn follow_arrived(&self) {
+        loop {
+            let told = self.followed.notified();
+            if self.has_follow() {
+                return;
+            }
+            told.await;
+        }
+    }
+
     /// One line from the panel.
     pub fn answer(&self, v: Value) {
         self.sites.add(v["allow_site"].as_str().map(String::from)); // before the call goes on
-        if let Some(call) = v["stop"].as_str() {
+        if v["follow"].is_string() {
+            if let Ok(f) = serde_json::from_value::<Follow>(v) {
+                self.follows.lock().unwrap().push(f);
+                self.followed.notify_waiters();
+            }
+        } else if let Some(id) = v["unfollow"].as_str() {
+            let mut q = self.follows.lock().unwrap();
+            let n = q.len();
+            q.retain(|f| f.id != id);
+            let ev = json!({"ev": "unfollow", "id": id, "ok": q.len() < n});
+            drop(q);
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                let io = self.clone();
+                rt.spawn(async move { io.emit(ev).await });
+            }
+        } else if let Some(call) = v["stop"].as_str() {
             if let Some(f) = &*self.stop.lock().unwrap() {
                 f(call);
             }
@@ -127,6 +181,18 @@ impl Io {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_follow_up_can_be_taken_back_until_it_is_handed_over() {
+        let io = Io::new(tokio::io::sink());
+        io.answer(json!({"follow": "f1", "text": "a"}));
+        io.answer(json!({"follow": "f2", "text": "b"}));
+        io.follow_arrived().await;
+        io.answer(json!({"unfollow": "f1"}));
+        let got = io.take_follows();
+        assert_eq!(got.iter().map(|f| (f.id.as_str(), f.text.as_str())).collect::<Vec<_>>(), [("f2", "b")]);
+        assert!(!io.has_follow());
+    }
 
     #[tokio::test]
     async fn ask_waits_for_matching_answer() {

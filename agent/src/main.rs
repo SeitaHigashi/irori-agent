@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use proto::Io;
-use store::Store;
+use store::{Store, FOLLOW_UP};
 
 /// gotoku's per-turn context; the tools keep what they need themselves.
 #[derive(Default)]
@@ -135,7 +135,7 @@ impl Config {
 }
 
 #[derive(Debug, Deserialize)]
-struct Attachment {
+pub struct Attachment {
     path: String,
     #[serde(default = "jpeg")]
     mime: String,
@@ -494,11 +494,35 @@ impl Hooks for Panel {
     /// The turn goes on until every open call has its result, so the model can report them. In code mode
     /// `done` stands in for `wait`: the next result is enough to go on.
     async fn late_at_end(&mut self) -> Option<String> {
-        self.work.wait(!self.code_mode).await;
+        self.work.wait_or_follow(!self.code_mode).await;
         self.late().await
     }
     fn late_images(&mut self) -> Vec<Part> {
         self.work.take_images()
+    }
+    fn follow_up_pending(&self) -> bool {
+        self.io.has_follow()
+    }
+    async fn follow_ups(&mut self) -> Vec<Message> {
+        let mut out = Vec::new();
+        for f in self.io.take_follows() {
+            if let Some(j) = &self.work.judge {
+                j.heard(f.text.clone());
+            }
+            if !f.attachments.is_empty() {
+                self.read.store(true, Relaxed);
+            }
+            let text = format!("{FOLLOW_UP}{}", f.text);
+            let msg = match user_message(text.clone(), &f.attachments).await {
+                Ok(m) => m,
+                Err(e) => Message::new("user", format!("{text}\n(the attached picture could not be read: {e:#})")),
+            };
+            // it needs an answer of its own, in a new paragraph or bubble
+            self.said = false;
+            self.io.emit(json!({"ev": "follow", "id": f.id, "text": f.text, "images": f.attachments.len()})).await;
+            out.push(msg);
+        }
+        out
     }
 }
 
@@ -565,12 +589,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     store.ensure(&conv, &req.text, now)?;
     io.emit(json!({"ev": "start", "conversation": conv})).await;
 
-    let mut parts = vec![Part::Text { text: req.text.clone() }];
-    for a in &req.attachments {
-        let bytes = tokio::fs::read(&a.path).await.with_context(|| format!("reading {}", a.path))?;
-        parts.push(Part::image(&a.mime, &bytes));
-    }
-    let user = if parts.len() == 1 { Message::new("user", req.text.clone()) } else { Message::with_parts("user", parts) };
+    let user = user_message(req.text.clone(), &req.attachments).await?;
 
     // irori's tools (the panel lists them); how the model reaches them depends on tool_mode
     let defs = tools::fetch(io).await;
@@ -836,6 +855,19 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                    "usage": {"prompt": out.usage.prompt_tokens, "completion": out.usage.completion_tokens, "total": out.usage.total_tokens}}))
         .await;
     Ok(())
+}
+
+/// What the user sent: the words, then the pictures.
+async fn user_message(text: String, attachments: &[Attachment]) -> Result<Message> {
+    if attachments.is_empty() {
+        return Ok(Message::new("user", text));
+    }
+    let mut parts = vec![Part::Text { text }];
+    for a in attachments {
+        let bytes = tokio::fs::read(&a.path).await.with_context(|| format!("reading {}", a.path))?;
+        parts.push(Part::image(&a.mime, &bytes));
+    }
+    Ok(Message::with_parts("user", parts))
 }
 
 /// Gives every tool call without a result one: a server refuses a history with an unanswered call.
