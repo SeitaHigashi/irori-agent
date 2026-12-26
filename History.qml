@@ -30,7 +30,7 @@ Flickable {
         MouseArea { id: hm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
           onClicked: { root.st.open(hr.modelData.id); root.picked(); } }
         Text { x: 10; anchors.verticalCenter: parent.verticalCenter; width: parent.width - (root.narrow ? 50 : 120); elide: Text.ElideRight
-          text: hr.modelData.title || "(untitled)"; font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg }
+          textFormat: Text.PlainText; text: hr.modelData.title || "(untitled)"; font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg }
         Text { visible: !root.narrow; anchors.right: del.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
           text: Qt.formatDateTime(new Date(hr.modelData.updated_at), "M/d H:mm"); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
         Rectangle {   // delete

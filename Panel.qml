@@ -100,7 +100,7 @@ Column {
     signal clicked()
     width: Math.min(bl.implicitWidth + 24, maxWidth); height: 30; radius: 9
     color: primary ? root.t.accent : bm.containsMouse ? root.ink(0.09) : root.ink(0.06)
-    Text { id: bl; anchors.centerIn: parent; width: Math.min(implicitWidth, b.width - 24); elide: Text.ElideMiddle; text: b.label; font.family: root.t.font; font.pixelSize: root.t.textSm
+    Text { id: bl; anchors.centerIn: parent; width: Math.min(implicitWidth, b.width - 24); elide: Text.ElideMiddle; textFormat: Text.PlainText; text: b.label; font.family: root.t.font; font.pixelSize: root.t.textSm
       color: b.primary ? root.t.onAccent : root.t.fg }
     MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked() }
   }
@@ -131,6 +131,7 @@ Column {
   readonly property int firstUid: st?.items[0]?.uid ?? 0
   onFirstUidChanged: flick.latest()   // another conversation
   component Small: Text {
+    textFormat: Text.PlainText   // shows the model's words: never as HTML or Markdown
     width: parent?.width ?? 0
     wrapMode: Text.Wrap
     font.family: root.t.font
@@ -301,7 +302,7 @@ Column {
         color: root.card
         border.color: root.ink(0.06)
         Text { id: ut; x: 12; y: 8; width: parent.width - 24; wrapMode: Text.Wrap
-          text: uc.it.text + (uc.it.images ? "\n[screenshot ×" + uc.it.images + "]" : "")
+          textFormat: Text.PlainText; text: uc.it.text + (uc.it.images ? "\n[screenshot ×" + uc.it.images + "]" : "")
           font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg }
       }
     }
@@ -326,7 +327,7 @@ Column {
       }
       Text {   // which model and provider answered (only for replies made since profiles exist)
         visible: !!ac.it.via
-        text: ac.it.via ?? ""
+        textFormat: Text.PlainText; text: ac.it.via ?? ""
         font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fgDim
       }
     }
@@ -339,7 +340,7 @@ Column {
       width: parent?.width ?? 0
       Repeater {   // a new Text for each change: Qt drops the space between paragraphs when Markdown is set a second time
         // a single newline is a line break here, not a space (models write "five lines" with plain newlines)
-        model: [md.seg.text.replace(/([^\n])\n(?!\n)/g, "$1  \n")]
+        model: [F.noImages(md.seg.text).replace(/([^\n])\n(?!\n)/g, "$1  \n")]
         Text {
           required property string modelData
           width: md.width
@@ -372,7 +373,7 @@ Column {
         spacing: 4
         Item {
           width: ccol.width; height: cbtn.height
-          Text { anchors.verticalCenter: parent.verticalCenter; text: cb.seg.lang ?? ""
+          Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: cb.seg.lang ?? ""
             font.family: root.t.mono; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.fgDim }
           Btn { id: cbtn; anchors.right: parent.right; label: "Copy"; height: 24; onClicked: root.st.copyText(cb.seg.text) }
         }
@@ -542,7 +543,7 @@ Column {
         }
         Text { id: sr; visible: tc.state_ !== ""; anchors.verticalCenter: parent.verticalCenter; text: tc.state_
           font.family: root.t.font; font.pixelSize: root.small; color: tc.it.phase === "asking" ? root.t.accent : root.t.fgDim }
-        Text { id: nm; anchors.verticalCenter: parent.verticalCenter; text: (tc.it.sub ? "└ " : "") + tc.it.name
+        Text { id: nm; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: (tc.it.sub ? "└ " : "") + tc.it.name
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
       }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(tc.it.uid) }   // allow-raw: row toggle
@@ -595,7 +596,7 @@ Column {
       radius: 10
       color: root.ink(0.035)
       border.color: root.ink(0.06)
-      component Head: Text { font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.fgDim }
+      component Head: Text { textFormat: Text.PlainText; font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.fgDim }
       component Mono: TextEdit {   // allow-raw: read-only selectable text (plugins can't use irori's Field)
         width: dcol.width
         readOnly: true
@@ -660,7 +661,7 @@ Column {
             spacing: 8
             Text { width: root.body; text: ps.stage === "done" ? "✓" : ps.stage === "doing" ? "◐" : "○"
               font.family: root.t.mono; font.pixelSize: root.body; color: ps.stage === "doing" ? root.t.accent : root.t.fgDim }
-            Text { width: pcol.width - root.body - 8; wrapMode: Text.Wrap; text: ps.modelData.text ?? ""
+            Text { width: pcol.width - root.body - 8; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: ps.modelData.text ?? ""
               font.family: root.t.font; font.pixelSize: root.body; font.strikeout: ps.stage === "done"
               font.weight: ps.stage === "doing" ? Font.Medium : Font.Normal
               color: ps.stage === "doing" ? root.t.accent : ps.stage === "done" ? root.t.fgDim : root.t.fg }
@@ -692,7 +693,7 @@ Column {
         width: parent.width
         spacing: 8
         Text { id: moved; width: Math.min(implicitWidth, parent.width - 24); elide: Text.ElideMiddle
-          text: "Moved to " + (hc.it.folder ?? "") + " · fresh context"; font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.accent }
+          textFormat: Text.PlainText; text: "Moved to " + (hc.it.folder ?? "") + " · fresh context"; font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.accent }
         Rectangle { width: Math.max(0, parent.width - moved.width - 8); height: 1; anchors.verticalCenter: moved.verticalCenter
           color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.25) }
       }
@@ -719,7 +720,7 @@ Column {
       readonly property var it: parent?.it ?? ({})
       width: parent?.width ?? 0
       wrapMode: Text.Wrap
-      text: it.text ?? ""
+      textFormat: Text.PlainText; text: it.text ?? ""
       font.family: root.t.font; font.pixelSize: root.small
       color: it.kind === "error" ? root.warn : root.t.fgDim
     }
@@ -851,7 +852,7 @@ Column {
           width: fm.width; height: 28; radius: 7
           color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : foma.containsMouse ? root.ink(0.05) : "transparent"
           Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle
-            text: (fo.cur ? "✓ " : "") + fo.modelData
+            textFormat: Text.PlainText; text: (fo.cur ? "✓ " : "") + fo.modelData
             font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: fo.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
           MouseArea { id: foma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: menu row
             onClicked: { root.st.loadFolder(fo.modelData); root.folderMenu = false; input.forceActiveFocus(); } }
@@ -891,7 +892,7 @@ Column {
       width: Math.min(fct.implicitWidth + 16, parent.width - 140); height: 22; radius: 7
       color: fma.containsMouse || root.folderMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
       Text { id: fct; anchors.centerIn: parent; width: Math.min(implicitWidth, folderChip.width - 16); elide: Text.ElideMiddle
-        text: (root.st?.folder ?? "~") + (root.folderMenu ? " ▾" : " ▴"); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
+        textFormat: Text.PlainText; text: (root.st?.folder ?? "~") + (root.folderMenu ? " ▾" : " ▴"); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: fma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: chip toggle
         onClicked: { if (root.st.busy) return; root.folderMenu = !root.folderMenu; root.profMenu = false; if (root.folderMenu) root.st.loadFolder(root.st.folder); } }
     }
@@ -994,7 +995,7 @@ Column {
       id: chip
       width: Math.min(ct.implicitWidth + 16, foot.width - foot.btns); height: 22; radius: 7
       color: cma.containsMouse || root.profMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
-      Text { id: ct; anchors.centerIn: parent; width: Math.min(implicitWidth, chip.width - 16); elide: Text.ElideMiddle; text: "● " + (root.st?.model || "no model") + " · " + (root.st?.providerName ?? "") + (root.profMenu ? " ▾" : " ▴")
+      Text { id: ct; anchors.centerIn: parent; width: Math.min(implicitWidth, chip.width - 16); elide: Text.ElideMiddle; textFormat: Text.PlainText; text: "● " + (root.st?.model || "no model") + " · " + (root.st?.providerName ?? "") + (root.profMenu ? " ▾" : " ▴")
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
         onClicked: { root.profMenu = !root.profMenu; if (root.profMenu && (root.st?.chatModels.length ?? 0) > 5) pq.forceActiveFocus(); } }

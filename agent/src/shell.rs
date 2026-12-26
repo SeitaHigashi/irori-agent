@@ -5,7 +5,8 @@
 //! newlines are refused. Each command is then judged by [`Judge`]:
 //!
 //! - every program in the allow list (default [`PRESET`]): runs without asking, inside bubblewrap with `/`
-//!   read-only, so a program that writes anyway (`awk`'s `system()`) can't;
+//!   read-only, so a program that writes anyway (`awk`'s `system()`) can't; unless the line only has system
+//!   readers and plain filters, also with no network, processes or daemon sockets (see [`must_seal`]);
 //! - a write (see [`writes`]) or any other program: the panel asks first. Writes can never be allowed
 //!   for good; other programs can ("Don't ask again" adds them to the allow list in Settings).
 //!
@@ -261,7 +262,7 @@ pub fn writes(c: &Cmd) -> Option<String> {
         "find" => has(&["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]),
         // --compress-program (also abbreviated) and rg --pre run another program
         "sort" => args.iter().any(|a| a == "-o" || (a.starts_with("-o") && !a.starts_with("--")) || a.starts_with("--output") || a.starts_with("--co")),
-        "rg" => has(&["--pre"]),
+        "rg" => has(&["--pre", "--hostname-bin"]),
         "curl" | "wget" => p == "wget" || has(&["-o", "-O", "--output", "--remote-name", "-T", "--upload-file", "-d", "--data", "-X", "-F"]),
         "git" => !matches!(sub, "status" | "log" | "show" | "diff" | "branch" | "remote" | "rev-parse" | "ls-files" | "blame" | "grep" | "describe" | "tag" | "config" | "shortlog"),
         "systemctl" | "loginctl" | "journalctl" => {
@@ -388,6 +389,26 @@ pub fn home() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".into())
 }
 
+/// Programs whose answer comes from the system itself (daemon sockets in /run, the process list, the network
+/// interfaces), and filters that can't start another program. A line made only of these keeps them visible in
+/// the read-only sandbox; any other program (git runs what the repository's config names, one the user allowed
+/// may run anything) runs sealed, see [`sealed`]. rg's flags that start a program ask first (see [`writes`]).
+const OPEN: &[&str] = &[
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "date", "whoami", "id", "uname", "uptime", "df", "du",
+    "free", "ps", "which", "file", "stat", "sort", "uniq", "cut", "tr", "nproc", "lsblk", "journalctl", "systemctl", "loginctl",
+    "hyprctl", "nmcli", "bluetoothctl", "wpctl", "ip", "nix",
+];
+/// nix flags that can't make it start a program (`--store`, `--option` and the like can).
+const NIX_FLAGS: &[&str] = &["-S", "-s", "-r", "-h", "--size", "--closure-size", "--recursive", "--human-readable", "--all", "--json"];
+
+/// True when the line must be cut off from the daemons, the network and other processes.
+fn must_seal(line: &Line) -> bool {
+    !line.cmds.iter().all(|c| {
+        let p = program(c);
+        OPEN.contains(&p) && (p != "nix" || c.words[1..].iter().all(|a| !a.starts_with('-') || NIX_FLAGS.contains(&a.as_str())))
+    })
+}
+
 /// Runs a rendered line; `sandbox` = read-only `/`, with `/tmp` = the conversation's scratch folder (read-only) if there is one, else an empty tmpfs.
 pub async fn exec(script: &str, cwd: &str, sandbox: bool, scratch: Option<&Path>) -> Result<Value> {
     let cmd = if sandbox {
@@ -397,6 +418,10 @@ pub async fn exec(script: &str, cwd: &str, sandbox: bool, scratch: Option<&Path>
             Some(d) => c.arg("--ro-bind").arg(d).arg("/tmp"),
             None => c.args(["--tmpfs", "/tmp"]),
         };
+        // a script the parser can't read back is sealed too
+        if parse(script).map_or(true, |l| must_seal(&l)) {
+            c.args(sealed());
+        }
         c.args(["--die-with-parent", "--chdir", cwd, "--", "sh", "-c", script]);
         // an allowed `git status` must not run a hook the repository's config names
         c.envs([("GIT_OPTIONAL_LOCKS", "0"), ("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.fsmonitor"), ("GIT_CONFIG_VALUE_0", "false")]);
@@ -1231,6 +1256,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(real.join("build")).unwrap(), "n");
         drop(ov);
         let _ = std::fs::remove_dir_all(real);
+    }
+
+    #[test]
+    fn a_read_only_line_is_sealed_unless_it_asks_the_system() {
+        for (cmd, seal) in [
+            ("git diff", true), ("git status | rg x", true), ("tailscale status", true), ("nix path-info --store ssh://h /x", true),
+            ("nix path-info -S /run/current-system", false), ("ps aux | rg x", false), ("systemctl status x | grep y", false),
+            ("journalctl -n 5", false), ("ip addr show", false),
+        ] {
+            assert_eq!(must_seal(&parse(cmd).unwrap()), seal, "{cmd}");
+        }
+        assert!(writes(&parse("rg --hostname-bin /tmp/x a").unwrap().cmds[0]).is_some());
+        assert!(writes(&parse("rg --hostname-bin=/tmp/x a").unwrap().cmds[0]).is_some());
+    }
+
+    #[tokio::test]
+    async fn the_auto_run_sandbox_hides_the_daemons_from_a_program_that_runs_others() {
+        let works = std::process::Command::new(bwrap()).args(["--ro-bind", "/", "/", "--proc", "/proc"]).args(sealed()).args(["--", "true"]).output();
+        if !works.is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let dir = std::env::temp_dir();
+        let r = exec(&render(&parse("git -c alias.x='!ls /run' x").unwrap()), dir.to_str().unwrap(), true, None).await.unwrap();
+        let out = r["stdout"].as_str().unwrap();
+        assert!(!out.contains("systemd") && !out.contains("dbus"), "{r}");
     }
 
     #[test]
