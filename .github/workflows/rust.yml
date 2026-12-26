@@ -1,0 +1,21 @@
+# The Rust tests and clippy (the [lints.clippy] in Cargo.toml).
+name: rust
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v7
+      # the sandbox tests skip when bubblewrap can't run; Ubuntu blocks its user namespaces by default
+      - run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
