@@ -86,7 +86,9 @@ characters per read (64 KB inside `run_code`).
 `run_shell` runs a command line on the PC (Settings > Safety, on by default). The line is parsed by the agent, not a
 shell: words, quotes, the joins `|`, `||`, `&&` and the redirections `>`, `>>`, `<`, `2>`, `2>&1`; `;`, `&`, `$( )`
 and backquotes are refused and nothing is expanded. When every command is in the allow list it runs without asking,
-inside bubblewrap with `/` read-only. An entry of one word (`ls`, `cat`) allows that program with any arguments; more
+inside bubblewrap with `/` read-only. Unless every program on the line only asks the system or filters text (`ps`,
+`systemctl`, `journalctl`, `grep`, `rg` ...; `OPEN` in `agent/src/shell.rs`), it also gets no network, no other
+processes and no daemon sockets, so `git` or a program you allowed can't reach them through a program it starts. An entry of one word (`ls`, `cat`) allows that program with any arguments; more
 words (`git log`, `systemctl status`) allow only commands starting with them, where only `--user`, `--system`,
 `--no-pager` and `-j` may come between. The default list is `PRESET` in `agent/src/shell.rs`; edit it in
 Settings > Safety > Run without asking.
@@ -95,7 +97,7 @@ Anything else runs first in an isolated copy (bubblewrap 0.11+: `/` read-only, t
 network, its own process list, and no daemon sockets in `/run` or nix). If it wrote files, the panel lists them on an Apply / Discard card and only Apply copies them to the real
 files. A folder to be deleted shows its file count and is kept if anything inside changed after the card
 appeared. If it wrote nothing the result comes back without a card. A command that writes elsewhere
-("Read-only file system") asks to run for real instead. `rg --pre` and `sort --compress-program` run other programs and
+("Read-only file system") asks to run for real instead. `rg --pre`, `rg --hostname-bin` and `sort --compress-program` run other programs and
 count as writes. Programs that need the network (`curl`, `git`, `nix`,
 ...) or the system (`sudo`, `systemctl`, `hyprctl` ...) can't be isolated and ask before running, as does everything
 when overlayfs isn't available. Writes can't be allowed for good; "Always allow" adds the other commands to the list (with their subcommand for

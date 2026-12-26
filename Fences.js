@@ -16,3 +16,7 @@ function segments(text) {
   else flush();
   return segs;
 }
+
+// Qt loads a Markdown image as soon as it is shown, which would send what's in its URL out without a card.
+// A zero-width space after "!" leaves the "!" and a link to click (`vec![0]` in inline code looks the same).
+function noImages(text) { return text.replace(/!(?=\[)/g, "!\u200B"); }
