@@ -34,7 +34,7 @@ pub fn of(recorded: Option<Value>, name: &str, args: &Value, result: &Value, def
     let note = match defs.iter().find(|d| d["name"].as_str() == Some(target.as_str())) {
         Some(d) if d["annotations"]["readOnlyHint"] == true => "Read-only tool",
         Some(_) => "Set to Auto in Settings > AI tools",
-        None if name.ends_with("run_shell") => "Every command is on the allowed list",
+        None if name.ends_with("run_shell") => "Every command is on the allowed list or a safe filter after a |",
         None if name.ends_with("read_file") => "Reads like cat, which is on the allowed list",
         None if name.ends_with("web_fetch") => "Nothing from this PC had been read yet",
         None => "Built into the agent",

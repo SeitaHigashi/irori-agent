@@ -239,6 +239,64 @@ pub fn parse(s: &str) -> Result<Line> {
     Ok(line)
 }
 
+/// Filters that only turn input into output: they run without asking after a `|`, on the allow list or not.
+const FILTERS: &[&str] = &["jq", "nl", "tac", "rev", "column", "paste", "comm", "fold", "fmt", "expand", "numfmt", "od", "base64", "md5sum", "sha256sum"];
+
+/// True for a command that can't write or start another program: one of [`FILTERS`], or `sed` / `awk` used
+/// only in the forms [`sed_reads`] / [`awk_reads`] know.
+fn safe_filter(c: &Cmd) -> bool {
+    let args = c.words.get(1..).unwrap_or_default();
+    installed(c)
+        && match program(c) {
+            "sed" => sed_reads(args),
+            "awk" | "gawk" => awk_reads(args),
+            p => FILTERS.contains(&p),
+        }
+}
+
+/// `sed [-n|-E|-r] SCRIPT [file…]`, SCRIPT being `12p`, `1,20d`, `$q` or one `s/…/…/` with the flags g p i I and numbers.
+fn sed_reads(args: &[String]) -> bool {
+    let mut args = args.iter().skip_while(|a| ["-n", "-E", "-r"].contains(&a.as_str()));
+    let Some(script) = args.next() else { return false };
+    // GNU sed takes options after the script too
+    !args.any(|a| a.starts_with('-')) && !script.contains('\n') && (substitution(script) || address(script))
+}
+
+fn address(s: &str) -> bool {
+    s.strip_suffix(['p', 'd', 'q']).is_some_and(|a| a.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '$'))
+}
+
+fn substitution(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix('s') else { return false };
+    let mut chars = rest.chars();
+    // only delimiters that can't end a sed command: with `;` or `#` a second command could hide behind them
+    let Some(d @ ('/' | '|' | ',' | ':')) = chars.next() else { return false };
+    let mut seen = 0;
+    while seen < 2 {
+        match chars.next() {
+            Some('\\') => drop(chars.next()),
+            Some(c) if c == d => seen += 1,
+            Some(_) => {}
+            None => return false,
+        }
+    }
+    chars.all(|c| "gpiI".contains(c) || c.is_ascii_digit())
+}
+
+/// `awk [-F x] [-v a=b] PROGRAM [file…]`, PROGRAM without anything that redirects, pipes or runs: no `>`
+/// (comparisons with it ask too), `|`, `@`, `system` or `getline`.
+fn awk_reads(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        if a == "-F" || a == "-v" {
+            args.next();
+        } else if !a.starts_with("-F") {
+            return !a.starts_with('-') && !a.contains(['>', '|', '@']) && !a.contains("system") && !a.contains("getline") && !args.any(|a| a.starts_with('-'));
+        }
+    }
+    false
+}
+
 /// The program's name without its directory (`/usr/bin/rm` -> `rm`).
 pub fn program(c: &Cmd) -> &str {
     let w = c.words.first().map(String::as_str).unwrap_or_default();
@@ -321,7 +379,7 @@ fn remember(c: &Cmd) -> Option<String> {
 /// What happens to a command line.
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
-    /// Every command is in the allow list: run in the read-only sandbox without asking.
+    /// Every command is in the allow list (or a safe filter after a `|`): run in the read-only sandbox without asking.
     Auto,
     /// Ask the panel. `remember`: the entries "Always allow" would add (empty when a part writes).
     Ask { writes: Vec<String>, remember: Vec<String> },
@@ -342,7 +400,8 @@ impl Judge {
     }
     pub fn judge(&self, line: &Line) -> Verdict {
         let writes: Vec<String> = line.cmds.iter().filter_map(writes).collect();
-        let others: Vec<&Cmd> = line.cmds.iter().filter(|c| !self.allow.iter().any(|e| allows(e, c))).collect();
+        let piped = |i: usize| i > 0 && line.joins[i - 1] == "|";
+        let others: Vec<&Cmd> = line.cmds.iter().enumerate().filter(|&(i, c)| !(piped(i) && safe_filter(c)) && !self.allow.iter().any(|e| allows(e, c))).map(|(_, c)| c).collect();
         if writes.is_empty() && others.is_empty() {
             return Verdict::Auto;
         }
@@ -405,7 +464,7 @@ const NIX_FLAGS: &[&str] = &["-S", "-s", "-r", "-h", "--size", "--closure-size",
 fn must_seal(line: &Line) -> bool {
     !line.cmds.iter().all(|c| {
         let p = program(c);
-        OPEN.contains(&p) && (p != "nix" || c.words[1..].iter().all(|a| !a.starts_with('-') || NIX_FLAGS.contains(&a.as_str())))
+        safe_filter(c) || OPEN.contains(&p) && (p != "nix" || c.words[1..].iter().all(|a| !a.starts_with('-') || NIX_FLAGS.contains(&a.as_str())))
     })
 }
 
@@ -988,8 +1047,9 @@ impl Tool<Turn> for RunShell {
             &format!(
                 "Run a command on the user's PC and get its output (exit, stdout, stderr). Commands may be joined with |, || \
                  and &&; ; & $( ) and backquotes are not supported, and there is no variable, glob or ~ expansion (use absolute paths). These run \
-                 without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. {} min limit, {} chars of output.",
+                 without asking: {}; and after a |: {}, sed (line ranges or one s///), awk (no > | getline system). Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. {} min limit, {} chars of output.",
                 self.judge.allow.join(", "),
+                FILTERS.join(", "),
                 TIMEOUT.as_secs() / 60,
                 MAX_OUTPUT
             ),
@@ -1066,6 +1126,22 @@ mod tests {
         let custom = Judge::new(Some(vec!["git".into(), "ls".into()]));
         assert_eq!(custom.judge(&parse("git log | ls").unwrap()), Verdict::Auto);
         assert!(matches!(custom.judge(&parse("cat x").unwrap()), Verdict::Ask { .. }));
+    }
+
+    #[test]
+    fn safe_filters_run_after_a_pipe() {
+        for s in ["hyprctl clients -j | jq -r '.[].title'", "ls | sed -n '1,20p'", "ls | sed 's/[0-9]*//g' | nl", "systemctl status x | awk -F: -v n=1 '{print $n}'", "ps aux | sed -E -n '$p'"] {
+            assert_eq!(v(s), Verdict::Auto, "{s}");
+            assert!(!must_seal(&parse(&s.replace("ls |", "ps |")).unwrap()), "{s}");
+        }
+        for s in [
+            "jq . f", "ls && jq . f", "ls | /tmp/jq", "ls | xargs cat", "ls | sed -i s/a/b/ f", "ls | sed 's/a/id/e'", "ls | sed 's/a/b/w f'",
+            "ls | sed 1e", "ls | sed '1p;1e id'", "ls | sed -n p -e 1e", "ls | sed 's#[\\]#x#e#'", "ls | sed -f x",
+            r#"ls | awk '{print | "sh"}'"#, r#"ls | awk 'BEGIN{system("id")}'"#, r#"ls | awk '{print > "f"}'"#, "ls | awk -f x", "ls | awk '{print}' -f x",
+        ] {
+            assert!(matches!(v(s), Verdict::Ask { .. }), "{s}");
+        }
+        assert!(matches!(v("foo | jq ."), Verdict::Ask { remember, .. } if remember == ["foo"]));
     }
 
     #[test]

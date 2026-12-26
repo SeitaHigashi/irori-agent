@@ -85,7 +85,9 @@ characters per read (64 KB inside `run_code`).
 
 `run_shell` runs a command line on the PC (Settings > Safety, on by default). The line is parsed by the agent, not a
 shell: words, quotes, the joins `|`, `||`, `&&` and the redirections `>`, `>>`, `<`, `2>`, `2>&1`; `;`, `&`, `$( )`
-and backquotes are refused and nothing is expanded. When every command is in the allow list it runs without asking,
+and backquotes are refused and nothing is expanded. When every command is in the allow list it runs without asking
+(after a `|`, safe filters need no entry: `jq`, `nl`, `tac`, `column` and the like (`FILTERS` in `agent/src/shell.rs`),
+`sed` with line ranges or one `s///` without `e` / `w`, and `awk` without `>`, `|`, `@`, `system` or `getline`),
 inside bubblewrap with `/` read-only. Unless every program on the line only asks the system or filters text (`ps`,
 `systemctl`, `journalctl`, `grep`, `rg` ...; `OPEN` in `agent/src/shell.rs`), it also gets no network, no other
 processes and no daemon sockets, so `git` or a program you allowed can't reach them through a program it starts. An entry of one word (`ls`, `cat`) allows that program with any arguments; more
