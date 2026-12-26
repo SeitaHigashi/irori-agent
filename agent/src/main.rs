@@ -20,7 +20,7 @@ mod tools;
 mod why;
 mod work;
 
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -171,7 +171,8 @@ const SYSTEM: &str = "You are an assistant on a Hyprland + irori desktop, talkin
 - For a request that takes two or more steps, first show the steps with plan and update their status as you go. Do not use it for simple questions.\n\
 - A result that comes back with a status is not finished. waiting means it waits for the user's permission (not run yet), running means it is running. Do not repeat the call; get on with work that does not depend on its result. The result arrives later by itself under [late results].\n\
 - Until a result arrives, do not say it is done, and do not change the same target. If there is nothing else to do, wait with wait.\n\
-- Always answer with reply before you call done. The turn goes on until you call done.";
+- Always answer with reply before you call done. The turn goes on until you call done, or until a reply with last: true.\n\
+- When a reply finishes the request, set last: true on it: the turn ends there. Never say the same answer twice.";
 
 /// Rounds in a row without a tool running before the turn is given up.
 const STALL_ROUNDS: usize = 3;
@@ -272,6 +273,8 @@ struct Panel {
     io: Io,
     /// Whether a reply reached the panel this turn (done is refused until one has).
     said: bool,
+    /// Whether the round's calls are only `reply` / `done`: then a last reply may end the turn.
+    alone: Arc<AtomicBool>,
     /// Chars of each `reply` call's text already sent, by tool-call index, in the round streaming now.
     streaming: Vec<usize>,
     /// The same for the round whose tools are running, and how many of its calls have started.
@@ -297,7 +300,7 @@ struct Panel {
 
 impl Panel {
     fn new(io: Io, work: work::Work) -> Self {
-        Self { io, work, untold: false, read: Default::default(), code_mode: false, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, save: None, reply_unsaved: false, defs: Vec::new(), started_args: Default::default(), whys: Default::default() }
+        Self { io, work, alone: Default::default(), untold: false, read: Default::default(), code_mode: false, said: false, streaming: Vec::new(), round: Vec::new(), started: 0, steps: 0, save: None, reply_unsaved: false, defs: Vec::new(), started_args: Default::default(), whys: Default::default() }
     }
     /// The round about to start: the panel's status line shows it.
     fn step(&self) {
@@ -343,6 +346,9 @@ impl Saver {
 struct ReplyTool {
     /// Takes the steps of a longer task too (code mode, where `plan` is no tool of its own).
     plan: bool,
+    work: work::Work,
+    /// See [`Panel::alone`].
+    alone: Arc<AtomicBool>,
 }
 
 /// The steps of a plan, as `plan` and `reply` take them.
@@ -384,11 +390,17 @@ impl gotoku::Tool<Turn> for ReplyTool {
             p["description"] = "for a task of two or more steps: the whole list with each step's status, shown as one card that the next plan rewrites".into();
             s["function"]["parameters"]["properties"]["plan"] = p;
         }
+        // no "type": a model that sends "true" must not have an already shown reply refused
+        s["function"]["parameters"]["properties"]["last"] = json!({"description": "true when this is your final answer and you call nothing else with it: the turn ends here"});
         s
     }
     async fn call(&self, _: &mut Turn, args: Value) -> Result<gotoku::Output> {
         gotoku::tool::req_str(&args, "text")?;
-        Ok(json!({"ok": true}).into())
+        let last = args["last"].as_bool() == Some(true) || args["last"].as_str() == Some("true");
+        // open or unread results, or another call in this round: the model still has to see them
+        let end = last && self.alone.load(Relaxed) && self.work.late_counts() == (0, 0);
+        let note = "shown to the user. If that was the whole answer, call done now; do not repeat it.";
+        Ok(gotoku::Output { end, ..json!({"ok": true, "note": note}).into() })
     }
 }
 
@@ -421,6 +433,7 @@ impl Hooks for Panel {
         }
     }
     fn on_reply(&mut self, r: &gotoku::Reply) {
+        self.alone.store(r.message.tool_calls.iter().flatten().all(|c| matches!(c.function.name.as_str(), "reply" | "done")), Relaxed);
         self.round = std::mem::take(&mut self.streaming);
         self.started = 0;
         self.steps += 1;
@@ -664,8 +677,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     if with_files {
         sys.push_str("\n\nRead files with read_file, change part of one with edit_file, and write new files with write_file.");
     }
+    let alone: Arc<AtomicBool> = Default::default();
     let mut tools = Toolbox::<Turn>::new();
-    tools.add(ReplyTool { plan: code_mode });
+    tools.add(ReplyTool { plan: code_mode, work: work.clone(), alone: Arc::clone(&alone) });
     tools.add(folder::ChangeFolder { folder: cwd.clone(), io: io.clone(), work: work.clone(), read: Arc::clone(&read), max: max_instructions, prompt: Arc::clone(&prompt) });
     let look = desktop::tools(io.clone(), cfg.look);
     if code_mode {
@@ -722,6 +736,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
 
     let mut panel = Panel::new(io.clone(), work.clone());
     let saver = || -> Result<Saver> { Ok(Saver { store: Store::open(&db)?, conv: conv.clone(), first: first_new, seq: store.next_seq(&conv)? }) };
+    panel.alone = Arc::clone(&alone);
     panel.save = Some(saver()?);
     panel.read = Arc::clone(&read);
     panel.defs = all_defs;
@@ -759,7 +774,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                 gotoku::agent::push_note(&mut msgs, WRAP_UP.into());
                 panel.step();
                 let mut last = Toolbox::<Turn>::new();
-                last.add(ReplyTool { plan: false });
+                last.add(ReplyTool { plan: false, work: work.clone(), alone: Arc::clone(&alone) });
                 // one round: the reply is the answer, no second round just to call done
                 let wrap = LoopConfig { max_steps: 1, coach: false, require_answer: false, ..Default::default() };
                 match run(&llm, &mut msgs, &last, &mut turn, &mut panel, &wrap).await {
@@ -1008,6 +1023,18 @@ mod tests {
     fn tags_are_dropped_from_the_end() {
         assert_eq!(untagged("a/m:free:nitro").collect::<Vec<_>>(), ["a/m:free:nitro", "a/m:free", "a/m"]);
         assert_eq!(untagged("a/m").collect::<Vec<_>>(), ["a/m"]);
+    }
+
+    #[tokio::test]
+    async fn a_last_reply_ends_the_turn_only_when_alone() {
+        let work = work::Work::new(Io::new(tokio::io::sink()), None, None, vec![]);
+        let reply = ReplyTool { plan: false, work, alone: Arc::new(true.into()) };
+        let end = async |args: Value| gotoku::Tool::call(&reply, &mut Turn::default(), args).await.unwrap().end;
+        assert!(end(json!({"text": "a", "last": true})).await);
+        assert!(end(json!({"text": "a", "last": "true"})).await);
+        assert!(!end(json!({"text": "a"})).await);
+        reply.alone.store(false, Relaxed);
+        assert!(!end(json!({"text": "a", "last": true})).await);
     }
 
     #[test]
