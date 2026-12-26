@@ -255,12 +255,13 @@ dependencies = [
 [[package]]
 name = "gotoku"
 version = "0.1.0"
-source = "git+https://github.com/SeitaHigashi/gotoku#0827f00defe2f9ceeff17d6dc5f178f937e2a6c6"
+source = "git+https://github.com/SeitaHigashi/gotoku#a76fc2a0b480eceeb66e97ff035ecbda57722c8c"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
  "reqwest",
+ "rquickjs",
  "rusqlite",
  "serde",
  "serde_json",
@@ -528,7 +529,6 @@ dependencies = [
  "chrono",
  "gotoku",
  "reqwest",
- "rquickjs",
  "rusqlite",
  "serde",
  "serde_json",

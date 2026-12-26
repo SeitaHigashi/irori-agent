@@ -3,6 +3,8 @@
 //! can look things up, filter them and act, and big intermediate results stay inside the program
 //! instead of the model's context.
 //!
+//! The engine (the JS prelude, the limits, the signatures) is [`gotoku::code`]; this is the host around it.
+//!
 //! Tool functions return Promises. The program returns one, or an array / object with Promises in it,
 //! and each value reaches the model on its own: what settles within [`crate::work::Limits::run`] goes back
 //! together, the rest as a status with an id and later as a late result (see [`crate::work`]). Calls that only read run together (up to
@@ -12,17 +14,16 @@
 //! through the same approval as a direct call (a refusal rejects its Promise). Limits: [`CPU_LIMIT`] of JS
 //! time (waiting is not counted), [`MEMORY_LIMIT`], [`MAX_CALLS`] tool calls, and [`MAX_OUTPUT`] chars of output.
 //!
-//! The JS runs on a blocking thread ([`execute`]) that sends calls and values to [`Program::drive`].
+//! The JS runs on a blocking thread ([`gotoku::code::execute`]) that sends calls and values to [`Program::drive`].
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc as smpsc, Arc, Mutex};
-use std::time::Duration;
+use std::sync::{mpsc as smpsc, Arc};
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use gotoku::tool::{function, req_str, Output, Tool};
+use gotoku::code::{self, cap, execute, Msg, MAX_CALLS};
 use gotoku::toolsearch;
-use rquickjs::{Context, Ctx, Function, Runtime};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::time::Instant;
@@ -31,24 +32,9 @@ use crate::sources::{needs_ok, Catalog, ToolSource};
 use crate::work::{Phase, Work, NOTE_RUNNING, NOTE_WAITING};
 use crate::Turn;
 
-pub const CPU_LIMIT: Duration = Duration::from_secs(10);
-pub const MEMORY_LIMIT: usize = 32 << 20;
-pub const MAX_CALLS: usize = 20;
-pub const MAX_OUTPUT: usize = 7000; // a whole web_search result fits; the loop cuts at 8000
 /// Calls that only read, running at once.
 pub const READS: usize = 4;
-/// Matches `tools.search()` returns.
-const FOUND: usize = 6;
-/// Empty lines before the program (`__body` in the prelude), to tell its stack frames from the prelude's.
-const BODY_AT: usize = 1000;
 const CANCELLED: &str = "cancelled: the program failed before this call started";
-
-/// From the JS thread.
-enum Msg {
-    Call { n: usize, name: String, args: String },
-    /// JSON of `__out` in the prelude: the program's return, its error, or one returned Promise's value.
-    Out(Value),
-}
 
 pub struct RunCode {
     pub work: Work,
@@ -86,7 +72,7 @@ impl Tool<Turn> for RunCode {
         let code = req_str(&args, "code")?.to_string();
         let run = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
         let call = self.work.own_current();
-        let defs = self.catalog.defs();
+        let defs = self.catalog.defs().iter().map(js_def).collect::<Vec<_>>();
         let (tx, rx) = mpsc::unbounded_channel::<Msg>();
         let (settle, settled) = smpsc::channel();
         tokio::task::spawn_blocking(move || execute(&code, &defs, &tx, &settled));
@@ -156,7 +142,7 @@ impl Job {
                 }
             })
             .await;
-        let _ = settle.send((n, v.to_string()));
+        let _ = settle.send((n, for_js(&v)));
     }
 }
 
@@ -383,7 +369,7 @@ impl Program {
                 loop {
                     ch.borrow_and_update();
                     if let Some(v) = w.get(k, |u| u.result.clone()) {
-                        let _ = settle.send((n, v.to_string()));
+                        let _ = settle.send((n, for_js(&v)));
                         return;
                     }
                     let _ = ch.changed().await;
@@ -482,39 +468,19 @@ fn unknown_arg(def: &Value, args: &Value) -> Option<String> {
     args.as_object()?.keys().find(|k| !props.contains_key(*k)).cloned()
 }
 
-/// A JSON schema as a short TypeScript-like type.
-fn ty(p: &Value) -> String {
-    if let Some(e) = p["enum"].as_array() {
-        return e.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("|");
-    }
-    match p["type"].as_str() {
-        Some("array") => format!("Array<{}>", ty(&p["items"])),
-        Some("object") if p["properties"].is_object() => fields(p),
-        t => t.unwrap_or("any").to_string(),
+/// What a tool function hands the program: an irori tool's `data`, else its `text` (errors go as they are).
+fn for_js(v: &Value) -> String {
+    match v.get("data").or_else(|| v.get("text")) {
+        // `data` may have an `error` key of its own: that call did not fail
+        Some(inner) if v.get("error").is_none() && inner.get("error").is_some() => json!({"__value": inner}).to_string(),
+        Some(inner) if v.get("error").is_none() => inner.to_string(),
+        _ => v.to_string(),
     }
 }
 
-fn fields(s: &Value) -> String {
-    let req: Vec<&str> = s["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let args: Vec<String> =
-        s["properties"].as_object().into_iter().flatten().map(|(k, p)| format!("{k}{}: {}", if req.contains(&k.as_str()) { "" } else { "?" }, ty(p))).collect();
-    format!("{{{}}}", args.join(", "))
-}
-
-/// The first sentence ("e.g. this" does not end one).
-fn first_sentence(s: &str) -> &str {
-    let end = s.char_indices().find_map(|(i, c)| match c {
-        '。' => Some(i + c.len_utf8()),
-        '.' => s[i + 1..].strip_prefix(' ').is_some_and(|r| !r.starts_with(|c: char| c.is_lowercase())).then_some(i + 1),
-        _ => None,
-    });
-    s[..end.unwrap_or(s.len())].trim()
-}
-
-/// A tool in one line: `irori.volume_set({level: number, mute?: boolean}) — Set the volume.`
-fn signature(d: &Value) -> String {
-    let desc = d["description"].as_str().or(d["title"].as_str()).unwrap_or_default();
-    format!("{}({}) — {}", d["name"].as_str().unwrap_or_default(), fields(&d["inputSchema"]), first_sentence(desc))
+/// A definition as the engine lists and searches it (`title` and `keywords` rank `tools.search()`).
+fn js_def(d: &Value) -> Value {
+    json!({"name": d["name"], "title": d["title"], "keywords": d["keywords"], "description": d["description"], "inputSchema": d["inputSchema"], "needsApproval": needs_ok(d)})
 }
 
 /// The tools for the system prompt: signatures while they fit `budget` tokens, and the names of the rest.
@@ -527,204 +493,17 @@ pub fn listing(defs: &[Value], query: &str, budget: usize) -> (String, Vec<Strin
         let own = d["name"].as_str().is_some_and(|n| n.starts_with("agent."));
         (!own, d["always"] != true, found.iter().position(|&f| f == i).unwrap_or(usize::MAX))
     });
-    let (mut lines, mut names, mut left) = (Vec::new(), Vec::new(), budget);
-    for i in order {
-        let s = signature(&defs[i]);
-        let n = s.chars().count().div_ceil(3); // as toolsearch::tokens_of counts
-        if n <= left {
-            left -= n;
-            lines.push(s);
-        } else {
-            names.extend(defs[i]["name"].as_str().map(String::from));
-        }
-    }
-    (lines.join("\n"), names)
-}
-
-/// Builds `irori.volume_set = (a) => __tool("irori.volume_set", a)` for every tool, nesting by dots.
-///
-/// What a tool function returns is a Proxy around its Promise: `await`, `.then` and `Promise.all` work as
-/// usual, anything else (`.length`, `for..of`) means a forgotten `await` and throws saying so.
-fn prelude(defs: &[Value]) -> String {
-    let mut s = String::from(
-        r#"const __body = 1000, __log = [], __calls = [], __made = new WeakMap();
-const __text = (x) => typeof x == "string" ? x : JSON.stringify(x);
-globalThis.console = { log: (...a) => __log.push(a.map(__text).join(" ")) };
-console.error = console.warn = console.info = console.log;
-function __tool(name, args) {
-  const c = { name, n: __calls.length + 1, used: false, open: true, at: new Error().stack };
-  c.p = new Promise((ok, no) => { c.ok = ok; c.no = no; });
-  __calls.push(c);
-  __call(c.n, name, JSON.stringify(args === undefined ? {} : args));
-  const bad = (k) => { throw new TypeError(`${name}() returns a Promise: write (await ${name}(...))${k}`); };
-  const g = new Proxy(c.p, {
-    get(t, k) {
-      if (k === "then" || k === "catch" || k === "finally") { c.used = true; return t[k].bind(t); }
-      if (k === "toJSON") return () => `[pending ${name}: await it]`;
-      if (k === "constructor" || (typeof k === "symbol" && k !== Symbol.iterator)) return t[k];
-      bad(typeof k === "symbol" ? "" : "." + k);
-    },
-    has() { bad(""); }, ownKeys() { bad(""); }, set(t, k) { bad("." + String(k)); },
-  });
-  __made.set(g, c);
-  return g;
-}
-function __settle(n, json) {
-  const c = __calls[n - 1], r = JSON.parse(json);
-  c.open = false;
-  if (r && r.error !== undefined) { const e = new Error(c.name + ": " + r.error); e.stack = c.at; return c.no(e); }
-  c.ok(r && r.data !== undefined ? r.data : r && r.text !== undefined ? r.text : r);
-}
-function __send(m) { m.log = __log.splice(0).join("\n"); __out(JSON.stringify(m)); }
-let __left = 0, __over = false;
-function __return(v) {
-  if (v === undefined) {   // no return: whatever the program did not use itself (all of it when it printed nothing)
-    const cs = __calls.filter(c => !c.used || !__log.length);
-    if (cs.length) v = cs.map(c => c.p);
-    for (const c of cs) { c.used = true; __made.set(c.p, c); }
-  }
-  const slots = [], ps = [];
-  const plain = v !== null && typeof v == "object" && (Array.isArray(v) || Object.getPrototypeOf(v) === Object.prototype);
-  if (plain) {
-    v = Array.isArray(v) ? v.slice() : Object.assign({}, v);
-    for (const k of Object.keys(v)) {
-      if (!(v[k] instanceof Promise)) continue;
-      const c = __made.get(v[k]);
-      if (c) c.used = true;
-      slots.push({ key: Array.isArray(v) ? +k : k, call: c ? c.n : null });
-      ps.push(c ? c.p : v[k]);
-      v[k] = null;
-    }
-  }
-  __left = ps.length; __over = true;
-  __send({ ev: "return", value: v === undefined ? null : v, slots, unused: __calls.filter(c => !c.used).map(c => c.n) });
-  ps.forEach((p, i) => p.then(
-    value => { __left--; __send({ ev: "slot", i, value: value === undefined ? null : value }); },
-    e => { __left--; __send({ ev: "slot", i, error: __explain(e) }); }));
-}
-function __throw(e) { __over = true; __send({ ev: "throw", error: __explain(e) }); }
-function __state() { return (__over && !__left) ? 0 : __calls.some(c => c.open) ? 1 : 2; }
-function __def(name) {
-  const parts = name.split(".");
-  let o = globalThis;
-  for (const p of parts.slice(0, -1)) o = (o[p] ??= {});
-  o[parts[parts.length - 1]] = (a) => __tool(name, a);
-}
-function __explain(e) {
-  if (!(e instanceof Error)) return String(e);
-  // the innermost line of the program itself (see BODY_AT)
-  const f = String(e.stack || "").split("\n").filter(l => !l.includes("<eval>")).map(l => l.match(/eval_script:(\d+)/)).find(m => m && +m[1] > __body);
-  return e.name + ": " + e.message + (f ? ` (${/^cannot read/.test(e.message) ? "at or after line" : "line"} ${f[1] - __body} of your code)` : "");
-}
-globalThis.tools = { list: () => JSON.parse(__list()), search: (q) => JSON.parse(__search(String(q))) };
-"#,
-    );
-    for d in defs {
-        if let Some(n) = d["name"].as_str() {
-            s.push_str(&format!("__def({});\n", Value::from(n)));
-        }
-    }
-    s
-}
-
-/// Runs the program on this (blocking) thread until it returned and every Promise it returned has settled.
-fn execute(code: &str, defs: &[Value], tx: &mpsc::UnboundedSender<Msg>, settled: &smpsc::Receiver<(usize, String)>) {
-    if let Err(e) = run_js(code, defs, tx, settled) {
-        let _ = tx.send(Msg::Out(json!({"ev": "throw", "error": e})));
-    }
-}
-
-fn run_js(code: &str, defs: &[Value], tx: &mpsc::UnboundedSender<Msg>, settled: &smpsc::Receiver<(usize, String)>) -> Result<(), String> {
-    let rt = Runtime::new().map_err(|e| format!("no JS runtime: {e}"))?;
-    rt.set_memory_limit(MEMORY_LIMIT);
-    let start = std::time::Instant::now();
-    let paused = Arc::new(Mutex::new(Duration::ZERO));
-    let over = {
-        let paused = Arc::clone(&paused);
-        move || start.elapsed().saturating_sub(*paused.lock().unwrap()) > CPU_LIMIT
-    };
-    rt.set_interrupt_handler(Some(Box::new(over.clone())));
-    let ctx = Context::full(&rt).map_err(|e| format!("no JS context: {e}"))?;
-    let names = Value::from(defs.iter().map(|d| d["name"].clone()).collect::<Vec<_>>()).to_string();
-    let all = defs.to_vec();
-    ctx.with(|ctx: Ctx| -> rquickjs::Result<()> {
-        let g = ctx.globals();
-        let t = tx.clone();
-        g.set("__call", Function::new(ctx.clone(), move |n: usize, name: String, args: String| {
-            let _ = t.send(Msg::Call { n, name, args });
-        })?)?;
-        let t = tx.clone();
-        g.set("__out", Function::new(ctx.clone(), move |s: String| {
-            let _ = t.send(Msg::Out(serde_json::from_str(&s).unwrap_or(Value::Null)));
-        })?)?;
-        g.set("__list", Function::new(ctx.clone(), move || names.clone())?)?;
-        g.set(
-            "__search",
-            Function::new(ctx.clone(), move |q: String| -> String {
-                let hits: Vec<Value> = toolsearch::search(&all, &q, FOUND)
-                    .into_iter()
-                    .map(|i| {
-                        let d = &all[i];
-                        json!({"name": d["name"], "description": d["description"], "inputSchema": d["inputSchema"], "needsApproval": needs_ok(d)})
-                    })
-                    .collect();
-                Value::from(hits).to_string()
-            })?,
-        )?;
-        Ok(())
-    })
-    .map_err(|e| format!("setup failed: {e}"))?;
-    let timeout = || format!("stopped: over {} s of JS time", CPU_LIMIT.as_secs());
-    // the prelude first, so the program's line numbers are its own
-    let body = format!("{}(async () => {{ {code}\n}})().then(__return, __throw).catch(__throw);", "\n".repeat(BODY_AT));
-    ctx.with(|ctx: Ctx| ctx.eval::<(), _>(prelude(defs)).and_then(|_| ctx.eval::<(), _>(body)).map_err(|e| exception(&ctx, &e)))
-        .map_err(|e| if over() { timeout() } else { e })?;
-    loop {
-        // Err: a job threw past every handler, or the time limit cut it
-        while !over() && rt.execute_pending_job().unwrap_or(true) {}
-        if over() {
-            return Err(timeout());
-        }
-        match ctx.with(|ctx: Ctx| ctx.eval::<i32, _>("__state()")) {
-            Ok(1) => {}
-            Ok(0) => return Ok(()),
-            _ => return Err("the program did not finish (a promise that never settles?)".into()),
-        }
-        let t0 = std::time::Instant::now();
-        let Ok((n, v)) = settled.recv() else { return Ok(()) };
-        *paused.lock().unwrap() += t0.elapsed();
-        ctx.with(|ctx: Ctx| ctx.globals().get::<_, Function>("__settle").and_then(|f| f.call::<_, ()>((n, v)))).map_err(|e| format!("settling a call failed: {e}"))?;
-    }
-}
-
-fn exception(ctx: &Ctx, e: &rquickjs::Error) -> String {
-    if matches!(e, rquickjs::Error::Exception) {
-        let v = ctx.catch();
-        if let Some(ex) = v.as_exception() {
-            return ex.message().unwrap_or_else(|| "exception".into());
-        }
-        if let Some(s) = v.as_string() {
-            return s.to_string().unwrap_or_default();
-        }
-        return "exception".into();
-    }
-    e.to_string()
-}
-
-/// Keeps the result within [`MAX_OUTPUT`] chars so one run cannot flood the context.
-fn cap(v: Value) -> Value {
-    let s = v.to_string();
-    if s.chars().count() <= MAX_OUTPUT {
-        return v;
-    }
-    json!({"ok": v.get("error").is_none(), "truncated": true, "output": gotoku::text::truncate(&s, MAX_OUTPUT),
-           "note": "output cut: return less (filter or summarise inside the code)"})
+    let ordered: Vec<Value> = order.into_iter().map(|i| js_def(&defs[i])).collect();
+    code::listing(&ordered, budget)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sources::ToolSource;
+    use gotoku::code::CPU_LIMIT;
+    use std::sync::Mutex;
+    use std::time::Duration;
 
     use crate::work::tests::{panel, quick};
 
@@ -794,6 +573,29 @@ mod tests {
     async fn late(e: &Env) -> Vec<Value> {
         e.rc.work.wait(true).await;
         e.rc.work.take_late().unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn search_ranks_by_title_and_keywords_and_data_may_hold_an_error_key() {
+        struct Lock;
+        #[async_trait]
+        impl ToolSource for Lock {
+            fn defs(&self) -> Vec<Value> {
+                vec![json!({"name": "irori.lock", "title": "Lock the screen", "keywords": ["away"], "description": "Lock with hyprlock.", "inputSchema": {"type": "object", "properties": {}}, "policy": "auto"})]
+            }
+            async fn call(&self, _: &str, _: Value) -> Result<Output> {
+                Ok(json!({"ok": true, "data": {"error": null, "n": 1}}).into())
+            }
+        }
+        let mut c = Catalog::default();
+        c.add(Arc::new(Lock));
+        let e = env(None);
+        let rc = RunCode::new(e.rc.work.clone(), c);
+        rc.work.begin("call");
+        let code = "const r = await irori.lock(); return [tools.search('screen'), tools.search('away').length, r.n]";
+        let v = rc.call(&mut Turn::default(), json!({"code": code})).await.unwrap().value;
+        let hit = json!({"name": "irori.lock", "description": "Lock with hyprlock.", "inputSchema": {"type": "object", "properties": {}}, "needsApproval": false});
+        assert_eq!(v["result"], json!([[hit], 1, 1]), "{v}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -970,7 +772,7 @@ mod tests {
         assert!(s.contains("irori.volume_set({level: integer}) — Set the volume.") && rest.is_empty(), "{s}");
         let edits = json!({"name": "agent.edit", "description": "Edit, e.g. a line. More.", "inputSchema": {"type": "object", "required": ["edits"], "properties": {
             "edits": {"type": "array", "items": {"type": "object", "required": ["old"], "properties": {"old": {"type": "string"}, "how": {"enum": ["a", "b"]}}}}}}});
-        assert_eq!(signature(&edits), "agent.edit({edits: Array<{how?: \"a\"|\"b\", old: string}>}) — Edit, e.g. a line.");
+        assert_eq!(listing(&[edits], "", 1000).0, "agent.edit({edits: Array<{how?: \"a\"|\"b\", old: string}>}) — Edit, e.g. a line.");
     }
 
     #[test]
