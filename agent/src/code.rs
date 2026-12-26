@@ -8,33 +8,28 @@
 //! Tool functions return Promises. The program returns one, or an array / object with Promises in it,
 //! and each value reaches the model on its own: what settles within [`crate::work::Limits::run`] goes back
 //! together, the rest as a status with an id and later as a late result (see [`crate::work`]). Calls that only read run together (up to
-//! [`READS`]); calls that change something or need the user's OK run one at a time, in call order.
+//! [`gotoku::later::READS`]); calls that change something or need the user's OK run one at a time, in call order.
 //!
 //! The program has no file, network or process access: the only way out is a tool call, which goes
 //! through the same approval as a direct call (a refusal rejects its Promise). Limits: [`CPU_LIMIT`] of JS
-//! time (waiting is not counted), [`MEMORY_LIMIT`], [`MAX_CALLS`] tool calls, and [`MAX_OUTPUT`] chars of output.
+//! time (waiting is not counted), [`MEMORY_LIMIT`], [`gotoku::code::MAX_CALLS`] tool calls, and [`MAX_OUTPUT`] chars of output.
 //!
-//! The JS runs on a blocking thread ([`gotoku::code::execute`]) that sends calls and values to [`Program::drive`].
+//! The JS runs on a blocking thread ([`gotoku::code::execute`]) that sends calls and values to [`gotoku::later::run_program`].
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc as smpsc, Arc};
+use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use gotoku::tool::{function, req_str, Output, Tool};
-use gotoku::code::{self, cap, execute, Msg, MAX_CALLS};
+use gotoku::code;
+use gotoku::later::{self, run_program, Prepared};
 use gotoku::toolsearch;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, Semaphore};
-use tokio::time::Instant;
 
-use crate::sources::{needs_ok, Catalog, ToolSource};
-use crate::work::{Phase, Work, NOTE_RUNNING, NOTE_WAITING};
+use crate::sources::{needs_ok, Catalog};
+use crate::work::{Phase, Work};
 use crate::Turn;
-
-/// Calls that only read, running at once.
-pub const READS: usize = 4;
-const CANCELLED: &str = "cancelled: the program failed before this call started";
 
 pub struct RunCode {
     pub work: Work,
@@ -73,62 +68,47 @@ impl Tool<Turn> for RunCode {
         let run = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
         let call = self.work.own_current();
         let defs = self.catalog.defs().iter().map(js_def).collect::<Vec<_>>();
-        let (tx, rx) = mpsc::unbounded_channel::<Msg>();
-        let (settle, settled) = smpsc::channel();
-        tokio::task::spawn_blocking(move || execute(&code, &defs, &tx, &settled));
-        let (lane, mut jobs) = mpsc::unbounded_channel::<Job>();
-        let work = self.work.clone();
-        tokio::spawn(async move {
-            while let Some(j) = jobs.recv().await {
-                j.run(&work).await;
-            }
-        });
-        let unit = self.work.add(None, "run_code", args.clone(), Phase::Running);
-        let p = Program {
-            work: self.work.clone(),
-            catalog: self.catalog.clone(),
-            read: Arc::clone(&self.read),
-            run,
-            call,
-            args,
-            unit,
-            start: Instant::now(),
-            settle,
-            lane,
-            reads: Arc::new(Semaphore::new(READS)),
-            calls: Vec::new(),
-            sent: 0,
-            ret: None,
-            slots: Vec::new(),
-            told: false,
-        };
-        self.work.program_started();
-        let (front, answer) = oneshot::channel();
-        tokio::spawn(p.drive(rx, front));
-        let value = answer.await.map_err(|_| anyhow!("run_code crashed"))?;
+        let host = Program { work: self.work.clone(), catalog: self.catalog.clone(), read: Arc::clone(&self.read), run, call, args: args.clone() };
+        let value = run_program(&self.work, code, defs, args, host).await;
         Ok(Output { images: self.work.take_images(), ..value.into() })
     }
 }
 
-/// One tool call from the program, ready to run.
-struct Job {
-    key: u64,
-    n: usize,
-    id: String,
-    name: String,
+/// irori's side of one program: its calls get panel rows, cards and the catalog.
+struct Program {
+    work: Work,
+    catalog: Catalog,
+    read: crate::sources::ReadPc,
+    run: usize,
+    /// The model's call id and arguments.
+    call: String,
     args: Value,
-    def: Value,
-    src: Arc<dyn ToolSource>,
-    settle: smpsc::Sender<(usize, String)>,
 }
 
-impl Job {
-    /// Asks the panel when the call's policy says so, runs it, and settles its Promise.
-    async fn run(self, work: &Work) {
-        let Job { key, n, id, name, args, def, src, settle } = self;
-        let w = work.clone();
-        let v = work
-            .run(key, async move {
+#[async_trait]
+impl later::Host for Program {
+    async fn prepare(&mut self, n: usize, name: &str, args: &Value) -> Result<Prepared, String> {
+        let (def, src) = self.catalog.find(name).ok_or("no such tool; use tools.search()")?;
+        if let Some(bad) = unknown_arg(&def, args) {
+            return Err(format!("no argument \"{bad}\"; it takes {}", def["inputSchema"]["properties"]));
+        }
+        if let Some(k) = self.work.same(name, args) {
+            // the same call is already open from before: no second card
+            return Ok(Prepared::Same(k));
+        }
+        let id = format!("code{}.{n}", self.run);
+        let reads = src.reads(name, args, &def) && !src.needs_ok(name, args, &def);
+        if crate::sources::reads_pc(name) {
+            self.read.store(true, Ordering::Relaxed);
+        }
+        self.work.io.take_why(&id);
+        // the panel's labels use the API names
+        self.work.io.emit(json!({"ev": "tool", "id": id, "name": crate::tools::api_name(name), "args": args, "in": "run_code", "of": self.call, "phase": "queued"})).await;
+        let (work, row, name, args) = (self.work.clone(), id.clone(), name.to_string(), args.clone());
+        let job: later::Job = Box::new(move |key| {
+            let w = work.clone();
+            Box::pin(work.scoped(key, async move {
+                // asks the panel when the call's policy says so
                 if src.needs_ok(&name, &args, &def) && !w.approve(&id, &name, &args).await {
                     return json!({"error": format!("the user did not allow {name}")});
                 }
@@ -140,325 +120,17 @@ impl Job {
                     }
                     Err(e) => json!({"error": e.to_string()}),
                 }
-            })
-            .await;
-        let _ = settle.send((n, for_js(&v)));
-    }
-}
-
-/// How the program ended: its value with nulls where Promises go, or its error.
-struct Ret {
-    value: Value,
-    error: Option<String>,
-    log: String,
-}
-
-/// Something returned that settles by itself.
-struct Slot {
-    /// Key in the returned array / object; None: a call the program neither used nor returned.
-    key: Option<Value>,
-    unit: u64,
-    /// The call (its unit) behind a returned Promise, None for one made of several.
-    of: Option<u64>,
-}
-
-struct Program {
-    work: Work,
-    catalog: Catalog,
-    read: crate::sources::ReadPc,
-    run: usize,
-    /// The model's call id and arguments.
-    call: String,
-    args: Value,
-    /// The program as a whole, for when it is still going.
-    unit: u64,
-    start: Instant,
-    settle: smpsc::Sender<(usize, String)>,
-    lane: mpsc::UnboundedSender<Job>,
-    reads: Arc<Semaphore>,
-    /// Units of the calls, by their number - 1 (None: refused before it became one).
-    calls: Vec<Option<u64>>,
-    sent: usize,
-    ret: Option<Ret>,
-    slots: Vec<Slot>,
-    /// The model has its answer (the first one).
-    told: bool,
-}
-
-impl Program {
-    async fn drive(mut self, mut rx: mpsc::UnboundedReceiver<Msg>, front: oneshot::Sender<Value>) {
-        let mut front = Some(front);
-        let mut ch = self.work.subscribe();
-        let mut js = true;
-        loop {
-            ch.borrow_and_update();
-            let at = self.answer_at();
-            if !self.told {
-                if at.is_none_or(|t| Instant::now() >= t) {
-                    let v = self.answer();
-                    let _ = front.take().expect("first answer").send(v);
-                    self.told = true;
-                }
-            } else if self.ret.is_some() && !self.done(self.unit) {
-                // it was still going when the model went on: its value is a late result
-                let v = self.answer();
-                self.work.finish(self.unit, v).await;
-            }
-            if !js && self.told && self.open() == 0 && self.calls.iter().flatten().all(|k| self.done(*k)) && self.done(self.unit) {
-                break;
-            }
-            let timer = at.filter(|_| !self.told);
-            tokio::select! {
-                m = rx.recv(), if js => match m {
-                    Some(Msg::Call { n, name, args }) => self.start_call(n, name, args).await,
-                    Some(Msg::Out(v)) => self.out(v).await,
-                    None => {
-                        js = false;
-                        if self.ret.is_none() {
-                            self.fail("run_code crashed".into(), String::new()).await;
-                        }
-                    }
-                },
-                _ = ch.changed() => {}
-                _ = tokio::time::sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => {}
-            }
-        }
-        let whole = self.value(false);
-        self.work.close_row(&self.call, "run_code", &self.args, &whole, 0).await;
-        self.work.program_ended();
+            }))
+        });
+        Ok(Prepared::Run { row: Some(row), reads, job })
     }
 
-    fn done(&self, unit: u64) -> bool {
-        self.work.get(unit, |u| u.result.is_some())
-    }
-    fn open(&self) -> usize {
-        self.slots.iter().filter(|s| !self.done(s.unit)).count()
+    fn to_js(v: &Value) -> String {
+        for_js(v)
     }
 
-    /// When the model gets its answer if nothing else happens; None: now.
-    fn answer_at(&self) -> Option<Instant> {
-        if self.ret.is_some() && self.open() == 0 {
-            return None;
-        }
-        let l = self.work.limits;
-        let (mut asking, mut running, mut last) = (None, false, self.start);
-        for k in self.calls.iter().flatten() {
-            self.work.get(*k, |u| {
-                if u.result.is_none() {
-                    match u.phase {
-                        Phase::Asking => asking = Some(u.since.max(self.start)), // the card may be older than this program
-                        Phase::Running => {
-                            running = true;
-                            last = last.max(u.since); // a card answered late starts the clock again
-                        }
-                        Phase::Queued => {}
-                    }
-                }
-            });
-        }
-        Some(match asking {
-            Some(t) if !running => t + l.ask,
-            _ => last + l.run,
-        })
-    }
-
-    /// What the model is told now; whatever is still open gets an id and comes later.
-    fn answer(&mut self) -> Value {
-        if self.ret.is_some() {
-            return self.value(true);
-        }
-        let phase = self.waiting_for(None);
-        let mut v = self.work.detach(self.unit, None, true);
-        v["status"] = phase.status().into();
-        let id = v["id"].as_str().unwrap_or_default().to_string();
-        let open: Vec<Value> = self
-            .calls
-            .iter()
-            .flatten()
-            .filter(|k| !self.done(**k))
-            .map(|k| {
-                self.work.detach(*k, Some(&id), false);
-                self.work.get(*k, |u| json!({"tool": u.tool, "args": u.args, "status": u.phase.status()}))
-            })
-            .collect();
-        v["calls"] = open.into();
-        v["note"] = format!("The program is still going; its result comes later. {}", if phase == Phase::Running { NOTE_RUNNING } else { NOTE_WAITING }).into();
-        v
-    }
-
-    /// How a call stands, or (None, a finished call) the program: it waits for the user once a card is up.
-    fn waiting_for(&self, call: Option<u64>) -> Phase {
-        match call.map(|k| self.work.get(k, |u| (u.phase, u.result.is_some()))) {
-            Some((p, false)) if p != Phase::Queued => p,
-            _ if self.calls.iter().flatten().any(|k| self.work.get(*k, |u| u.result.is_none() && u.phase == Phase::Asking)) => Phase::Asking,
-            _ => Phase::Running,
-        }
-    }
-
-    /// The program's value with every slot filled in; `tell`: hand the open ones over later.
-    fn value(&self, tell: bool) -> Value {
-        let r = self.ret.as_ref().expect("returned");
-        let mut out = match &r.error {
-            Some(e) => json!({"error": e}),
-            None => json!({"ok": true}),
-        };
-        let mut value = r.value.clone();
-        let (mut other, mut notes) = (Vec::new(), [false; 2]);
-        for s in &self.slots {
-            let got = self.work.get(s.unit, |u| u.result.clone());
-            let v = got.unwrap_or_else(|| {
-                let phase = self.waiting_for(s.of.or(if s.key.is_none() { Some(s.unit) } else { None }));
-                notes[(phase == Phase::Running) as usize] = true;
-                let mut v = if tell { self.work.detach(s.unit, None, true) } else { json!({}) };
-                v["status"] = phase.status().into();
-                if let (true, Some(k), Some(id)) = (tell, s.of, v["id"].as_str()) {
-                    self.work.detach(k, Some(id), false);
-                }
-                v
-            });
-            match &s.key {
-                Some(Value::String(k)) => value[k] = v,
-                Some(k) => value[k.as_u64().unwrap_or(0) as usize] = v,
-                None => other.push(json!({"tool": self.work.get(s.unit, |u| u.tool.clone()), "result": v})),
-            }
-        }
-        if !value.is_null() {
-            out["result"] = value;
-        }
-        if !other.is_empty() {
-            out["other_calls"] = other.into();
-        }
-        if !r.log.is_empty() {
-            out["log"] = r.log.clone().into();
-        }
-        let mut out = cap(out);
-        if tell && notes != [false; 2] {
-            let n: Vec<&str> = [NOTE_WAITING, NOTE_RUNNING].into_iter().zip(notes).filter(|(_, on)| *on).map(|(n, _)| n).collect();
-            out["note"] = n.join(" ").into();
-        }
-        out
-    }
-
-    async fn start_call(&mut self, n: usize, name: String, args: String) {
-        self.sent += 1;
-        self.calls.resize(n, None);
-        if let Err(e) = self.try_call(n, &name, &args).await {
-            let _ = self.settle.send((n, json!({"error": e}).to_string()));
-        }
-    }
-
-    async fn try_call(&mut self, n: usize, name: &str, args: &str) -> Result<(), String> {
-        if self.sent > MAX_CALLS {
-            return Err(format!("more than {MAX_CALLS} tool calls in one run_code"));
-        }
-        let args: Value = match serde_json::from_str(args) {
-            Ok(v @ Value::Object(_)) => v,
-            Ok(Value::Null) => json!({}),
-            _ => return Err("pass one object of arguments".into()),
-        };
-        let (def, src) = self.catalog.find(name).ok_or("no such tool; use tools.search()")?;
-        if let Some(bad) = unknown_arg(&def, &args) {
-            return Err(format!("no argument \"{bad}\"; it takes {}", def["inputSchema"]["properties"]));
-        }
-        if let Some(k) = self.work.same(name, &args) {
-            // the same call is already open from before: no second card, its result settles this one too
-            self.calls[n - 1] = Some(k);
-            let (w, settle) = (self.work.clone(), self.settle.clone());
-            tokio::spawn(async move {
-                let mut ch = w.subscribe();
-                loop {
-                    ch.borrow_and_update();
-                    if let Some(v) = w.get(k, |u| u.result.clone()) {
-                        let _ = settle.send((n, for_js(&v)));
-                        return;
-                    }
-                    let _ = ch.changed().await;
-                }
-            });
-            return Ok(());
-        }
-        let id = format!("code{}.{n}", self.run);
-        let reads = src.reads(name, &args, &def) && !src.needs_ok(name, &args, &def);
-        if crate::sources::reads_pc(name) {
-            self.read.store(true, Ordering::Relaxed);
-        }
-        self.work.io.take_why(&id);
-        // the panel's labels use the API names
-        self.work.io.emit(json!({"ev": "tool", "id": id, "name": crate::tools::api_name(name), "args": args, "in": "run_code", "of": self.call, "phase": "queued"})).await;
-        let key = self.work.add(Some(id.clone()), name, args.clone(), Phase::Queued);
-        if self.told && !self.done(self.unit) {
-            // a program the model already waits for: its calls answer to the same id
-            if let Some(id) = self.work.get(self.unit, |u| u.id.clone()) {
-                self.work.detach(key, Some(&id), false);
-            }
-        }
-        self.calls[n - 1] = Some(key);
-        let job = Job { key, n, id, name: name.into(), args, def, src, settle: self.settle.clone() };
-        if reads {
-            let (work, sem) = (self.work.clone(), Arc::clone(&self.reads));
-            tokio::spawn(async move {
-                let _permit = sem.acquire_owned().await;
-                job.run(&work).await;
-            });
-        } else {
-            let _ = self.lane.send(job);
-        }
-        Ok(())
-    }
-
-    /// `__out` from the prelude.
-    async fn out(&mut self, v: Value) {
-        let log = v["log"].as_str().unwrap_or_default().to_string();
-        let unit_of = |calls: &[Option<u64>], n: &Value| n.as_u64().and_then(|n| calls.get(n as usize - 1).copied().flatten());
-        match v["ev"].as_str() {
-            Some("return") => {
-                for s in v["slots"].as_array().into_iter().flatten() {
-                    let of = unit_of(&self.calls, &s["call"]);
-                    let tool = of.map_or_else(|| format!("run_code: {}", s["key"]), |k| self.work.get(k, |u| u.tool.clone()));
-                    let unit = self.work.add(None, &tool, Value::Null, Phase::Running);
-                    self.slots.push(Slot { key: Some(s["key"].clone()), unit, of });
-                }
-                for n in v["unused"].as_array().into_iter().flatten() {
-                    if let Some(unit) = unit_of(&self.calls, n) {
-                        self.slots.push(Slot { key: None, unit, of: None });
-                    }
-                }
-                self.ret = Some(Ret { value: v["value"].clone(), error: None, log });
-                if !self.told {
-                    self.work.finish(self.unit, Value::Null).await;
-                }
-            }
-            Some("slot") => {
-                if let Some(s) = v["i"].as_u64().and_then(|i| self.slots.get(i as usize)) {
-                    let unit = s.unit;
-                    let got = match v["error"].as_str() {
-                        Some(e) => json!({"error": e}),
-                        None => cap(v["value"].clone()),
-                    };
-                    self.work.finish(unit, got).await;
-                }
-            }
-            _ => self.fail(v["error"].as_str().unwrap_or("the program failed").into(), log).await,
-        }
-    }
-
-    /// The program is over without a value: calls that have not started are cancelled, the rest is reported.
-    async fn fail(&mut self, error: String, log: String) {
-        for i in 0..self.slots.len() {
-            self.work.finish(self.slots[i].unit, json!({"error": error})).await;
-        }
-        if self.ret.is_some() {
-            return; // only Promises it had returned were left
-        }
-        let open: Vec<u64> = self.calls.iter().flatten().copied().filter(|k| !self.done(*k)).collect();
-        for k in open {
-            self.work.cancel_unstarted(k, CANCELLED).await;
-            self.slots.push(Slot { key: None, unit: k, of: None });
-        }
-        self.ret = Some(Ret { value: Value::Null, error: Some(error), log });
-        if !self.told {
-            self.work.finish(self.unit, Value::Null).await;
-        }
+    async fn ended(&mut self, value: &Value) {
+        self.work.close_row(&self.call, "run_code", &self.args, value, 0).await;
     }
 }
 
@@ -500,10 +172,13 @@ pub fn listing(defs: &[Value], query: &str, budget: usize) -> (String, Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::anyhow;
     use crate::sources::ToolSource;
     use gotoku::code::CPU_LIMIT;
     use std::sync::Mutex;
     use std::time::Duration;
+    use gotoku::later::{CANCELLED, READS};
+    use tokio::time::Instant;
 
     use crate::work::tests::{panel, quick};
 
@@ -708,7 +383,7 @@ mod tests {
         let e = env(None);
         assert_eq!(run(&e, "try { await irori.volume_set({level: 1}) } catch (x) {} return irori.set({n: 9})").await["status"], "waiting");
         let l = e.rc.work.stop_all().await.unwrap();
-        assert!(l.contains(crate::work::TURN_STOPPED), "{l}");
+        assert!(l.contains(gotoku::later::TURN_STOPPED), "{l}");
         assert!(e.order.lock().unwrap().is_empty(), "nothing starts after a stop");
     }
 

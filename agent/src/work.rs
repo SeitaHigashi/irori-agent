@@ -1,117 +1,94 @@
 //! Tool calls that may outlive the model's round.
 //!
-//! Every call runs in a task of its own as a [`Unit`]. The model gets the result when it comes within
-//! [`Limits`]; otherwise it gets a status (`waiting`: the user has not said yes, nothing ran yet;
+//! Every call runs in a task of its own as a unit of a [`gotoku::later::Table`]. The model gets the result
+//! when it comes within [`Limits`]; otherwise it gets a status (`waiting`: the user has not said yes, nothing ran yet;
 //! `running`) with an id, goes on with other work, and the result is handed over before a later round
 //! (see [`Work::take_late`]). Rows in the panel follow the unit itself, not what the model was told.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use gotoku::later::{Finished, Observer, Table};
 use gotoku::tool::{function, Output, Tool};
-use gotoku::Part;
 use serde_json::{json, Value};
-use tokio::sync::watch;
 use tokio::time::{sleep_until, Instant};
 
 use crate::proto::Io;
 use crate::Turn;
 
-/// How long the model waits before it goes on without the result.
-#[derive(Clone, Copy)]
-pub struct Limits {
-    /// A card nobody answered.
-    pub ask: Duration,
-    /// A call that started and has not finished.
-    pub run: Duration,
-}
+pub use gotoku::later::{Phase, NOTE_RUNNING, NOTE_WAITING};
 
-pub const LIMITS: Limits = Limits { ask: Duration::from_secs(3), run: Duration::from_secs(5) };
-/// Chars of one late result the model gets.
-const MAX_LATE: usize = 8000;
-
-pub const NOTE_WAITING: &str = "waiting = the user has not approved it yet: it has NOT run. The result comes later by itself. Go on with work that does not depend on it; do not call it again, and do not say it is done.";
-pub const NOTE_RUNNING: &str = "running = it started and has not finished. The result comes later by itself. Go on with work that does not depend on it; do not call it again, and do not say it is done.";
 pub const STOPPED: &str = "the user stopped it while it was running";
-pub const TURN_STOPPED: &str = "the user stopped the turn";
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Phase {
-    /// Not started: behind another call, or the judge is reading it.
-    Queued,
-    /// Its card is up.
-    Asking,
-    Running,
-}
-
-impl Phase {
-    fn name(self) -> &'static str {
-        match self {
-            Phase::Queued => "queued",
-            Phase::Asking => "asking",
-            Phase::Running => "running",
-        }
-    }
-    /// What the model reads.
-    pub fn status(self) -> &'static str {
-        if self == Phase::Running {
-            "running"
-        } else {
-            "waiting"
-        }
-    }
-}
-
-pub struct Unit {
-    /// The panel's row (None: a value inside a run_code result, which has no row).
-    call: Option<String>,
-    pub tool: String,
-    pub args: Value,
-    pub phase: Phase,
-    pub since: Instant,
-    pub result: Option<Value>,
-    /// Pictures it returned that the model has not been given yet.
-    images: Vec<Part>,
-    /// What the model knows it by, once it was told that it is still open.
-    pub id: Option<String>,
-    /// Its result goes to the model as a late result (calls inside a waiting program have an id but
-    /// only the program's own result is handed over).
-    late: bool,
-    abort: Option<tokio::task::AbortHandle>,
-    /// Why it was aborted.
-    cancel: Option<&'static str>,
-}
 
 #[derive(Default)]
 struct State {
-    units: BTreeMap<u64, Unit>,
-    next: u64,
-    ids: u64,
     /// The model's call being dispatched (the loop runs them one after another).
     current: String,
     /// Calls whose rows and results are ours.
     owned: HashSet<String>,
     whys: HashMap<String, Value>,
-    /// run_code programs that have not wound up yet.
-    programs: usize,
-    /// The turn is over: nothing starts any more.
-    closed: bool,
 }
 
+/// The panel's side of the work: rows follow the unit itself.
+#[derive(Clone)]
+struct Rows {
+    io: Io,
+    /// irori's definitions, for the "why" chip.
+    defs: Arc<Vec<Value>>,
+    state: Arc<Mutex<State>>,
+}
+
+impl Rows {
+    async fn close(&self, call: &str, tool: &str, args: &Value, v: &Value, images: usize) {
+        let why = crate::why::of(self.io.take_why(call), tool, args, v, &self.defs);
+        self.state.lock().unwrap().whys.insert(call.into(), why.clone());
+        self.io
+            .emit(json!({"ev": "result", "id": call, "name": crate::tools::api_name(tool), "ok": v.get("error").is_none(),
+                         "result": gotoku::text::truncate(&v.to_string(), crate::SHOWN_RESULT), "images": images, "why": why}))
+            .await;
+    }
+}
+
+#[async_trait]
+impl Observer for Rows {
+    async fn phase(&self, call: &str, phase: Phase) {
+        self.io.emit(json!({"ev": "phase", "call": call, "phase": phase.name()})).await;
+    }
+    async fn finished(&self, u: Finished<'_>) {
+        if let Some(why) = u.never_ran {
+            self.io.set_why(u.call, json!({"by": "declined", "note": format!("Never ran: {why}")}));
+        }
+        self.close(u.call, u.tool, u.args, u.result, u.images).await;
+    }
+    async fn idle(&self, on: bool) {
+        self.io.emit(if on { json!({"ev": "idle"}) } else { json!({"ev": "idle", "on": false}) }).await;
+    }
+}
+
+/// The turn's [`Table`] with what irori adds: cards, the judge and the panel.
 #[derive(Clone)]
 pub struct Work {
     pub io: Io,
     pub judge: Option<crate::judge::Judge>,
     pub shell_allow: Option<Vec<String>>,
-    /// irori's definitions, for the "why" chip.
-    defs: Arc<Vec<Value>>,
-    pub limits: Limits,
-    state: Arc<Mutex<State>>,
-    changed: watch::Sender<()>,
+    rows: Rows,
+    table: Table,
+}
+
+impl Deref for Work {
+    type Target = Table;
+    fn deref(&self) -> &Table {
+        &self.table
+    }
+}
+impl DerefMut for Work {
+    fn deref_mut(&mut self) -> &mut Table {
+        &mut self.table
+    }
 }
 
 #[derive(Clone)]
@@ -127,7 +104,7 @@ tokio::task_local! {
 /// `io.ask` for a card: while it is up, the call it belongs to counts as waiting for the user.
 pub async fn ask(io: &Io, mut ev: Value) -> Result<Value> {
     let Ok(now) = NOW.try_with(Clone::clone) else { return io.ask(ev).await };
-    if let Some(call) = now.work.lock().units.get(&now.key).and_then(|u| u.call.clone()) {
+    if let Some(call) = now.work.get(now.key, |u| u.call.clone()) {
         ev["call"] = call.into();
     }
     now.work.phase(now.key, Phase::Asking).await;
@@ -160,30 +137,15 @@ pub fn note_why(io: &Io, why: Value) {
 
 impl Work {
     pub fn new(io: Io, judge: Option<crate::judge::Judge>, shell_allow: Option<Vec<String>>, defs: Vec<Value>) -> Self {
-        let w = Self { io, judge, shell_allow, defs: Arc::new(defs), limits: LIMITS, state: Default::default(), changed: watch::channel(()).0 };
-        let state = Arc::downgrade(&w.state);
-        w.io.on_stop(move |call| {
-            // the abort ends the task, and its finish() tells the panel and the model
-            if let Some(s) = state.upgrade() {
-                for u in s.lock().unwrap().units.values_mut().filter(|u| u.call.as_deref() == Some(call) && u.phase == Phase::Running && u.result.is_none()) {
-                    if let Some(a) = &u.abort {
-                        u.cancel = Some(STOPPED);
-                        a.abort();
-                    }
-                }
-            }
-        });
-        w
+        let rows = Rows { io: io.clone(), defs: Arc::new(defs), state: Arc::default() };
+        let table = Table::new(Arc::new(rows.clone()));
+        let stop = table.stopper();
+        io.on_stop(move |call| stop(call, STOPPED));
+        Self { io, judge, shell_allow, rows, table }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap()
-    }
-    pub fn subscribe(&self) -> watch::Receiver<()> {
-        self.changed.subscribe()
-    }
-    fn bump(&self) {
-        self.changed.send_replace(());
+        self.rows.state.lock().unwrap()
     }
 
     /// The model's call about to run (see [`State::current`]).
@@ -207,118 +169,25 @@ impl Work {
         self.lock().whys.clone()
     }
 
-    pub fn add(&self, call: Option<String>, tool: &str, args: Value, phase: Phase) -> u64 {
-        let mut s = self.lock();
-        s.next += 1;
-        let key = s.next;
-        s.units.insert(key, Unit { call, tool: tool.into(), args, phase, since: Instant::now(), result: None, images: Vec::new(), id: None, late: false, abort: None, cancel: None });
-        key
-    }
-    pub fn get<T>(&self, key: u64, f: impl FnOnce(&Unit) -> T) -> T {
-        f(&self.lock().units[&key])
-    }
-
-    /// Keeps a call's pictures for the model; set before the call finishes.
-    pub fn put_images(&self, key: u64, images: Vec<Part>) {
-        self.lock().units.get_mut(&key).expect("unit").images = images;
-    }
-    /// The pictures of finished calls the model has not been given yet.
-    pub fn take_images(&self) -> Vec<Part> {
-        self.lock().units.values_mut().filter(|u| u.result.is_some()).flat_map(|u| std::mem::take(&mut u.images)).collect()
-    }
-
-    pub async fn phase(&self, key: u64, phase: Phase) {
-        let call = {
-            let mut s = self.lock();
-            let u = s.units.get_mut(&key).expect("unit");
-            if u.phase == phase || u.result.is_some() {
-                return;
-            }
-            (u.phase, u.since) = (phase, Instant::now());
-            u.call.clone()
-        };
-        if let Some(c) = call {
-            self.io.emit(json!({"ev": "phase", "call": c, "phase": phase.name()})).await;
-        }
-        self.bump();
-    }
-
     /// An open call the model was already told about, with the same tool and arguments.
     pub fn same(&self, tool: &str, args: &Value) -> Option<u64> {
         let norm = |n: &str| n.strip_prefix("agent.").unwrap_or(n).replace('.', "__");
         let tool = norm(tool);
-        self.lock().units.iter().find(|(_, u)| u.id.is_some() && u.result.is_none() && u.args == *args && norm(&u.tool) == tool).map(|(k, _)| *k)
+        self.table.open_like(|u| u.args == *args && norm(&u.tool) == tool)
+    }
+
+    /// `fut` as the unit's work: cards and tools inside it find their row.
+    pub fn scoped<F: Future<Output = Value>>(&self, key: u64, fut: F) -> impl Future<Output = Value> {
+        NOW.scope(Now { work: self.clone(), key }, fut)
     }
 
     /// Runs `fut` as the unit's work, in a task that Stop can abort, and records how it ended.
     pub async fn run(&self, key: u64, fut: impl Future<Output = Value> + Send + 'static) -> Value {
-        let task = {
-            let mut s = self.lock();
-            let closed = s.closed;
-            let u = s.units.get_mut(&key).expect("unit");
-            if let Some(v) = &u.result {
-                return v.clone(); // cancelled before its turn came
-            }
-            // still a task, so the end is recorded in one place
-            let fut = async move { if closed { json!({"error": TURN_STOPPED}) } else { fut.await } };
-            let t = tokio::spawn(NOW.scope(Now { work: self.clone(), key }, fut));
-            u.abort = Some(t.abort_handle());
-            t
-        };
-        let v = match task.await {
-            Ok(v) => v,
-            Err(e) if e.is_cancelled() => json!({"error": self.get(key, |u| u.cancel).unwrap_or(TURN_STOPPED)}),
-            Err(e) => json!({"error": format!("the tool crashed: {e}")}),
-        };
-        self.finish(key, v.clone()).await;
-        v
-    }
-
-    /// Records the result, and closes the panel's row.
-    pub async fn finish(&self, key: u64, v: Value) {
-        let row = {
-            let mut s = self.lock();
-            let u = s.units.get_mut(&key).expect("unit");
-            if u.result.is_some() {
-                return;
-            }
-            u.result = Some(v.clone());
-            if let (Some(why), Some(c), true) = (u.cancel, &u.call, u.phase != Phase::Running) {
-                self.io.set_why(c, json!({"by": "declined", "note": format!("Never ran: {why}")}));
-            }
-            u.abort = None;
-            u.call.clone().map(|c| (c, u.tool.clone(), u.args.clone(), u.images.len()))
-        };
-        if let Some((call, tool, args, images)) = row {
-            self.close_row(&call, &tool, &args, &v, images).await;
-        }
-        self.bump();
+        self.table.run(key, self.scoped(key, fut)).await
     }
 
     pub async fn close_row(&self, call: &str, tool: &str, args: &Value, v: &Value, images: usize) {
-        let why = crate::why::of(self.io.take_why(call), tool, args, v, &self.defs);
-        self.lock().whys.insert(call.into(), why.clone());
-        self.io
-            .emit(json!({"ev": "result", "id": call, "name": crate::tools::api_name(tool), "ok": v.get("error").is_none(),
-                         "result": gotoku::text::truncate(&v.to_string(), crate::SHOWN_RESULT), "images": images, "why": why}))
-            .await;
-    }
-
-    /// Ends a call that has not started (its card is taken back); one that is running goes on.
-    pub async fn cancel_unstarted(&self, key: u64, why: &'static str) {
-        let abort = {
-            let mut s = self.lock();
-            let u = s.units.get_mut(&key).expect("unit");
-            if u.result.is_some() || u.phase == Phase::Running {
-                return;
-            }
-            u.cancel = Some(why);
-            u.abort.clone()
-        };
-        match abort {
-            Some(a) => a.abort(),
-            None => self.finish(key, json!({"error": why})).await,
-        }
+        self.rows.close(call, tool, args, v, images).await;
     }
 
     /// Asks for the user's OK (through the judge first).
@@ -327,22 +196,6 @@ impl Work {
         crate::shell::card_into(&mut ev, &self.shell_allow, name, args);
         crate::sites::card_into(&mut ev, name, args);
         crate::judge::approve(&self.io, &self.judge, call, name, args, ev).await
-    }
-
-    /// Tells the model to go on: gives the unit an id (or keeps `id`) and says how it stands.
-    /// `late`: its result is handed over when it comes.
-    pub fn detach(&self, key: u64, id: Option<&str>, late: bool) -> Value {
-        let mut s = self.lock();
-        let new = s.ids + 1;
-        let u = s.units.get_mut(&key).expect("unit");
-        let fresh = u.id.is_none() && id.is_none();
-        let id = u.id.get_or_insert_with(|| id.map_or_else(|| format!("w{new}"), String::from)).clone();
-        u.late |= late;
-        let v = json!({"status": u.phase.status(), "id": id});
-        if fresh {
-            s.ids = new;
-        }
-        v
     }
 
     /// A direct call: its result, or its status once it takes too long.
@@ -391,89 +244,6 @@ impl Work {
                 _ = sleep_until(at) => {}
             }
         }
-    }
-
-    /// The results that came in since the model was last told, one JSON line each.
-    pub fn take_late(&self) -> Option<String> {
-        let mut lines = Vec::new();
-        for u in self.lock().units.values_mut().filter(|u| u.late) {
-            let Some(v) = &u.result else { continue };
-            u.late = false;
-            let s = v.to_string();
-            let v = if s.chars().count() > MAX_LATE { gotoku::context::clip(&s, MAX_LATE).into() } else { v.clone() };
-            lines.push(json!({"id": u.id, "tool": u.tool, "result": v}).to_string());
-        }
-        (!lines.is_empty()).then(|| lines.join("\n"))
-    }
-
-    /// (results ready to hand over, still open)
-    pub fn late_counts(&self) -> (usize, usize) {
-        let s = self.lock();
-        let ready = s.units.values().filter(|u| u.late && u.result.is_some()).count();
-        (ready, s.units.values().filter(|u| u.late).count() - ready)
-    }
-
-    /// Waits until a result is ready to hand over (`all`: until nothing is open).
-    pub async fn wait(&self, all: bool) {
-        let mut ch = self.subscribe();
-        let mut told = false;
-        loop {
-            ch.borrow_and_update();
-            let (ready, open) = self.late_counts();
-            if open == 0 || (!all && ready > 0) {
-                if told {
-                    self.io.emit(json!({"ev": "idle", "on": false})).await;
-                }
-                return;
-            }
-            if !std::mem::replace(&mut told, true) {
-                self.io.emit(json!({"ev": "idle"})).await;
-            }
-            let _ = ch.changed().await;
-        }
-    }
-
-    pub fn program_started(&self) {
-        self.lock().programs += 1;
-    }
-    pub fn program_ended(&self) {
-        self.lock().programs -= 1;
-        self.bump();
-    }
-
-    /// The turn is over: takes back every card, stops what runs, and returns the late results, the
-    /// stopped ones included.
-    pub async fn stop_all(&self) -> Option<String> {
-        let open: Vec<u64> = {
-            let mut s = self.lock();
-            s.closed = true;
-            for u in s.units.values_mut().filter(|u| u.result.is_none()) {
-                u.cancel = Some(TURN_STOPPED);
-                if let Some(a) = &u.abort {
-                    a.abort();
-                }
-            }
-            s.units.iter().filter(|(_, u)| u.result.is_none() && u.abort.is_none()).map(|(k, _)| *k).collect()
-        };
-        for k in open {
-            self.finish(k, json!({"error": TURN_STOPPED})).await;
-        }
-        // aborted tasks drop their commands (and kill them) as they unwind
-        let mut ch = self.subscribe();
-        let _ = tokio::time::timeout(Duration::from_millis(500), async {
-            loop {
-                ch.borrow_and_update();
-                {
-                    let s = self.lock();
-                    if s.programs == 0 && s.units.values().all(|u| u.result.is_some()) {
-                        return;
-                    }
-                }
-                let _ = ch.changed().await;
-            }
-        })
-        .await;
-        self.take_late()
     }
 }
 
@@ -524,6 +294,8 @@ impl Tool<Turn> for Wait {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use gotoku::later::{Limits, TURN_STOPPED};
+    use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     /// A panel that answers each card by `yes(event)` after `after`; keeps every event.
