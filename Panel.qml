@@ -444,10 +444,10 @@ Column {
           onClicked: root.toggleGroup(grp.it.uid) }
       }
       Repeater {
-        model: ScriptModel {   // closed: the last two, open calls and cards, and the programs of the shown ones
+        model: ScriptModel {   // closed: unfinished calls and open cards, and the programs of the shown ones
           id: shownRows
           values: {
-            const shown = grp.rows.filter((r, i) => grp.open || i >= grp.rows.length - 2 || r.ok === undefined || root.openTools[r.uid] || grp.held.includes(r.uid));
+            const shown = grp.rows.filter(r => grp.open || r.ok === undefined || root.openTools[r.uid] || grp.held.includes(r.uid));
             return grp.rows.filter(r => shown.includes(r) || shown.some(o => o.of && o.of === r.id)).map(r => r.uid);
           }
         }
