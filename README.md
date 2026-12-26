@@ -36,7 +36,8 @@ A turn has no step limit. After "Report every" rounds (Settings > Tools, default
 asked for a progress report and goes on; three rounds in a row in which no tool runs end the turn (`stalled`).
 
 The model speaks to the user only through the `reply` tool, as often as it likes; plain text does not end
-the turn (gotoku's `nudge`), only `done` does, and `done` is refused until a reply has been given.
+the turn (gotoku's `nudge`); `done` does, or a `reply` with `last: true` (when it is the round's only other call and
+nothing is still open), so a finished answer is not given twice. `done` is refused until a reply has been given.
 
 The panel can also send `{"stop": "<call id>"}`, which ends that one running call (Stop on a row).
 
