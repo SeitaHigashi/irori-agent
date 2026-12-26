@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
-use gotoku::agent::{run, EndReason, Hooks, LoopConfig, NUDGE};
+use gotoku::agent::{run, EndReason, Hooks, LoopConfig, Outcome, NUDGE};
 use gotoku::context::LATE_RESULTS;
 use gotoku::memory::{MemoryScope, MemoryStore};
 use gotoku::tool::{Tool, Toolbox};
@@ -775,9 +775,24 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let mut stopped = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let rounds = async {
         let mut result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await;
-        // Stuck: calls still open finish first, so the last reply can tell how they went.
+        // Stuck: calls still open finish first, so the last reply can tell how they went. A follow-up means
+        // there is something to do again: back to the whole loop, not the reply-only round below.
+        while let Ok(out) = &result {
+            if out.end != EndReason::Stalled {
+                break;
+            }
+            work.wait_or_follow(true).await;
+            if !io.has_follow() {
+                break;
+            }
+            let mut before = out.clone();
+            result = run(&llm, &mut msgs, &tools, &mut turn, &mut panel, &lc).await.map(|o| {
+                add_outcome(&mut before, &o);
+                before.end = o.end;
+                before
+            });
+        }
         if matches!(&result, Ok(out) if out.end == EndReason::Stalled) {
-            work.wait(true).await;
             if let Some(l) = panel.late().await {
                 msgs.push(Message::new("user", format!("{LATE_RESULTS}\n{l}")));
                 let images = panel.late_images();
@@ -799,10 +814,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                 match run(&llm, &mut msgs, &last, &mut turn, &mut panel, &wrap).await {
                     Ok(w) => {
                         let mut o = out.clone();
-                        o.steps += w.steps;
-                        o.usage.prompt_tokens += w.usage.prompt_tokens;
-                        o.usage.completion_tokens += w.usage.completion_tokens;
-                        o.usage.total_tokens += w.usage.total_tokens;
+                        add_outcome(&mut o, &w);
                         result = Ok(o);
                     }
                     Err(e) => result = Err(e),
@@ -855,6 +867,18 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                    "usage": {"prompt": out.usage.prompt_tokens, "completion": out.usage.completion_tokens, "total": out.usage.total_tokens}}))
         .await;
     Ok(())
+}
+
+/// Counts a later run of the same turn into `into` (its `end` stays).
+fn add_outcome(into: &mut Outcome, o: &Outcome) {
+    into.steps += o.steps;
+    into.usage.prompt_tokens += o.usage.prompt_tokens;
+    into.usage.completion_tokens += o.usage.completion_tokens;
+    into.usage.total_tokens += o.usage.total_tokens;
+    into.repairs += o.repairs;
+    into.blocked += o.blocked;
+    into.masked += o.masked;
+    into.quiet = o.quiet;
 }
 
 /// What the user sent: the words, then the pictures.
