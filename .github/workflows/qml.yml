@@ -1,4 +1,4 @@
-# qmllint syntax errors only (irori-agent has no other CI).
+# qmllint syntax errors only; the Rust side is in rust.yml.
 name: qml
 
 on:
