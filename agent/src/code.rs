@@ -232,7 +232,7 @@ mod tests {
     /// Cards are answered yes after `yes_ms`; None: never.
     fn env(yes_ms: Option<u64>) -> Env {
         let (io, seen) = panel(move |_| yes_ms.map(|ms| (Duration::from_millis(ms), true)));
-        let mut work = Work::new(io, None, None, vec![]);
+        let mut work = Work::new(io, None, vec![]);
         work.limits = quick();
         let f = Fake::default();
         let (most, order) = (Arc::clone(&f.most), Arc::clone(&f.order));

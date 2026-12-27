@@ -1,7 +1,7 @@
 //! The JSON Lines protocol with irori's State.qml.
 //!
 //! stdout: one event per line, `{"ev": ...}`. stdin: the request on the first line, then answers
-//! to `approve` and `capture` events, `{"id": "<event id>", ...}` (web_fetch's "Always allow" adds `allow_site`), and `{"stop": "<call id>"}` for one row.
+//! to `approve` and `capture` events, `{"id": "<event id>", ...}` ("Always allow" adds `allow_site` for web_fetch, `allow_commands` for run_shell), and `{"stop": "<call id>"}` for one row.
 //! A message sent while the turn runs is `{"follow": "<id>", "text": .., "attachments": [..]}`; it is told back with a `follow`
 //! event when the model gets it. `{"unfollow": "<id>"}` takes it back unless it was handed over (`unfollow` event, `ok`). Closing stdin or killing the
 //! process (Esc in the panel) stops the turn.
@@ -42,6 +42,8 @@ pub struct Io {
     stop: Arc<Mutex<Option<Stop>>>,
     /// Sites web_fetch opens without asking.
     pub sites: crate::sites::Sites,
+    /// Commands run_shell runs without asking.
+    pub allow: crate::shell::Judge,
     /// Follow-ups not yet handed to the model, oldest first.
     follows: Arc<Mutex<Vec<Follow>>>,
     followed: Arc<Notify>,
@@ -65,7 +67,7 @@ impl Drop for Asked {
 
 impl Io {
     pub fn new(out: impl AsyncWrite + Send + Unpin + 'static) -> Self {
-        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default(), sites: Default::default(), follows: Default::default(), followed: Default::default() }
+        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default(), sites: Default::default(), allow: crate::shell::Judge::new(None), follows: Default::default(), followed: Default::default() }
     }
 
     /// Writes one event line. A closed stdout (the panel went away) is ignored: the turn still finishes and is saved.
@@ -132,7 +134,9 @@ impl Io {
 
     /// One line from the panel.
     pub fn answer(&self, v: Value) {
-        self.sites.add(v["allow_site"].as_str().map(String::from)); // before the call goes on
+        // before the call goes on
+        self.sites.add(v["allow_site"].as_str().map(String::from));
+        self.allow.add(v["allow_commands"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(String::from)));
         if v["follow"].is_string() {
             if let Ok(f) = serde_json::from_value::<Follow>(v) {
                 self.follows.lock().unwrap().push(f);
