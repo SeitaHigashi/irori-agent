@@ -43,7 +43,6 @@ pub struct Verdict {
     pub safe: bool,
     /// P(safe), when the model gave probabilities.
     pub p: Option<f64>,
-    pub reason: String,
     pub ms: u128,
 }
 
@@ -55,7 +54,7 @@ impl Verdict {
         }
     }
     pub fn to_json(&self, model: &str) -> Value {
-        json!({"safe": self.safe, "p": self.p, "reason": self.reason, "ms": self.ms as u64, "model": model})
+        json!({"safe": self.safe, "p": self.p, "ms": self.ms as u64, "model": model})
     }
 }
 
@@ -148,7 +147,7 @@ impl Judge {
 fn read_decision(v: &Value) -> Result<Verdict> {
     let a = &v["answers"]["verdict"];
     let p = a["probabilities"]["safe"].as_f64().ok_or_else(|| anyhow!("decision model sent no probabilities: {}", gotoku::text::truncate(&v.to_string(), 200)))?;
-    Ok(Verdict { safe: a["choice"] == "safe", p: Some(p), reason: String::new(), ms: 0 })
+    Ok(Verdict { safe: a["choice"] == "safe", p: Some(p), ms: 0 })
 }
 
 /// call_tool's target, else the tool itself: (irori-style name, arguments).
