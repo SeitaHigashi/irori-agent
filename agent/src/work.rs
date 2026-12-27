@@ -74,7 +74,6 @@ impl Observer for Rows {
 pub struct Work {
     pub io: Io,
     pub judge: Option<crate::judge::Judge>,
-    pub shell_allow: Option<Vec<String>>,
     rows: Rows,
     table: Table,
 }
@@ -136,12 +135,12 @@ pub fn note_why(io: &Io, why: Value) {
 }
 
 impl Work {
-    pub fn new(io: Io, judge: Option<crate::judge::Judge>, shell_allow: Option<Vec<String>>, defs: Vec<Value>) -> Self {
+    pub fn new(io: Io, judge: Option<crate::judge::Judge>, defs: Vec<Value>) -> Self {
         let rows = Rows { io: io.clone(), defs: Arc::new(defs), state: Arc::default() };
         let table = Table::new(Arc::new(rows.clone()));
         let stop = table.stopper();
         io.on_stop(move |call| stop(call, STOPPED));
-        Self { io, judge, shell_allow, rows, table }
+        Self { io, judge, rows, table }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -201,7 +200,7 @@ impl Work {
     /// Asks for the user's OK (through the judge first).
     pub async fn approve(&self, call: &str, name: &str, args: &Value) -> bool {
         let mut ev = json!({"ev": "approve", "call": call, "name": name, "args": args});
-        crate::shell::card_into(&mut ev, &self.shell_allow, name, args);
+        crate::shell::card_into(&mut ev, &self.io.allow, name, args);
         crate::sites::card_into(&mut ev, name, args);
         crate::judge::approve(&self.io, &self.judge, call, name, args, ev).await
     }
@@ -355,7 +354,7 @@ pub mod tests {
     }
 
     fn work(io: Io) -> Work {
-        let mut w = Work::new(io, None, None, vec![]);
+        let mut w = Work::new(io, None, vec![]);
         w.limits = quick();
         w
     }

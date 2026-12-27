@@ -91,12 +91,12 @@ impl ToolSource for IroriSource {
 pub struct AgentSource {
     tools: Vec<Box<dyn Tool<Turn>>>,
     /// run_shell's allow list (its commands only read).
-    pub shell_allow: Option<Vec<String>>,
+    pub allow: crate::shell::Judge,
 }
 
 impl AgentSource {
     pub fn new(tools: Vec<Box<dyn Tool<Turn>>>) -> Self {
-        Self { tools, shell_allow: None }
+        Self { tools, allow: crate::shell::Judge::new(None) }
     }
     fn get(&self, name: &str) -> Option<&dyn Tool<Turn>> {
         let short = name.strip_prefix("agent.")?;
@@ -123,7 +123,7 @@ impl ToolSource for AgentSource {
     fn reads(&self, name: &str, args: &Value, _: &Value) -> bool {
         match name {
             "agent.web_search" | "agent.web_fetch" | "agent.search_memory" | "agent.read_file" => true,
-            "agent.run_shell" => crate::shell::reads(&self.shell_allow, args),
+            "agent.run_shell" => crate::shell::reads(&self.allow, args),
             _ => false,
         }
     }

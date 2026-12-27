@@ -656,13 +656,17 @@ QtObject {
   }
 
 
-  // run_shell's "Don't ask again": the card's programs join the allow list, then the command runs
+  // run_shell's "Always allow": the card's programs join the list, for this turn too
   function approveAlways() {
-    const sh = approval?.shell;
-    if (!sh || !(sh.remember ?? []).length) return;
-    if (tooSoon()) return;
-    api.set("shellAllow", (sh.allow ?? []).concat(sh.remember.filter(p => !(sh.allow ?? []).includes(p))));
-    approve(true);
+    const add = approval?.shell?.remember ?? [];
+    if (!add.length || tooSoon()) return;
+    api.set("shellAllow", shellAllow.concat(add.filter(p => !shellAllow.includes(p))));
+    // the other open cards it covers go with it
+    for (const a of approvals.filter(x => x.shell?.remember?.length && x.shell.remember.every(p => add.includes(p)))) {
+      answer({ id: a.id, ok: true, allow_commands: add });
+      approvalsDone++;
+      dropApproval(a.id);
+    }
   }
   // web_fetch's "Always allow": the site joins the list, for this turn too, and its other open cards go with it
   function approveSite() {

@@ -95,7 +95,9 @@ shell: words, quotes, the joins `|`, `||`, `&&`, `;` and newlines, and the redir
 and backquotes are refused and nothing is expanded. When every command is in the allow list it runs without asking,
 inside bubblewrap with `/` read-only. Unless every program on the line only asks the system or filters text (`ps`,
 `systemctl`, `journalctl`, `grep`, `rg` ...; `OPEN` in `agent/src/shell.rs`), it also gets no network, no other
-processes and no daemon sockets, so `git` or a program you allowed can't reach them through a program it starts. An entry of one word (`ls`, `cat`) allows that program with any arguments; more
+processes and no daemon sockets, so `git` can't reach them through a program it starts. Programs you added to the list
+yourself (other than `git`) are not cut off, so an allowed `curl` can reach the network without asking, including with
+data the AI has read. An entry of one word (`ls`, `cat`) allows that program with any arguments; more
 words (`git log`, `systemctl status`) allow only commands starting with them, where only `--user`, `--system`,
 `--no-pager` and `-j` may come between. The default list is `PRESET` in `agent/src/shell.rs`; edit it in
 Settings > Safety > Run without asking.
@@ -107,7 +109,7 @@ appeared. If it wrote nothing the result comes back without a card. A command th
 ("Read-only file system") asks to run for real instead. `rg --pre`, `rg --hostname-bin` and `sort --compress-program` run other programs and
 count as writes. Programs that need the network (`curl`, `git`, `nix`,
 ...) or the system (`sudo`, `systemctl`, `hyprctl` ...) can't be isolated and ask before running, as does everything
-when overlayfs isn't available. Writes can't be allowed for good; "Always allow" adds the other commands to the list (with their subcommand for
+when overlayfs isn't available. Writes can't be allowed for good; "Always allow" (in effect at once) adds the other commands to the list (with their subcommand for
 `git`, `systemctl`, `nmcli` and the like).
 10 minutes (a running command has a Stop button on its row), 4,000 chars, 256 MB of changes.
 

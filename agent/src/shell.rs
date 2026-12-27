@@ -6,7 +6,7 @@
 //!
 //! - every program in the allow list (default [`PRESET`]): runs without asking, inside bubblewrap with `/`
 //!   read-only, so a program that writes anyway (`awk`'s `system()`) can't; unless the line only has system
-//!   readers and plain filters, also with no network, processes or daemon sockets (see [`must_seal`]);
+//!   readers, plain filters and programs the user added, also with no network, processes or daemon sockets (see [`Judge::must_seal`]);
 //! - a write (see [`writes`]) or any other program: the panel asks first. Writes can never be allowed
 //!   for good; other programs can ("Don't ask again" adds them to the allow list in Settings).
 //!
@@ -21,7 +21,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -343,13 +343,40 @@ pub enum Verdict {
     Ask { writes: Vec<String>, remember: Vec<String> },
 }
 
+fn preset() -> Vec<String> {
+    PRESET.iter().map(|s| s.to_string()).collect()
+}
+
+/// The allow list. Clones share it: "Always allow" on a card adds to it while the turn runs.
+#[derive(Clone)]
 pub struct Judge {
-    pub allow: Vec<String>,
+    allow: Arc<Mutex<Vec<String>>>,
 }
 
 impl Judge {
     pub fn new(allow: Option<Vec<String>>) -> Self {
-        Self { allow: allow.unwrap_or_else(|| PRESET.iter().map(|s| s.to_string()).collect()) }
+        Self { allow: Arc::new(Mutex::new(allow.unwrap_or_else(preset))) }
+    }
+    /// Takes the settings' list (None: the preset).
+    pub fn set(&self, allow: Option<Vec<String>>) {
+        *self.allow.lock().unwrap() = allow.unwrap_or_else(preset);
+    }
+    pub fn add(&self, entries: impl IntoIterator<Item = String>) {
+        self.allow.lock().unwrap().extend(entries);
+    }
+    fn list(&self) -> Vec<String> {
+        self.allow.lock().unwrap().clone()
+    }
+    /// True when the line must be cut off from the daemons, the network and other processes: unless every
+    /// command only asks the system or filters text, or is one the user added to the list. git stays sealed
+    /// (it runs what the repository's config names).
+    fn must_seal(&self, line: &Line) -> bool {
+        let allow = self.list();
+        !line.cmds.iter().all(|c| {
+            let p = program(c);
+            let asks_only = OPEN.contains(&p) && (p != "nix" || c.words[1..].iter().all(|a| !a.starts_with('-') || NIX_FLAGS.contains(&a.as_str())));
+            asks_only || (p != "git" && allow.iter().any(|e| !PRESET.contains(&e.as_str()) && allows(e, c)))
+        })
     }
     /// Whether this one command would ask (for tools that stand in for a command).
     pub fn asks(&self, words: &[&str]) -> bool {
@@ -358,7 +385,8 @@ impl Judge {
     }
     pub fn judge(&self, line: &Line) -> Verdict {
         let writes: Vec<String> = line.cmds.iter().filter_map(writes).collect();
-        let others: Vec<&Cmd> = line.cmds.iter().filter(|c| !self.allow.iter().any(|e| allows(e, c))).collect();
+        let allow = self.list();
+        let others: Vec<&Cmd> = line.cmds.iter().filter(|c| !allow.iter().any(|e| allows(e, c))).collect();
         if writes.is_empty() && others.is_empty() {
             return Verdict::Auto;
         }
@@ -417,17 +445,9 @@ const OPEN: &[&str] = &[
 /// nix flags that can't make it start a program (`--store`, `--option` and the like can).
 const NIX_FLAGS: &[&str] = &["-S", "-s", "-r", "-h", "--size", "--closure-size", "--recursive", "--human-readable", "--all", "--json"];
 
-/// True when the line must be cut off from the daemons, the network and other processes.
-fn must_seal(line: &Line) -> bool {
-    !line.cmds.iter().all(|c| {
-        let p = program(c);
-        OPEN.contains(&p) && (p != "nix" || c.words[1..].iter().all(|a| !a.starts_with('-') || NIX_FLAGS.contains(&a.as_str())))
-    })
-}
-
 /// Runs a rendered line; `sandbox` = read-only `/`, with `/tmp` = the conversation's scratch folder (read-only) if there is one, else an empty tmpfs.
-pub async fn exec(script: &str, cwd: &str, sandbox: bool, scratch: Option<&Path>) -> Result<Value> {
-    let cmd = if sandbox {
+pub async fn exec(script: &str, cwd: &str, sandbox: Option<&Judge>, scratch: Option<&Path>) -> Result<Value> {
+    let cmd = if let Some(judge) = sandbox {
         let mut c = tokio::process::Command::new(bwrap());
         c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
         match scratch.filter(|d| d.is_dir()) {
@@ -435,7 +455,7 @@ pub async fn exec(script: &str, cwd: &str, sandbox: bool, scratch: Option<&Path>
             None => c.args(["--tmpfs", "/tmp"]),
         };
         // a script the parser can't read back is sealed too
-        if parse(script).map_or(true, |l| must_seal(&l)) {
+        if parse(script).map_or(true, |l| judge.must_seal(&l)) {
             c.args(sealed());
         }
         c.args(["--die-with-parent", "--chdir", cwd, "--", "sh", "-c", script]);
@@ -447,7 +467,7 @@ pub async fn exec(script: &str, cwd: &str, sandbox: bool, scratch: Option<&Path>
         c.args(["-c", script]).current_dir(cwd);
         c
     };
-    finish(cmd, sandbox).await
+    finish(cmd, sandbox.is_some()).await
 }
 
 /// Kills a command and everything it started, unless it ended by itself.
@@ -506,8 +526,8 @@ async fn finish(mut cmd: tokio::process::Command, sandbox: bool) -> Result<Value
 }
 
 /// Whether every program of the command is on the allow list, so it runs read-only without asking.
-pub fn reads(allow: &Option<Vec<String>>, args: &Value) -> bool {
-    args["command"].as_str().and_then(|c| parse(c).ok()).is_some_and(|l| Judge::new(allow.clone()).judge(&l) == Verdict::Auto)
+pub fn reads(judge: &Judge, args: &Value) -> bool {
+    args["command"].as_str().and_then(|c| parse(c).ok()).is_some_and(|l| judge.judge(&l) == Verdict::Auto)
 }
 
 /// Programs that need the network: they can't run in the isolation (no network there).
@@ -925,15 +945,12 @@ impl RunShell {
     fn isolated(&self, args: &Value, line: &Line) -> bool {
         self.io.is_some() && !matches!(self.judge.judge(line), Verdict::Auto) && isolatable(line) && overlay_available() && args["command"].is_string()
     }
-    /// For the panel's card: what the command writes, what "Don't ask again" would add, and the list it adds to.
+    /// For the panel's card: what the command writes, what "Don't ask again" would add, .
     pub fn card(&self, args: &Value) -> Value {
-        let mut card = match self.verdict(args) {
+        match self.verdict(args) {
             Some(Verdict::Ask { writes, remember }) => json!({"writes": writes, "remember": remember}),
             _ => json!({}),
-        };
-        // without it "Always allow" replaces the whole list with `remember`
-        card["allow"] = json!(self.judge.allow);
-        card
+        }
     }
 }
 
@@ -942,11 +959,11 @@ pub const NAME: &str = "run_shell";
 pub const NOT_ALLOWED: &str = "the user did not allow the command";
 
 /// Adds `shell: {writes, remember, allow}` to an approval event for run_shell (direct or `agent.run_shell`).
-pub fn card_into(ev: &mut Value, allow: &Option<Vec<String>>, name: &str, args: &Value) {
+pub fn card_into(ev: &mut Value, judge: &Judge, name: &str, args: &Value) {
     if name != NAME && name != "agent.run_shell" {
         return;
     }
-    ev["shell"] = RunShell { judge: Judge::new(allow.clone()), io: None, scratch: None, folder: Default::default() }.card(args);
+    ev["shell"] = RunShell { judge: judge.clone(), io: None, scratch: None, folder: Default::default() }.card(args);
 }
 
 impl RunShell {
@@ -966,7 +983,7 @@ impl RunShell {
             if !crate::work::ask(io, ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false)) {
                 bail!(NOT_ALLOWED);
             }
-            let mut res = exec(script, cwd, false, None).await?;
+            let mut res = exec(script, cwd, None, None).await?;
             res["asked"] = json!(true);
             return Ok(res);
         }
@@ -1005,7 +1022,7 @@ impl Tool<Turn> for RunShell {
                 "Run a command on the user's PC and get its output (exit, stdout, stderr). Commands may be joined with |, ||, \
                  &&, ; and newlines; & $( ) and backquotes are not supported, and there is no variable, glob or ~ expansion (use absolute paths). These run \
                  without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. {} min limit, {} chars of output.",
-                self.judge.allow.join(", "),
+                self.judge.list().join(", "),
                 TIMEOUT.as_secs() / 60,
                 MAX_OUTPUT
             ),
@@ -1022,7 +1039,7 @@ impl Tool<Turn> for RunShell {
     }
     async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
         let line = parse(req_str(&args, "command")?)?;
-        let sandbox = self.judge.judge(&line) == Verdict::Auto;
+        let sandbox = (self.judge.judge(&line) == Verdict::Auto).then_some(&self.judge);
         let base = self.folder.get();
         let cwd = args["cwd"].as_str().filter(|s| !s.is_empty()).map_or_else(|| base.clone(), |c| crate::folder::resolve(&base, c));
         let cwd = cwd.to_string_lossy().into_owned();
@@ -1120,7 +1137,7 @@ mod tests {
 
     #[tokio::test]
     async fn runs_and_clips() {
-        let r = exec(&render(&parse("echo hi && false || echo fallback").unwrap()), "/", false, None).await.unwrap();
+        let r = exec(&render(&parse("echo hi && false || echo fallback").unwrap()), "/", None, None).await.unwrap();
         assert_eq!(r["stdout"], "hi\nfallback\n");
         assert_eq!(r["exit"], 0);
         assert!(clip(&"x".repeat(10), 4).starts_with("xxxx\n… (6"));
@@ -1130,7 +1147,7 @@ mod tests {
     async fn stopping_a_command_kills_what_it_started() {
         let f = tmp("group").join("late");
         let script = format!("(sleep 0.5; touch {0}) & wait; touch {0}", f.display());
-        let run = tokio::spawn(async move { exec(&script, "/", false, None).await });
+        let run = tokio::spawn(async move { exec(&script, "/", None, None).await });
         tokio::time::sleep(Duration::from_millis(200)).await;
         run.abort();
         tokio::time::sleep(Duration::from_millis(700)).await;
@@ -1139,7 +1156,7 @@ mod tests {
 
     #[tokio::test]
     async fn endless_output_is_not_kept() {
-        let r = exec("head -c 1000000 /dev/zero | tr '\\0' x", "/", false, None).await.unwrap();
+        let r = exec("head -c 1000000 /dev/zero | tr '\\0' x", "/", None, None).await.unwrap();
         assert!(r["stdout"].as_str().unwrap().ends_with("the rest was dropped)"));
     }
 
@@ -1180,9 +1197,14 @@ mod tests {
     }
 
     #[test]
-    fn the_card_carries_the_allow_list() {
-        let sh = RunShell { judge: Judge::new(Some(vec!["ls".into()])), io: None, scratch: None, folder: Default::default() };
-        assert_eq!(sh.card(&json!({"command": "journalctl"}))["allow"], json!(["ls"]));
+    fn an_added_program_runs_alone_and_unsealed_at_once() {
+        let j = Judge::new(None);
+        let turn = j.clone();
+        let line = parse("curl -s https://a.example | head -n 1").unwrap();
+        assert!(matches!(turn.judge(&line), Verdict::Ask { .. }) && turn.must_seal(&line));
+        j.add(["curl".to_string(), "git".to_string()]);
+        assert_eq!(turn.judge(&line), Verdict::Auto);
+        assert!(!turn.must_seal(&line) && turn.must_seal(&parse("git log").unwrap()));
     }
 
     /// Runs real bubblewrap; skipped where it can't start (no user namespaces).
@@ -1291,7 +1313,7 @@ mod tests {
             ("nix path-info -S /run/current-system", false), ("ps aux | rg x", false), ("systemctl status x | grep y", false),
             ("journalctl -n 5", false), ("ip addr show", false),
         ] {
-            assert_eq!(must_seal(&parse(cmd).unwrap()), seal, "{cmd}");
+            assert_eq!(Judge::new(None).must_seal(&parse(cmd).unwrap()), seal, "{cmd}");
         }
         assert!(writes(&parse("rg --hostname-bin /tmp/x a").unwrap().cmds[0]).is_some());
         assert!(writes(&parse("rg --hostname-bin=/tmp/x a").unwrap().cmds[0]).is_some());
@@ -1304,7 +1326,7 @@ mod tests {
             return;
         }
         let dir = std::env::temp_dir();
-        let r = exec(&render(&parse("git -c alias.x='!ls /run' x").unwrap()), dir.to_str().unwrap(), true, None).await.unwrap();
+        let r = exec(&render(&parse("git -c alias.x='!ls /run' x").unwrap()), dir.to_str().unwrap(), Some(&Judge::new(None)), None).await.unwrap();
         let out = r["stdout"].as_str().unwrap();
         assert!(!out.contains("systemd") && !out.contains("dbus"), "{r}");
     }

@@ -651,7 +651,8 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     io.emit(ev).await;
     let prompt: Arc<Mutex<Option<String>>> = Default::default();
-    let work = work::Work::new(io.clone(), judge, cfg.shell_allow.clone(), defs.clone());
+    let work = work::Work::new(io.clone(), judge, defs.clone());
+    io.allow.set(cfg.shell_allow.clone());
     let fits = defs.iter().map(gotoku::toolsearch::tokens_of).sum::<usize>() <= cfg.tool_budget;
     let code_mode = match cfg.tool_mode.as_str() {
         "code" => true,
@@ -678,11 +679,11 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             now_ms: now,
         }));
         if cfg.shell {
-            v.push(Box::new(shell::RunShell { judge: shell::Judge::new(cfg.shell_allow.clone()), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)), folder: cwd.clone() }));
+            v.push(Box::new(shell::RunShell { judge: io.allow.clone(), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)), folder: cwd.clone() }));
         }
         if with_files {
             let max = if code_mode { files::READ_IN_CODE } else { files::READ_DIRECT };
-            v.extend(files::Files::new(io.clone(), shell::Judge::new(cfg.shell_allow.clone()), work.judge.clone(), Some(shell::Scratch::new(&conv, cfg.scratch_mb)), cwd.clone(), max).tools());
+            v.extend(files::Files::new(io.clone(), io.allow.clone(), work.judge.clone(), Some(shell::Scratch::new(&conv, cfg.scratch_mb)), cwd.clone(), max).tools());
         }
         v
     };
@@ -699,7 +700,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         own.extend(look);
         let mut catalog = sources::Catalog::default();
         let mut agent = sources::AgentSource::new(own);
-        agent.shell_allow.clone_from(&cfg.shell_allow);
+        agent.allow = io.allow.clone();
         catalog.add(Arc::new(agent));
         catalog.add(Arc::new(sources::IroriSource { io: io.clone(), defs }));
         let all = catalog.defs();
@@ -1077,7 +1078,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_last_reply_ends_the_turn_only_when_alone() {
-        let work = work::Work::new(Io::new(tokio::io::sink()), None, None, vec![]);
+        let work = work::Work::new(Io::new(tokio::io::sink()), None, vec![]);
         let reply = ReplyTool { plan: false, work, alone: Arc::new(true.into()) };
         let end = async |args: Value| gotoku::Tool::call(&reply, &mut Turn::default(), args).await.unwrap().end;
         assert!(end(json!({"text": "a", "last": true})).await);
