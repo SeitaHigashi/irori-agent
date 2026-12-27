@@ -59,8 +59,6 @@ struct Config {
     look: bool,
     /// The web search service and its key; without them there is no web_search.
     search: Option<SearchConfig>,
-    /// Older name for a Brave `search`.
-    brave_key: Option<String>,
     tz_offset_h: i32,
     /// Directory of agent.db; default $XDG_STATE_HOME/irori/ai.
     state_dir: String,
@@ -100,7 +98,6 @@ impl Default for Config {
             report_every: 10,
             look: true,
             search: None,
-            brave_key: None,
             tz_offset_h: 9,
             state_dir: String::new(),
             history: 12,
@@ -126,11 +123,8 @@ struct SearchConfig {
 
 impl Config {
     fn search(&self) -> Option<Box<dyn SearchService>> {
-        let (service, key) = match &self.search {
-            Some(s) => (s.service.as_str(), &s.key),
-            None => ("brave", &self.brave_key),
-        };
-        search_service(service, key.clone().filter(|k| !k.is_empty())?)
+        let s = self.search.as_ref()?;
+        search_service(&s.service, s.key.clone().filter(|k| !k.is_empty())?)
     }
 }
 
@@ -1143,7 +1137,7 @@ mod tests {
     #[test]
     fn search_needs_a_known_service_and_a_key() {
         let on = |c: &str| serde_json::from_str::<Config>(c).unwrap().search().is_some();
-        assert!(on(r#"{"search": {"service": "brave", "key": "k"}}"#) && on(r#"{"brave_key": "k"}"#));
+        assert!(on(r#"{"search": {"service": "brave", "key": "k"}}"#));
         assert!(!on("{}") && !on(r#"{"search": null}"#) && !on(r#"{"search": {"service": "brave", "key": ""}}"#));
         assert!(!on(r#"{"search": {"service": "nope", "key": "k"}}"#));
     }

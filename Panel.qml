@@ -655,7 +655,7 @@ Column {
           readonly property var j: w?.judge ?? null
           readonly property string said: !j || j.error ? "" : j.p != null ? Math.round(j.p * 100) + "% safe" : j.safe ? "said safe" : "said unsafe"
           visible: !!w; width: dcol.width; wrapMode: Text.Wrap
-          text: !w ? "" : w.by === "judge" ? "Allowed by the judge · " + (j?.model ?? "") + " (" + said + ")" + (j?.reason ? "\n" + j.reason : "")
+          text: !w ? "" : w.by === "judge" ? "Allowed by the judge · " + (j?.model ?? "") + " (" + said + ")"
             : w.by === "allowed" ? "Allowed without asking · " + (w.note ?? "")
             : w.by === "isolated" ? (w.note ?? "Ran in an isolated copy, changed nothing")
             : (w.note ?? (w.by === "you" ? "You approved it" : "You declined it")) + (said ? " · judge: " + said : "")
@@ -807,8 +807,7 @@ Column {
         readonly property bool fine: j?.p != null && j.p * 100 >= root.st.judgeThreshold
         visible: !!j; color: fine ? root.t.fgDim : root.warn; textFormat: Text.PlainText
         text: !j ? "" : j.error ? "Judge: " + j.error
-          : "Judge: " + (j.p != null ? Math.round(j.p * 100) + "% safe" + (fine ? ". This kind of call always asks" : ", below " + root.st.judgeThreshold + "%") : j.safe ? "safe" : "unsafe")
-            + (j.reason ? ". \"" + j.reason + "\"" : "") }
+          : "Judge: " + (j.p != null ? Math.round(j.p * 100) + "% safe" + (fine ? ". This kind of call always asks" : ", below " + root.st.judgeThreshold + "%") : j.safe ? "safe" : "unsafe") }
       Small { visible: (ask.sh?.writes ?? []).length > 0; color: root.t.fg
         text: "Changes files or the system: " + (ask.sh?.writes ?? []).join(", ") }
       Flow {   // a long site name wraps
