@@ -130,7 +130,7 @@ chars of output). The system prompt lists the functions as one-line signatures w
 then `always` ones, then matches for the question) and the rest by name. `ask` tools still need the panel's OK. Tools are grouped by source (`agent/src/sources.rs`:
 irori-agent's own, irori's registry); a new source such as an MCP server only implements `ToolSource`.
 
-Nothing runs between turns. Closing the panel does not stop a turn; Esc in the panel kills it.
+Nothing runs between turns. Closing the panel does not stop a turn; the Stop button kills it (Esc does not: irori closes the panel).
 Conversations and memories are in `$XDG_STATE_HOME/irori/ai/agent.db` (images are never stored).
 
 Other subcommands: `list`, `show <id>`, `folder [path]`, `delete <id>`, `prune <days>`, `models` (all take `--config '{...}'`).
@@ -177,8 +177,7 @@ model opens fewer pages with `web_fetch`. To add a service: implement `SearchSer
 `search_service`, and add a row to `searchServices` in `State.qml`.
 
 Bottom island: the expand button above the panel moves the chat to irori's bottom island (half the screen, or all of it),
-with past chats in a column on the left. The conversation and an unsent question move along; Esc stops an answer first,
-then closes it, and a screenshot hides it for the shot. It needs irori 0.18 or later: older versions reject the plugin.
+with past chats in a column on the left. The conversation and an unsent question move along; Esc closes it (a running turn goes on), and a screenshot hides it for the shot. It needs irori 0.18 or later: older versions reject the plugin.
 
 Bind a key in Hyprland: `qs ipc call plugins toggle ai/Chat`, or `qs ipc call sheet toggle ai/Stage` for the bottom island.
 

@@ -4,7 +4,7 @@
 //! to `approve` and `capture` events, `{"id": "<event id>", ...}` ("Always allow" adds `allow_site` for web_fetch, `allow_commands` for run_shell), and `{"stop": "<call id>"}` for one row.
 //! A message sent while the turn runs is `{"follow": "<id>", "text": .., "attachments": [..]}`; it is told back with a `follow`
 //! event when the model gets it. `{"unfollow": "<id>"}` takes it back unless it was handed over (`unfollow` event, `ok`). Closing stdin or killing the
-//! process (Esc in the panel) stops the turn.
+//! process (Stop in the panel) stops the turn.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
