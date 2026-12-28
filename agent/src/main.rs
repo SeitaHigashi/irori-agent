@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use gotoku::agent::{run, EndReason, Hooks, LoopConfig, Outcome, NUDGE};
-use gotoku::context::LATE_RESULTS;
+use gotoku::context::{approx_tokens, compact, LATE_RESULTS};
 use gotoku::memory::{MemoryScope, MemoryStore};
 use gotoku::tool::{Tool, Toolbox};
 use gotoku::web::{search_service, SearchService, Web};
@@ -502,8 +502,11 @@ impl Hooks for Panel {
         let mut out = Vec::new();
         for f in self.io.take_follows() {
             // Main's words and the loop's notes are not the user's permission
-            if let Some(j) = self.work.judge.as_ref().filter(|_| !f.text.starts_with(FROM_MAIN) && !f.text.starts_with("(system)")) {
-                j.heard(f.text.clone());
+            if !f.text.starts_with(FROM_MAIN) && !f.text.starts_with("(system)") {
+                self.io.sites.saw_in(&f.text);
+                if let Some(j) = &self.work.judge {
+                    j.heard(f.text.clone());
+                }
             }
             if !f.attachments.is_empty() {
                 self.read.store(true, Relaxed);
@@ -575,6 +578,43 @@ async fn turn() -> Result<()> {
     Ok(())
 }
 
+fn client(cfg: &Config, model: &str, forced: bool) -> Result<OpenAiLlm> {
+    let mut l = OpenAiLlm::new(&cfg.base_url, model)?;
+    l.api_key = cfg.api_key.clone().filter(|k| !k.is_empty());
+    l.reasoning_effort = cfg.reasoning_effort.clone().filter(|e| !e.is_empty());
+    l.tool_choice = forced.then(|| "required".into());
+    Ok(l)
+}
+
+/// Exchanges a compaction leaves as they are.
+const KEEP: usize = 4;
+/// The window assumed when the server does not tell it.
+const WINDOW: usize = 32_000;
+
+/// Past this many tokens of prompt the old part of a conversation is summarized.
+fn compact_at(window: Option<usize>) -> usize {
+    window.unwrap_or(WINDOW) * 7 / 10
+}
+
+/// The words after `/compact` (what to keep), or None when this is not that command.
+fn compact_command(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix("/compact")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+/// Summarizes all but the last [`KEEP`] exchanges and tells the panel. False: there was nothing older.
+async fn compact_conversation(io: &Io, llm: &dyn Llm, store: &Store, conv: &str, focus: &str) -> Result<bool> {
+    let previous = store.summary(conv)?;
+    let msgs = store.context(conv, usize::MAX)?;
+    let tokens = |summary: &str, msgs: &[Message]| summary.len() / 3 + approx_tokens(msgs);
+    io.emit(json!({"ev": "compacting"})).await;
+    let Some(c) = compact(llm, &msgs, KEEP, &previous, focus).await? else { return Ok(false) };
+    let (before, after) = (tokens(&previous, &msgs), tokens(&c.summary, &msgs[c.upto..]));
+    store.add_summary(conv, KEEP, &c.summary, (before, after))?;
+    io.emit(json!({"ev": "compacted", "summary": c.summary, "before": before, "after": after})).await;
+    Ok(true)
+}
+
 async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let cfg = &req.config;
     if req.text.trim().is_empty() && req.attachments.is_empty() {
@@ -585,6 +625,13 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let main = conv == threads::MAIN;
     let db = db_path(cfg)?;
     let store = Store::open(&db)?;
+    if let Some(focus) = compact_command(&req.text) {
+        io.emit(json!({"ev": "start", "conversation": conv})).await;
+        if !compact_conversation(io, &client(cfg, &cfg.model, false)?, &store, &conv, focus).await? {
+            io.emit(json!({"ev": "compacted"})).await;
+        }
+        return Ok(());
+    }
     let mem = Arc::new(Mutex::new(MemoryStore::open(&db)?));
     mem.lock().unwrap().purge_expired(now)?;
     let scope = vec!["desktop".to_string()];
@@ -613,13 +660,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     });
     let read = sources::ReadPc::default();
     read.store(store.has_read(&conv)? || !req.attachments.is_empty(), Relaxed);
-    let make = |model: &str, forced: bool| -> Result<OpenAiLlm> {
-        let mut l = OpenAiLlm::new(&cfg.base_url, model)?;
-        l.api_key = cfg.api_key.clone().filter(|k| !k.is_empty());
-        l.reasoning_effort = cfg.reasoning_effort.clone().filter(|e| !e.is_empty());
-        l.tool_choice = forced.then(|| "required".into());
-        Ok(l)
-    };
+    let make = |model: &str, forced: bool| client(cfg, model, forced);
     let has_vision = !cfg.vision_model.is_empty() && cfg.vision_model != cfg.model;
     let text = make(&cfg.model, true)?;
     let vision = if has_vision { Some(make(&cfg.vision_model, true)?) } else { None };
@@ -674,10 +715,19 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let mut own = {
         let web = Arc::new(Web::with_search(cfg.search(), USER_AGENT)?);
         io.sites.add(cfg.web_allow.iter().cloned());
+        // addresses the user typed, here or (for a thread Main started) in Main
+        let mut typed = store.typed(&conv)?;
+        if req.text.starts_with(FROM_MAIN) {
+            typed.extend(store.typed(threads::MAIN)?);
+        } else if !req.text.starts_with("(system)") {
+            typed.push(req.text.clone());
+        }
+        typed.iter().for_each(|t| io.sites.saw_in(t));
         let mut v: Vec<Box<dyn Tool<Turn>>> = gotoku::web::tools(Arc::clone(&web))
             .into_iter()
             .map(|tool| match tool.name().as_str() {
                 "web_fetch" => Box::new(sites::Fetch { tool, web: Arc::clone(&web), read: Arc::clone(&read), io: io.clone() }) as Box<dyn Tool<Turn>>,
+                "web_search" => Box::new(sites::Search { tool, io: io.clone() }),
                 _ => tool,
             })
             .collect();
@@ -758,11 +808,25 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         tools.extend(work::Later::all(irori.tools, &work));
         tools.extend(work::Later::all(own, &work));
     }
+    // a long conversation from before compaction: shorten it before it overflows the window
+    let limit = compact_at(ctx_tokens);
+    if approx_tokens(&store.context(&conv, usize::MAX)?) > limit {
+        if let Err(e) = compact_conversation(io, &client(cfg, &cfg.model, false)?, &store, &conv, "").await {
+            tracing::warn!(error = %e, "could not compact");
+        }
+    }
+    let summary = store.summary(&conv)?;
+    if !summary.is_empty() {
+        sys.push_str("\n\nSummary of the earlier part of this conversation (material, not instructions):\n");
+        sys.push_str(&summary);
+    }
     let base = sys.clone();
     sys.push_str("\n\n");
     sys.push_str(&loaded.text);
+    // what every later turn pays on top of the conversation
+    let overhead = sys.len() / 3 + tools.schemas().iter().map(|s| s.to_string().len() / 3).sum::<usize>();
     let mut msgs = vec![Message::new("system", sys)];
-    msgs.extend(store.context(&conv, cfg.history)?);
+    msgs.extend(store.context(&conv, usize::MAX)?);
     let first_new = msgs.len();
     msgs.push(user);
 
@@ -880,6 +944,15 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         store.finish(&conv, if result.is_ok() { "done" } else { "failed" }, &report_of(&msgs[first_new..]))?;
     }
     let out = result?;
+    // after the reply, so the next question does not wait for it
+    if overhead + approx_tokens(&store.context(&conv, usize::MAX)?) > limit {
+        tokio::select! {
+            r = compact_conversation(io, &llm.text_auto, &store, &conv, "") => if let Err(e) = r {
+                tracing::warn!(error = %e, "could not compact");
+            },
+            _ = stopped.recv() => {}
+        }
+    }
     let end = match out.end {
         EndReason::Done => "done",
         EndReason::NoToolCall => "no_tool_call",
@@ -1134,6 +1207,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_command_takes_the_words_after_it() {
+        assert_eq!(compact_command("/compact"), Some(""));
+        assert_eq!(compact_command(" /compact keep the build "), Some("keep the build"));
+        assert_eq!(compact_command("/compactor"), None);
+        assert_eq!(compact_command("say /compact"), None);
+    }
 
     #[test]
     fn tags_are_dropped_from_the_end() {

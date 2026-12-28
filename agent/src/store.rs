@@ -73,6 +73,14 @@ impl Store {
              CREATE TABLE IF NOT EXISTS read_pc (
                  conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE
              );
+             CREATE TABLE IF NOT EXISTS summaries (
+                 conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                 upto INTEGER NOT NULL,
+                 at INTEGER NOT NULL,
+                 summary TEXT NOT NULL,
+                 before_tokens INTEGER NOT NULL,
+                 after_tokens INTEGER NOT NULL
+             );
              PRAGMA foreign_keys = ON;",
         )?;
         // added later: why a tool call ran, on its result's row (the model never sees it)
@@ -196,7 +204,48 @@ impl Store {
         Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM read_pc WHERE conversation = ?1)", params![id], |r| r.get(0))?)
     }
 
+    /// What stands in for the messages before the latest compaction, or "".
+    pub fn summary(&self, id: &str) -> Result<String> {
+        let q = "SELECT summary FROM summaries WHERE conversation = ?1 ORDER BY rowid DESC LIMIT 1";
+        Ok(self.conn.query_row(q, params![id], |r| r.get(0)).optional()?.unwrap_or_default())
+    }
+
+    /// Compacts everything before the `keep`-th last thing said to the model: the messages stay, the model is
+    /// sent `summary` instead. The divider is drawn after what is saved now.
+    pub fn add_summary(&self, id: &str, keep: usize, summary: &str, tokens: (usize, usize)) -> Result<()> {
+        let at = self.next_seq(id)?;
+        let upto = self.numbered(id)?.iter().rev().filter(|(_, m)| m.role == "user" && user_words(m).is_some()).nth(keep.saturating_sub(1)).map_or(at, |(seq, _)| *seq);
+        self.conn.execute(
+            "INSERT INTO summaries (conversation, upto, at, summary, before_tokens, after_tokens) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, upto, at, summary, tokens.0 as i64, tokens.1 as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Everything the user typed in the conversation (not Main's words, not the loop's notes).
+    pub fn typed(&self, id: &str) -> Result<Vec<String>> {
+        let all = self.numbered(id)?;
+        let words = all.iter().filter(|(_, m)| m.role == "user").filter_map(|(_, m)| user_words(m));
+        let words = words.map(|t| t.strip_prefix(FOLLOW_UP).unwrap_or(t));
+        Ok(words.filter(|t| !t.starts_with(FROM_MAIN)).map(String::from).collect())
+    }
+
+    /// All messages with their place, oldest first; image parts are already placeholders.
+    fn numbered(&self, id: &str) -> Result<Vec<(i64, Message)>> {
+        let mut st = self.conn.prepare("SELECT seq, json, reasoning FROM messages WHERE conversation = ?1 ORDER BY seq")?;
+        let rows = st.query_map(params![id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?;
+        let mut v = Vec::new();
+        for row in rows {
+            let (seq, j, reasoning) = row?;
+            let mut m: Message = serde_json::from_str(&j)?;
+            m.reasoning = reasoning;
+            v.push((seq, m));
+        }
+        Ok(v)
+    }
+
     /// The last `limit` messages, oldest first, starting at a user message so tool results never lose their call.
+    #[cfg(test)]
     pub fn history(&self, id: &str, limit: usize) -> Result<Vec<Message>> {
         let mut st = self.conn.prepare("SELECT json, reasoning FROM messages WHERE conversation = ?1 ORDER BY seq DESC LIMIT ?2")?;
         let rows = st.query_map(params![id, limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?;
@@ -218,7 +267,9 @@ impl Store {
     pub fn context(&self, id: &str, limit: usize) -> Result<Vec<Message>> {
         let mut v: Vec<Message> = Vec::new();
         let mut replies: Vec<String> = Vec::new(); // ids of the reply calls still waiting for their result
-        let mut all = self.history(id, i64::MAX as usize)?;
+        let q = "SELECT upto FROM summaries WHERE conversation = ?1 ORDER BY rowid DESC LIMIT 1";
+        let upto: i64 = self.conn.query_row(q, params![id], |r| r.get(0)).optional()?.unwrap_or(0);
+        let mut all: Vec<Message> = self.numbered(id)?.into_iter().filter(|(seq, _)| *seq >= upto).map(|(_, m)| m).collect();
         if let Some(cut) = fresh(&all) {
             all = cut;
         }
@@ -252,7 +303,19 @@ impl Store {
 
     /// The conversation as the panel draws it, each tool row with why it ran.
     pub fn show(&self, id: &str) -> Result<Vec<Value>> {
-        let mut out = display(&self.history(id, 10_000)?);
+        // the dividers split the history where each compaction happened (always between turns)
+        let mut st = self.conn.prepare("SELECT at, summary, before_tokens, after_tokens FROM summaries WHERE conversation = ?1 ORDER BY rowid")?;
+        let cuts = st.query_map(params![id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut rest = self.numbered(id)?;
+        let mut out = Vec::new();
+        for (at, summary, before, after) in cuts {
+            let later = rest.split_off(rest.partition_point(|(seq, _)| *seq < at));
+            out.extend(display(&rest.into_iter().map(|(_, m)| m).collect::<Vec<_>>()));
+            out.push(json!({"kind": "compacted", "text": summary, "before": before, "after": after}));
+            rest = later;
+        }
+        out.extend(display(&rest.into_iter().map(|(_, m)| m).collect::<Vec<_>>()));
         let mut st = self.conn.prepare("SELECT json, why FROM messages WHERE conversation = ?1 AND why IS NOT NULL ORDER BY seq DESC")?;
         let rows = st.query_map(params![id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
@@ -651,5 +714,22 @@ mod tests {
         s.append_with("c", &[Message::new("user", "q"), call, Message::tool_result(&cid, "{}".into())], &whys, 2).unwrap();
         let rows = s.show("c").unwrap();
         assert_eq!(rows.iter().find(|r| r["kind"] == "tool").unwrap()["why"]["by"], "you");
+    }
+
+    #[test]
+    fn compaction_hides_old_turns_from_the_model_not_from_the_screen() {
+        let s = Store::open(":memory:").unwrap();
+        s.ensure("c", "one", 0).unwrap();
+        let ask = |t: &str| vec![Message::new("user", t), reply(vec![call("reply", json!({"text": format!("re {t}")}))]), Message::tool_result("call_reply", "{}".into())];
+        for t in ["one", "[follow-up] two", "(system) note", "[from Main] three", "four"] {
+            s.append("c", &ask(t), 0).unwrap();
+        }
+        s.add_summary("c", 2, "short", (100, 10)).unwrap();
+        assert_eq!(s.summary("c").unwrap(), "short");
+        assert_eq!(s.context("c", usize::MAX).unwrap()[0].text(), "[from Main] three");
+        let rows = s.show("c").unwrap();
+        assert_eq!(rows[0]["text"], "one");
+        assert_eq!(rows.last().unwrap()["kind"], "compacted");
+        assert_eq!(s.typed("c").unwrap(), ["one", "two", "four"]);
     }
 }

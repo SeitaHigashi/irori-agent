@@ -3,6 +3,7 @@
 //! An entry is a host (`docs.rs`: every page there) or a host with a path (`github.com/me`: that page and
 //! everything under it). Subdomains are other sites, except `www.`. Only plain https urls count.
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
@@ -17,11 +18,28 @@ use crate::proto::Io;
 use crate::sources::ReadPc;
 use crate::Turn;
 
-/// The allowed sites of this turn; "Always allow" on a card adds to them while it runs.
+/// The allowed sites of this turn; "Always allow" on a card adds to them while it runs. Also the urls that may
+/// be opened exactly as they are: the ones the user typed and the ones web_search returned (the model did not
+/// put them together, so they carry nothing it read).
 #[derive(Clone, Default)]
-pub struct Sites(Arc<Mutex<Vec<String>>>);
+pub struct Sites(Arc<Mutex<Vec<String>>>, Arc<Mutex<HashSet<String>>>);
 
 impl Sites {
+    pub fn saw(&self, url: &str) {
+        self.1.lock().unwrap().insert(url.into());
+    }
+    /// Remembers the urls written in something the user typed.
+    pub fn saw_in(&self, text: &str) {
+        for word in text.split(|c: char| !c.is_ascii() || c.is_ascii_whitespace() || "<>\"'`".contains(c)) {
+            let Some(at) = word.find("https://").or_else(|| word.find("http://")) else { continue };
+            self.saw(&word[at..]);
+            self.saw(word[at..].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']));
+        }
+    }
+    pub fn seen(&self, url: &str) -> bool {
+        self.1.lock().unwrap().contains(url)
+    }
+
     pub fn add(&self, entries: impl IntoIterator<Item = String>) {
         self.0.lock().unwrap().extend(entries);
     }
@@ -75,6 +93,9 @@ impl Fetch {
     fn allowed(&self, args: &Value) -> Option<String> {
         url_of(args).and_then(|u| self.io.sites.allows(&u))
     }
+    fn as_given(&self, args: &Value) -> bool {
+        args["url"].as_str().is_some_and(|u| self.io.sites.seen(u.trim()))
+    }
 }
 
 #[async_trait]
@@ -83,15 +104,41 @@ impl Tool<Turn> for Fetch {
         self.tool.schema()
     }
     fn needs_approval(&self, args: &Value) -> bool {
-        self.read.load(Relaxed) && self.allowed(args).is_none()
+        self.read.load(Relaxed) && self.allowed(args).is_none() && !self.as_given(args)
     }
     async fn call(&self, t: &mut Turn, args: Value) -> Result<Output> {
         let Some(entry) = self.allowed(&args).filter(|_| self.read.load(Relaxed)) else {
+            if self.read.load(Relaxed) && self.as_given(&args) {
+                crate::work::note_why(&self.io, json!({"by": "allowed", "note": "the address is as you wrote it, or as a search returned it"}));
+            }
             return self.tool.call(t, args).await;
         };
         crate::work::note_why(&self.io, json!({"by": "allowed", "note": format!("{entry} is on your allowed sites")}));
         // an open redirect on an allowed site must not carry the url's data on to another one
         Ok(self.web.fetch_within(req_str(&args, "url")?, |u| self.io.sites.allows(u).is_some()).await?.into())
+    }
+}
+
+/// `web_search` that remembers the addresses of its results (only those, not links inside their text).
+pub struct Search {
+    pub tool: Box<dyn Tool<Turn>>,
+    pub io: Io,
+}
+
+#[async_trait]
+impl Tool<Turn> for Search {
+    fn schema(&self) -> Value {
+        self.tool.schema()
+    }
+    fn needs_approval(&self, args: &Value) -> bool {
+        self.tool.needs_approval(args)
+    }
+    async fn call(&self, t: &mut Turn, args: Value) -> Result<Output> {
+        let out = self.tool.call(t, args).await?;
+        for url in out.value["results"].as_array().into_iter().flatten().filter_map(|r| r["url"].as_str()) {
+            self.io.sites.saw(url);
+        }
+        Ok(out)
     }
 }
 
@@ -140,6 +187,18 @@ mod tests {
         io.answer(json!({"id": "q1", "ok": true, "allow_site": "docs.rs"}));
         assert!(!f.needs_approval(&docs));
         assert!(f.needs_approval(&json!({"url": "https://evil.com/"})));
+    }
+
+    #[test]
+    fn addresses_the_user_typed_open_as_they_are_only() {
+        let s = Sites::default();
+        s.saw_in("これ読んで（https://a.example/x?q=1）. and <http://b.example/>");
+        for u in ["https://a.example/x?q=1", "http://b.example/"] {
+            assert!(s.seen(u), "{u}");
+        }
+        for u in ["https://a.example/x?q=2", "https://a.example/x?q=1&d=secret", "https://a.example/"] {
+            assert!(!s.seen(u), "{u}");
+        }
     }
 
     #[test]
