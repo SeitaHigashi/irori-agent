@@ -8,8 +8,17 @@ Two parts in one repository:
 
 | Part | What |
 |---|---|
-| `plugin.json`, `*.qml` | the irori plugin (id `ai`): the Chat panel, a right-island element, settings |
+| `plugin.json`, `*.qml` | the irori plugin (id `ai`): the Chat panel (Main and its threads), a right-island element, settings |
 | `agent/` | `irori-agent`, a Rust CLI started once per turn; the loop and tools come from [gotoku](https://github.com/SeitaHigashi/gotoku) |
+
+## Main and threads
+
+The panel opens on **Main**, one conversation that never ends. It does small things itself and starts a **thread** for
+longer work (`start_thread`; it has no shell or file tools of its own). Each thread is a conversation that runs its own
+`irori-agent turn`; its last reply is the report, shown on the card in Main. At most "Threads at once" (Settings, 2) run
+together, one per folder (home aside); the rest wait as Queued. `message_thread` and `read_thread` follow a thread up.
+The list (`irori-agent threads`) has each one's state and report. Text Main writes to a thread starts with `[from Main] `
+and is never taken as the user's words by the judge. Chats from earlier versions appear as finished threads.
 
 ## How a turn runs
 
@@ -19,6 +28,7 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 | Event | Meaning |
 |---|---|
 | `start` | conversation id |
+| `start_thread` / `message_thread` | Main only: the panel runs the new thread (`id`, `title`, `task`, `folder`, `then`) / passes `text` on |
 | `text` / `reasoning` | the `reply` tool's text as it streams / thinking (and any plain text outside `reply`) |
 | `tool` / `result` | a tool call and its outcome (one row in the chat; calls from `run_code` carry `in` and `of`, its call id) |
 | `phase` | how an unfinished call stands: `queued`, `asking` (its card is up), `running` |

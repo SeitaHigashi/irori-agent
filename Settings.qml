@@ -628,8 +628,10 @@ Column {
       Seg { value: root.st?.textSize ?? "textSm"; options: [{ l: "Normal", v: "textSm" }, { l: "Med", v: "textMd" }, { l: "Large", v: "textLg" }, { l: "XL", v: "textXl" }]; onPicked: v => root.api.set("textSize", v) } }
     Line { title: "Text reveal"; note: "Reply text appears as if typed, even from servers that send it at once"
       Seg { value: root.st?.textMode ?? "char"; options: [{ l: "By char", v: "char" }, { l: "By line", v: "line" }, { l: "As received", v: "raw" }]; onPicked: v => root.api.set("textMode", v) } }
-    Section { text: "CHATS" }
-    Line { title: "Keep history"; note: "Older chats are deleted when the history opens"
+    Section { text: "THREADS" }
+    Line { title: "Threads at once"; note: "Threads Main starts beyond this wait as Queued"
+      Seg { value: root.st?.threadLimit ?? 2; options: [{ l: "1", v: 1 }, { l: "2", v: 2 }, { l: "3", v: 3 }, { l: "4", v: 4 }]; onPicked: v => root.api.set("threadLimit", v) } }
+    Line { title: "Keep history"; note: "Older threads are deleted when the list opens"
       Seg { value: root.st?.historyDays ?? 30; options: [{ l: "7 days", v: 7 }, { l: "30 days", v: 30 }, { l: "Forever", v: 0 }]; onPicked: v => root.api.set("historyDays", v) } }
     Line { title: "Extra instructions"; note: "Added to the system prompt"
       Input { width: 260; mono: false; placeholder: "Added to the system prompt"; value: root.st?.system ?? ""; onSaved: v => root.api.set("system", v) } }

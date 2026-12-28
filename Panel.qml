@@ -12,11 +12,23 @@ import "Fences.js" as F
 // Esc is irori's (closes the panel / bottom island; a running turn goes on): it is taken here only for a menu or a card.
 // Ctrl+A auto-approval on/off, Ctrl+P next model (the chip at the bottom lists the switched-on models of all providers).
 // While a tool waits for approval: Enter runs it, Esc declines (several: one card at a time, oldest first).
-// It exists only while open; the conversation lives in State.
+// It exists only while open; the conversations live in State. It draws Main or the opened thread (`pane`).
 Column {
   id: root
   required property var api
   readonly property var st: api.state
+  property string pane: ""         // "" the panel: Main or the opened thread; "main" / "thread": one side of the bottom island
+  readonly property var c: pane === "main" ? st?.main : pane === "thread" ? st?.current : st?.current ?? st?.main
+  readonly property bool isMain: c?.isMain ?? true
+  property bool ready: false
+  onCChanged: if (ready && c) enter()
+  function enter() {
+    openTools = ({}); openGroups = ({}); folderMenu = false;
+    input.text = c.draft; input.cursorPosition = input.length;
+    st.seen(c);
+    if (!isMain) c.loadFolder(c.folder);
+    flick.latest();
+  }
   readonly property var t: api.theme
   function ink(a) { return t.ink ? t.ink(a) : Qt.rgba(0, 0, 0, a); }
   readonly property color card: t.card ?? "white"
@@ -63,7 +75,11 @@ Column {
   width: 440
   spacing: 10
 
-  Component.onCompleted: { if (st) { st.views++; st.unread = false; input.text = st.draft; input.cursorPosition = input.length; restore(); st.loadFolder(st.folder); } input.forceActiveFocus(); }
+  Component.onCompleted: {
+    if (st) { st.views++; if (c) { enter(); restore(); } st.loadThreads(); }
+    ready = true;
+    input.forceActiveFocus();
+  }
   Component.onDestruction: if (st) {
     if (st.reopen && !stage) st.kept = { tools: openTools, groups: openGroups, y: flick.follow ? -1 : flick.contentY };
     st.views--;
@@ -108,20 +124,24 @@ Column {
   }
   // Consecutive tool rows become one {kind: "tools", rows} block (design doc: grouped tool calls);
   // run_code's own calls (sub) stay in it, drawn under run_code
+  function parsed(s) { try { return JSON.parse(s) ?? {}; } catch (x) { return {}; } }
+  function threadOf(it) { return it.kind === "tool" && it.name === "start_thread" ? parsed(it.result).id ?? "" : ""; }
   function grouped(items) {
     const out = [];
     for (const it of items) {
       const last = out[out.length - 1];
-      if (it.kind !== "tool") out.push(it);
+      const thread = threadOf(it);
+      if (thread) out.push({ kind: "thread", uid: it.uid, id: thread, title: parsed(it.args).title ?? "" });
+      else if (it.kind !== "tool") out.push(it);
       else if (last?.kind === "tools") last.rows.push(it);
       else out.push({ kind: "tools", uid: "g" + it.uid, rows: [it] });
     }
     return out;
   }
-  readonly property var blocks: grouped(st?.items ?? [])
+  readonly property var blocks: grouped(c?.items ?? [])
   readonly property var byUid: {
     const m = {};
-    for (const it of st?.items ?? []) m[it.uid] = it;
+    for (const it of c?.items ?? []) m[it.uid] = it;
     for (const b of blocks) m[b.uid] = b;
     return m;
   }
@@ -130,8 +150,7 @@ Column {
   function flip(map, uid) { const o = Object.assign({}, map); o[uid] = !o[uid]; return o; }
   function toggleTool(uid) { openTools = flip(openTools, uid); flick.anchor = uid; if (openTools[uid]) { flick.follow = false; flick.openedAt = Date.now(); } }
   function toggleGroup(uid) { openGroups = flip(openGroups, uid); flick.anchor = 0; if (openGroups[uid]) flick.follow = false; }
-  readonly property int firstUid: st?.items[0]?.uid ?? 0
-  onFirstUidChanged: flick.latest()   // another conversation
+  readonly property int firstUid: c?.items[0]?.uid ?? 0
   component Small: Text {
     textFormat: Text.PlainText   // shows the model's words: never as HTML or Markdown
     width: parent?.width ?? 0
@@ -175,26 +194,43 @@ Column {
   Row {
     width: parent.width
     spacing: 6
+    IconBtn { id: back; visible: root.view === "chat" && !root.isMain; code: root.pane === "thread" ? 0xF0156 : 0xF0141; tip: "Back to Main"; onClicked: root.st.openMain() }   // close / chevron-left
     Text {
-      width: parent.width - ((canExport ? 5 : 3) - (root.stage ? 1 : 0)) * 32
-      readonly property bool canExport: root.view === "chat" && (root.st?.items.length ?? 0) > 0
+      width: parent.width - (back.visible ? 32 : 0) - ((canExport ? 5 : 3) - (root.stage ? 1 : 0)) * 32
+      readonly property bool canExport: root.view === "chat" && (root.c?.items.length ?? 0) > 0
       anchors.verticalCenter: parent.verticalCenter
       elide: Text.ElideRight
+      textFormat: Text.PlainText
       font.family: root.t.font; font.pixelSize: root.t.textMd; font.weight: Font.DemiBold
       color: root.t.fg
-      text: root.view === "history" ? "History"
-        : (root.st?.items.find(it => it.kind === "user")?.text.split("\n")[0] || "New chat")
+      text: root.view === "history" ? "Threads" : root.isMain ? (root.stage ? "Main" : "Main ▾") : root.c?.title() ?? ""
+      MouseArea { anchors.fill: parent; enabled: !root.stage && root.isMain; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: root.toggleView("history") }   // allow-raw: title opens the tree
     }
-    IconBtn { visible: root.view === "chat" && (root.st?.items.length ?? 0) > 0; code: 0xF018F; tip: "Copy all as Markdown (Ctrl+Shift+Y)"; onClicked: root.st.copyAll() }   // content-copy
-    IconBtn { visible: root.view === "chat" && (root.st?.items.length ?? 0) > 0; code: 0xF0193; tip: "Save as Markdown (Ctrl+S)"; onClicked: root.st.saveAll() }           // content-save
-    IconBtn { code: 0xF0415; tip: "New chat (Ctrl+N)"; onClicked: { root.st.newConversation(); root.view = "chat"; } }  // plus
-    IconBtn { visible: !root.stage; code: 0xF02DA; on: root.view === "history"; tip: "History (Ctrl+O)"; onClicked: root.toggleView("history") }   // history
+    IconBtn { visible: root.view === "chat" && (root.c?.items.length ?? 0) > 0; code: 0xF018F; tip: "Copy all as Markdown (Ctrl+Shift+Y)"; onClicked: root.c.copyAll() }   // content-copy
+    IconBtn { visible: root.view === "chat" && (root.c?.items.length ?? 0) > 0; code: 0xF0193; tip: "Save as Markdown (Ctrl+S)"; onClicked: root.c.saveAll() }           // content-save
+    IconBtn { code: 0xF0415; tip: "New thread (Ctrl+N)"; onClicked: { root.st.newThread(); root.view = "chat"; } }  // plus
+    IconBtn { visible: !root.stage; code: 0xF02DA; on: root.view === "history"; tip: "Threads (Ctrl+O)"; onClicked: root.toggleView("history") }   // history
     IconBtn { code: 0xF0493; tip: "Settings"; onClicked: root.api.openSettings() }          // cog
   }
   function toggleView(v) {
     view = view === v ? "chat" : v;
-    if (view === "history") st.loadHistory();
+    if (view === "history") st.loadThreads();
     if (view === "chat") input.forceActiveFocus();
+  }
+
+  // Main: how the threads stand (a click opens the tree)
+  Row {
+    id: chips
+    readonly property var states: (root.st?.threads ?? []).map(t => root.st.stateOf(t.id))
+    readonly property int working: states.filter(x => x === "Working" || x === "Queued").length
+    readonly property int asking: root.st?.waiting ?? 0
+    readonly property int fresh: (root.st?.threads ?? []).filter(t => t.unread).length
+    visible: root.view === "chat" && root.isMain && !root.stage && (working > 0 || asking > 0 || fresh > 0)
+    spacing: 6
+    Repeater {
+      model: [chips.working ? chips.working + " working" : "", chips.asking ? chips.asking + " waiting for you" : "", chips.fresh ? chips.fresh + " new result" + (chips.fresh > 1 ? "s" : "") : ""].filter(x => x)
+      Btn { required property string modelData; height: 24; label: modelData; onClicked: root.toggleView("history") }
+    }
   }
 
   // ---- chat ----
@@ -222,7 +258,7 @@ Column {
     property bool follow: true
     property real backTo: -1       // where to return to once the content is laid out again
     property int anchor: 0         // the tool row last clicked: it keeps its place when rows above it come and go
-    readonly property int cards: (root.st?.items ?? []).filter(it => root.openTools[it.uid]).length
+    readonly property int cards: (root.c?.items ?? []).filter(it => root.openTools[it.uid]).length
     function atEnd() { return contentY >= contentHeight - height - 1; }
     function moveTo(y) { contentY = Math.max(0, y); }
     function track() { backTo = -1; follow = !cards && atEnd(); }
@@ -257,14 +293,14 @@ Column {
       spacing: 10
 
       Column {
-        visible: (root.st?.items.length ?? 0) === 0
+        visible: (root.c?.items.length ?? 0) === 0
         width: parent.width
         topPadding: root.stage ? Math.max(20, flick.height / 3) : 120
         spacing: 8
         Text { anchors.horizontalCenter: parent.horizontalCenter; text: "What can I help with?"
           font.family: root.t.font; font.pixelSize: root.t.textLg; font.weight: Font.DemiBold; color: root.t.fg }
         Small { horizontalAlignment: Text.AlignHCenter
-          text: (root.st?.look ?? true) ? "For questions about the screen, the AI looks when it needs to." : "The AI does not look at the screen (turn on in Settings)." }
+          text: (root.isMain ? "Longer work runs in threads. " : "") + ((root.st?.look ?? true) ? "For questions about the screen, the AI looks when it needs to." : "The AI does not look at the screen (turn on in Settings).") }
       }
 
       Repeater {
@@ -281,14 +317,14 @@ Column {
             id: content
             width: parent.width
             sourceComponent: !row.it ? null : row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
-              : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : noteC
+              : row.it.kind === "thread" ? threadC : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : noteC
             property var it: row.it
           }
         }
       }
 
       Repeater {   // follow-ups the model does not have yet
-        model: root.st?.follows ?? []
+        model: root.c?.follows ?? []
         delegate: Column {
           id: fu
           required property var modelData
@@ -309,14 +345,14 @@ Column {
               }
             }
             Text { id: ft; x: 12; y: 8; width: parent.width - 24; wrapMode: Text.Wrap
-              textFormat: Text.PlainText; text: fu.modelData.text + (fu.modelData.attachments.length ? "\n[screenshot ×" + fu.modelData.attachments.length + "]" : "")
+              textFormat: Text.PlainText; text: fu.modelData.text.replace(/^\[from Main\] /, "from Main: ") + (fu.modelData.attachments.length ? "\n[screenshot ×" + fu.modelData.attachments.length + "]" : "")
               font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg }
           }
           Row {
             anchors.right: parent.right
             spacing: 8
             Small { anchors.verticalCenter: parent.verticalCenter; width: implicitWidth; wrapMode: Text.NoWrap; text: "Sends at the next step"; color: root.t.accent }
-            IconBtn { code: 0xF0156; tip: "Take back this follow-up"; onClicked: root.st.unfollow(fu.modelData.id) }   // close
+            IconBtn { code: 0xF0156; tip: "Take back this follow-up"; onClicked: root.c.unfollow(fu.modelData.id) }   // close
           }
         }
       }
@@ -328,9 +364,12 @@ Column {
       id: uc
       readonly property var it: parent?.it ?? ({})
       width: parent?.width ?? 0
-      height: ub.height
+      height: ub.height + by.height
+      Text { id: by; anchors.right: parent.right; visible: !!uc.it.from; height: visible ? implicitHeight + 2 : 0
+        text: "from " + (uc.it.from ?? ""); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
       Rectangle {
         id: ub
+        y: by.height
         anchors.right: parent.right
         width: Math.min(parent.width - 60, ut.implicitWidth + 24)
         height: ut.implicitHeight + 16
@@ -340,6 +379,51 @@ Column {
         Text { id: ut; x: 12; y: 8; width: parent.width - 24; wrapMode: Text.Wrap
           textFormat: Text.PlainText; text: uc.it.text + (uc.it.images ? "\n[screenshot ×" + uc.it.images + "]" : "")
           font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg }
+      }
+    }
+  }
+  // A thread Main started (design doc: thread cards): its state, its report, and its open card
+  Component {
+    id: threadC
+    Rectangle {
+      id: tcard
+      readonly property var it: parent?.it ?? ({})
+      readonly property var chat: root.st?.chats.find(x => x.conversation === it.id) ?? null
+      readonly property var record: root.st?.threads.find(x => x.id === it.id) ?? null
+      readonly property string state_: root.st ? root.st.stateOf(it.id) : ""
+      readonly property bool gone: !chat && !record
+      readonly property var ask: chat?.approval ?? null
+      readonly property string report: chat && chat.items.length ? (chat.busy ? "" : chat.items.slice().reverse().find(x => x.kind === "assistant")?.text ?? "") : record?.report ?? ""
+      width: parent?.width ?? 0
+      height: tcol.implicitHeight + 16
+      radius: 10
+      color: ask ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.08) : root.ink(0.035)
+      border.color: ask ? root.t.accent : root.ink(0.06)
+      Column {
+        id: tcol
+        x: 12; y: 8; width: parent.width - 24
+        spacing: 6
+        Item {
+          width: tcol.width; height: ttl.implicitHeight
+          Text { id: ttl; width: parent.width - sts.implicitWidth - 8; elide: Text.ElideRight; textFormat: Text.PlainText; text: tcard.it.title ?? ""
+            font.family: root.t.font; font.pixelSize: root.body; font.weight: Font.DemiBold; color: root.t.fg }
+          Text { id: sts; anchors.right: parent.right; text: tcard.gone ? "Deleted" : tcard.state_; font.family: root.t.font; font.pixelSize: root.small
+            color: tcard.state_ === "Working" || tcard.state_ === "Waiting for you" ? root.t.accent : tcard.state_ === "Failed" ? root.warn : root.t.fgDim }
+        }
+        Small { visible: tcard.state_ === "Working" && text !== ""; font.pixelSize: root.small; width: tcol.width; wrapMode: Text.NoWrap; elide: Text.ElideRight; text: tcard.chat?.statusText ?? "" }
+        Small { visible: !!tcard.report; font.pixelSize: root.small; maximumLineCount: 3; elide: Text.ElideRight; text: tcard.report }
+        Small { visible: !!tcard.ask; color: root.t.fg; font.family: root.t.mono; font.pixelSize: root.small; wrapMode: Text.WrapAnywhere
+          text: !tcard.ask ? "" : tcard.ask.shell ? tcard.ask.command : tcard.ask.web ? tcard.ask.web.url : tcard.ask.file ? tcard.ask.file.path : tcard.ask.name + " " + tcard.ask.args }
+        Flow {
+          width: tcol.width; spacing: 8
+          visible: !tcard.gone
+          // only what is shown whole can be allowed from here: a change to files is read in the thread
+          readonly property bool quick: !!tcard.ask && !tcard.ask.file && !tcard.ask.shell?.apply && !(tcard.ask.shell?.writes?.length)
+          Btn { visible: parent.quick; height: 26; primary: true; label: tcard.ask?.web ? "Open page" : "Allow"; onClicked: tcard.chat.approve(true) }
+          Btn { visible: !!tcard.ask; height: 26; label: "Cancel"; onClicked: tcard.chat.approve(false) }
+          Btn { height: 26; label: "Open thread"; onClicked: root.st.openThread(tcard.it.id) }
+          Btn { visible: tcard.state_ === "Working" || tcard.state_ === "Queued"; height: 26; label: "Stop"; onClicked: tcard.chat.stop() }
+        }
       }
     }
   }
@@ -514,8 +598,8 @@ Column {
         irori__now_playing: "Checked what is playing", irori__status: "Checked the desktop state", irori__volume_set: "Changed the volume",
         active_window: "Checked the active window", list_windows: "Read the window list",
         read_clipboard: "Read the clipboard", now_playing: "Checked what is playing", web_search: "Searched the web", web_fetch: "Read a web page",
-        save_memory: "Saved a memory", update_memory: "Updated a memory", delete_memory: "Deleted a memory", search_memory: "Searched memories" })
-      readonly property bool open_: it.ok === undefined && (root.st?.busy ?? false)
+        save_memory: "Saved a memory", start_thread: "Started a thread", message_thread: "Sent to a thread", read_thread: "Read a thread", update_memory: "Updated a memory", delete_memory: "Deleted a memory", search_memory: "Searched memories" })
+      readonly property bool open_: it.ok === undefined && (root.c?.busy ?? false)
       property int secs: 0
       Timer { running: tc.open_ && tc.it.phase === "running" && tc.it.name !== "run_code"; repeat: true; interval: 1000; triggeredOnStart: true
         onTriggered: tc.secs = Math.round((Date.now() - (tc.it.since ?? Date.now())) / 1000) }
@@ -525,7 +609,7 @@ Column {
         if (it.phase === "asking") return "Waiting for you";
         if (it.phase === "queued") return "Queued";
         if (it.name === "run_code") {
-          const sub = root.st.items.filter(r => r.of === it.id);
+          const sub = root.c.items.filter(r => r.of === it.id);
           return sub.length ? sub.filter(r => r.ok !== undefined).length + " of " + sub.length + " done" : "";
         }
         return secs >= 3 ? "Running · " + (secs < 60 ? secs + " s" : Math.floor(secs / 60) + " min " + secs % 60 + " s") : "";
@@ -584,7 +668,7 @@ Column {
       }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(tc.it.uid) }   // allow-raw: row toggle
         Btn { id: stopBtn; visible: tc.open_ && tc.it.phase === "running" && /run_shell$/.test(tc.it.name) && tc.secs >= 3   // over the row toggle
-          anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; height: 22; label: "Stop"; onClicked: root.st.stopCall(tc.it.id) }
+          anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; height: 22; label: "Stop"; onClicked: root.c.stopCall(tc.it.id) }
       }
       Loader { active: tc.open; visible: active; width: tc.width; sourceComponent: detailC
         property var it: tc.it }
@@ -764,7 +848,7 @@ Column {
 
   // approval card
   Rectangle {
-    visible: root.view === "chat" && !!root.st?.approval
+    visible: root.view === "chat" && !!root.c?.approval
     width: parent.width
     height: ask.implicitHeight + 24
     radius: 12
@@ -774,18 +858,18 @@ Column {
       id: ask
       x: 12; y: 12; width: parent.width - 24
       spacing: 8
-      readonly property var sh: root.st?.approval?.shell ?? null
+      readonly property var sh: root.c?.approval?.shell ?? null
       readonly property var apply: ask.sh?.apply ?? null
-      readonly property var file: root.st?.approval?.file ?? null
-      readonly property var web: root.st?.approval?.web ?? null
+      readonly property var file: root.c?.approval?.file ?? null
+      readonly property var web: root.c?.approval?.web ?? null
       readonly property string fileName: String(file?.path ?? "").split("/").pop()
-      readonly property int total: (root.st?.approvalsDone ?? 0) + (root.st?.approvals.length ?? 0)
+      readonly property int total: (root.c?.approvalsDone ?? 0) + (root.c?.approvals.length ?? 0)
       Text { width: ask.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText   // a file name may hold markup
-        text: (ask.total > 1 ? (root.st.approvalsDone + 1) + " of " + ask.total + " · " : "") + (ask.file ? (ask.file.created ? "Create " : "Apply changes to ") + ask.fileName + "?" : ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : ask.web ? "Open this page?" : "Run this?"); font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
+        text: (ask.total > 1 ? (root.c.approvalsDone + 1) + " of " + ask.total + " · " : "") + (ask.file ? (ask.file.created ? "Create " : "Apply changes to ") + ask.fileName + "?" : ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : ask.web ? "Open this page?" : "Run this?"); font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
       Small { color: root.t.fg; font.family: root.t.mono
         wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
         text: ask.file ? ask.file.path + "   +" + ask.file.added + (ask.file.removed ? " −" + ask.file.removed : "")
-          : ask.sh ? root.st.approval.command : ask.web ? ask.web.url : (root.st?.approval?.name ?? "") + " " + (root.st?.approval?.args ?? "") }
+          : ask.sh ? root.c.approval.command : ask.web ? ask.web.url : (root.c?.approval?.name ?? "") + " " + (root.c?.approval?.args ?? "") }
       Small { visible: !!ask.web; color: root.t.fgDim; text: "This chat has read from your PC. The address can carry what it read to this site." }
       Small { visible: !!ask.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
       Small { visible: !!ask.file?.settings; color: root.warn; text: "irori's own settings: this can change what the AI may do without asking." }
@@ -804,7 +888,7 @@ Column {
       }
       Small { visible: (ask.apply?.length ?? 0) > 20; color: root.t.fgDim; text: "…and " + ((ask.apply?.length ?? 0) - 20) + " more" }
       Small {   // why the judge didn't let it through
-        readonly property var j: root.st?.approval?.judge ?? null
+        readonly property var j: root.c?.approval?.judge ?? null
         readonly property bool fine: j?.p != null && j.p * 100 >= root.st.judgeThreshold
         visible: !!j; color: fine ? root.t.fgDim : root.warn; textFormat: Text.PlainText
         text: !j ? "" : j.error ? "Judge: " + j.error
@@ -813,20 +897,20 @@ Column {
         text: "Changes files or the system: " + (ask.sh?.writes ?? []).join(", ") }
       Flow {   // a long site name wraps
         width: parent.width; spacing: 8
-        Btn { label: ask.apply || ask.file ? "Apply (Enter)" : ask.web ? "Open (Enter)" : "Run (Enter)"; primary: true; onClicked: root.st.approve(true) }
-        Btn { visible: (ask.sh?.remember ?? []).length > 0; label: "Always allow " + (ask.sh?.remember ?? []).join(", "); onClicked: root.st.approveAlways() }
-        Btn { visible: !!ask.web?.site; maxWidth: ask.width; label: "Always allow " + (ask.web?.site ?? ""); onClicked: root.st.approveSite() }
-        Btn { label: ask.apply || ask.file ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.st.approve(false) }
+        Btn { label: ask.apply || ask.file ? "Apply (Enter)" : ask.web ? "Open (Enter)" : "Run (Enter)"; primary: true; onClicked: root.c.approve(true) }
+        Btn { visible: (ask.sh?.remember ?? []).length > 0; label: "Always allow " + (ask.sh?.remember ?? []).join(", "); onClicked: root.c.approveAlways() }
+        Btn { visible: !!ask.web?.site; maxWidth: ask.width; label: "Always allow " + (ask.web?.site ?? ""); onClicked: root.c.approveSite() }
+        Btn { label: ask.apply || ask.file ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.c.approve(false) }
       }
     }
   }
 
   // attachments + input
   Row {
-    visible: root.view === "chat" && (root.st?.attachments.length ?? 0) > 0
+    visible: root.view === "chat" && (root.c?.attachments.length ?? 0) > 0
     spacing: 6
     Repeater {
-      model: root.st?.attachments ?? []
+      model: root.c?.attachments ?? []
       delegate: Rectangle {
         required property var modelData
         required property int index
@@ -837,14 +921,14 @@ Column {
           font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg; elide: Text.ElideRight; width: Math.min(implicitWidth, 160) }
         Text { anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; text: "×"
           font.pixelSize: root.t.textSm; color: root.t.fgDim
-          MouseArea { anchors.fill: parent; anchors.margins: -4; onClicked: root.st.detach(parent.parent.index) } }
+          MouseArea { anchors.fill: parent; anchors.margins: -4; onClicked: root.c.detach(parent.parent.index) } }
       }
     }
   }
   // status line: only while a turn runs; the Panel exists only while open, so these timers stop when it closes
   Rectangle {
     id: statusLine
-    visible: root.view === "chat" && (root.st?.busy ?? false)
+    visible: root.view === "chat" && (root.c?.busy ?? false)
     width: parent.width
     height: Math.max(28, root.small * 2.4)
     radius: 8
@@ -854,7 +938,7 @@ Column {
     readonly property var frames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
     Timer { running: statusLine.visible; repeat: true; interval: 90; onTriggered: statusLine.frame = (statusLine.frame + 1) % 10 }
     Timer { running: statusLine.visible; repeat: true; interval: 1000; triggeredOnStart: true
-      onTriggered: statusLine.secs = Math.max(0, Math.round((Date.now() - (root.st?.startedAt ?? Date.now())) / 1000)) }
+      onTriggered: statusLine.secs = Math.max(0, Math.round((Date.now() - (root.c?.startedAt ?? Date.now())) / 1000)) }
     Row {
       x: 10; width: parent.width - 20
       anchors.verticalCenter: parent.verticalCenter
@@ -862,10 +946,10 @@ Column {
       Text { id: spin; text: statusLine.frames[statusLine.frame]; font.family: root.t.mono; font.pixelSize: root.body; color: root.t.accent }
       Text { width: parent.width - spin.implicitWidth - meta.implicitWidth - 16; elide: Text.ElideRight
         anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText; text: root.st?.statusText || "Thinking"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
+        textFormat: Text.PlainText; text: root.c?.statusText || "Thinking"; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
       Text { id: meta; anchors.verticalCenter: parent.verticalCenter
-        readonly property int tk: root.st?.turnTokens ?? 0
-        text: statusLine.secs + " s" + ((root.st?.stepN ?? 0) ? " · step " + root.st.stepN : "")
+        readonly property int tk: root.c?.turnTokens ?? 0
+        text: statusLine.secs + " s" + ((root.c?.stepN ?? 0) ? " · step " + root.c.stepN : "")
               + (tk ? " · " + (tk >= 1000 ? (tk / 1000).toFixed(1) + "k" : tk) : "")
         font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
     }
@@ -879,18 +963,18 @@ Column {
       x: 4; y: 4; width: parent.width - 8
       Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Folder for this chat"; font.pixelSize: root.t.textXs }
       Repeater {
-        model: [root.st?.folder ?? "~"].concat((root.st?.folderRecent ?? []).filter(f => f !== root.st.folder && f !== "~")).concat(root.st?.folder !== "~" ? ["~"] : [])
+        model: [root.c?.folder ?? "~"].concat((root.c?.folderRecent ?? []).filter(f => f !== root.c.folder && f !== "~")).concat(root.c?.folder !== "~" ? ["~"] : [])
         Rectangle {
           id: fo
           required property string modelData
-          readonly property bool cur: modelData === root.st.folder
+          readonly property bool cur: modelData === root.c.folder
           width: fm.width; height: 28; radius: 7
           color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : foma.containsMouse ? root.ink(0.05) : "transparent"
           Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle
             textFormat: Text.PlainText; text: (fo.cur ? "✓ " : "") + fo.modelData
             font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: fo.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
           MouseArea { id: foma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: menu row
-            onClicked: { root.st.loadFolder(fo.modelData); root.folderMenu = false; input.forceActiveFocus(); } }
+            onClicked: { root.c.loadFolder(fo.modelData); root.folderMenu = false; input.forceActiveFocus(); } }
         }
       }
       Rectangle {
@@ -901,19 +985,19 @@ Column {
           x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; clip: true
           font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
           Keys.onEscapePressed: e => { root.folderMenu = false; input.forceActiveFocus(); e.accepted = true; }
-          onAccepted: { root.st.loadFolder(text); text = ""; }
+          onAccepted: { root.c.loadFolder(text); text = ""; }
           Text { visible: !fq.text; text: "Type a path, then Enter"; font: fq.font; color: root.t.fgDim }
         }
       }
-      Small { visible: !!root.st?.folderError; leftPadding: 8; topPadding: 4; font.pixelSize: root.t.textXs; color: root.warn; text: root.st?.folderError ?? "" }
-      Small { visible: (root.st?.folderFiles.length ?? 0) > 0; leftPadding: 8; topPadding: 8; bottomPadding: 2; font.pixelSize: root.t.textXs; text: "Instructions read" }
+      Small { visible: !!root.c?.folderError; leftPadding: 8; topPadding: 4; font.pixelSize: root.t.textXs; color: root.warn; text: root.c?.folderError ?? "" }
+      Small { visible: (root.c?.folderFiles.length ?? 0) > 0; leftPadding: 8; topPadding: 8; bottomPadding: 2; font.pixelSize: root.t.textXs; text: "Instructions read" }
       Repeater {
-        model: root.st?.folderFiles ?? []
+        model: root.c?.folderFiles ?? []
         Small { required property var modelData; leftPadding: 8; width: fm.width; wrapMode: Text.NoWrap; elide: Text.ElideMiddle; font.pixelSize: root.t.textXs
           text: modelData.path + "  ·  " + (modelData.bytes / 1024).toFixed(1) + " KB" + (modelData.cut ? " (cut)" : "") }
       }
       Repeater {
-        model: root.st?.folderSkipped ?? []
+        model: root.c?.folderSkipped ?? []
         Small { required property string modelData; leftPadding: 8; width: fm.width; font.pixelSize: root.t.textXs; color: root.warn; text: "Left out: " + modelData }
       }
     }
@@ -924,15 +1008,16 @@ Column {
     spacing: 8
     Rectangle {   // the chat's current folder; click to change it (not while a turn runs)
       id: folderChip
+      visible: !root.isMain
       width: Math.min(fct.implicitWidth + 16, parent.width - 140); height: 22; radius: 7
       color: fma.containsMouse || root.folderMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
       Text { id: fct; anchors.centerIn: parent; width: Math.min(implicitWidth, folderChip.width - 16); elide: Text.ElideMiddle
-        textFormat: Text.PlainText; text: (root.st?.folder ?? "~") + (root.folderMenu ? " ▾" : " ▴"); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
+        textFormat: Text.PlainText; text: (root.c?.folder ?? "~") + (root.folderMenu ? " ▾" : " ▴"); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: fma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: chip toggle
-        onClicked: { if (root.st.busy) return; root.folderMenu = !root.folderMenu; root.profMenu = false; if (root.folderMenu) root.st.loadFolder(root.st.folder); } }
+        onClicked: { if (root.c.busy) return; root.folderMenu = !root.folderMenu; root.profMenu = false; if (root.folderMenu) root.c.loadFolder(root.c.folder); } }
     }
     Small {
-      readonly property int n: root.st?.folderFiles.length ?? 0
+      readonly property int n: root.c?.folderFiles.length ?? 0
       width: 130; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.NoWrap; font.pixelSize: root.t.textXs
       text: n ? n + (n > 1 ? " instruction files" : " instruction file") : ""
     }
@@ -941,8 +1026,8 @@ Column {
     visible: root.view === "chat"
     width: parent.width
     spacing: 6
-    IconBtn { code: 0xF0379; tip: "Attach the screen (Ctrl+1)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.st.attach("screen") }   // monitor
-    IconBtn { code: 0xF05B6; tip: "Attach the window (Ctrl+2)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.st.attach("window") }     // window-maximize
+    IconBtn { code: 0xF0379; tip: "Attach the screen (Ctrl+1)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.c.attach("screen") }   // monitor
+    IconBtn { code: 0xF05B6; tip: "Attach the window (Ctrl+2)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.c.attach("window") }     // window-maximize
     Rectangle {
       width: parent.width - 3 * 32
       height: Math.max(34, input.contentHeight + 16)
@@ -955,8 +1040,8 @@ Column {
         wrapMode: TextEdit.Wrap
         font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
         selectByMouse: true
-        onTextChanged: if (root.st) root.st.draft = text   // kept when the panel closes or moves to the bottom island
-        Text { visible: !input.text && !input.preeditText; text: (root.st?.items.length ?? 0) ? "Follow up…" : "Ask anything"
+        onTextChanged: if (root.st) root.c.draft = text   // kept when the panel closes or moves to the bottom island
+        Text { visible: !input.text && !input.preeditText; text: root.isMain ? "Ask Main…" : (root.c?.items.length ?? 0) ? "Follow up…" : "Ask anything"
           font: input.font; color: root.t.fgDim }
         Keys.onPressed: e => root.key(e)
       }
@@ -964,10 +1049,10 @@ Column {
     IconBtn {
       anchors.verticalCenter: parent.verticalCenter
       // while a turn runs: stop, or send once there is something to send
-      readonly property bool stops: (root.st?.busy ?? false) && !input.text && !input.preeditText && !(root.st?.attachments.length ?? 0)
+      readonly property bool stops: (root.c?.busy ?? false) && !input.text && !input.preeditText && !(root.c?.attachments.length ?? 0)
       code: stops ? 0xF04DB : 0xF005D   // stop / arrow-up
       on: true
-      onClicked: stops ? root.st.stop() : root.sendInput()
+      onClicked: stops ? root.c.stop() : root.sendInput()
     }
   }
   Rectangle {   // model list (the chip below toggles it)
@@ -1068,33 +1153,33 @@ Column {
     }
     Small { width: Math.max(0, foot.width - chip.width - foot.btns - 8 - (kh.visible ? kh.implicitWidth + 8 : 0)); elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
-      text: root.st?.flash ? root.st.flash : (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
-    Small { id: kh; visible: chip.width + foot.btns + implicitWidth + 16 <= foot.width; width: implicitWidth; wrapMode: Text.NoWrap; text: (root.st?.busy ?? false) ? (input.text ? "Enter to follow up · Esc close" : "Esc close") : "Enter send · Esc close" }
+      text: root.st?.flash ? root.st.flash : (root.c?.tokens ?? 0) ? root.c.tokens.toLocaleString() + " tokens" : "" }
+    Small { id: kh; visible: chip.width + foot.btns + implicitWidth + 16 <= foot.width; width: implicitWidth; wrapMode: Text.NoWrap; text: (root.c?.busy ?? false) ? (input.text ? "Enter to follow up · Esc close" : "Esc close") : "Enter send · Esc close" }
   }
 
   Connections {
-    target: root.st
-    function onReturned() { input.text = root.st.draft; input.cursorPosition = input.length; }
+    target: root.c ?? null
+    function onReturned() { input.text = root.c.draft; input.cursorPosition = input.length; }
   }
   function sendInput() {
-    if (st.send(input.text)) { input.text = ""; folderMenu = false; flick.latest(); }
+    if (c.send(input.text)) { input.text = ""; folderMenu = false; flick.latest(); }
   }
   function key(e) {
     const ctrl = e.modifiers & Qt.ControlModifier;
-    if (st.approval && (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && !input.text) { st.approve(true); e.accepted = true; return; }
-    if (e.key === Qt.Key_Escape && st.busy && st.tooSoon()) { e.accepted = true; return; }   // a second Esc must not close the panel
+    if (c.approval && (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && !input.text) { c.approve(true); e.accepted = true; return; }
+    if (e.key === Qt.Key_Escape && c.busy && c.tooSoon()) { e.accepted = true; return; }   // a second Esc must not close the panel
     if (e.key === Qt.Key_Escape && folderMenu) { folderMenu = false; e.accepted = true; return; }
     if (e.key === Qt.Key_Escape && profMenu) { profMenu = false; e.accepted = true; return; }
-    if (e.key === Qt.Key_Escape && st.approval) { st.approve(false); e.accepted = true; return; }
+    if (e.key === Qt.Key_Escape && c.approval) { c.approve(false); e.accepted = true; return; }
     if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && !(e.modifiers & Qt.ShiftModifier)) { sendInput(); e.accepted = true; return; }
     if (!ctrl) return;
     switch (e.key) {
-    case Qt.Key_N: st.newConversation(); e.accepted = true; break;
+    case Qt.Key_N: st.newThread(); e.accepted = true; break;
     case Qt.Key_O: if (!stage) toggleView("history"); e.accepted = true; break;
-    case Qt.Key_1: st.attach("screen"); e.accepted = true; break;
-    case Qt.Key_2: st.attach("window"); e.accepted = true; break;
-    case Qt.Key_Y: (e.modifiers & Qt.ShiftModifier) ? st.copyAll() : st.copyLast(); e.accepted = true; break;
-    case Qt.Key_S: st.saveAll(); e.accepted = true; break;
+    case Qt.Key_1: c.attach("screen"); e.accepted = true; break;
+    case Qt.Key_2: c.attach("window"); e.accepted = true; break;
+    case Qt.Key_Y: (e.modifiers & Qt.ShiftModifier) ? c.copyAll() : c.copyLast(); e.accepted = true; break;
+    case Qt.Key_S: c.saveAll(); e.accepted = true; break;
     case Qt.Key_P: st.nextModel(); e.accepted = true; break;
     case Qt.Key_A: st.setAutoApprove(!st.autoApprove); e.accepted = true; break;
     }

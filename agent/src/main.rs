@@ -501,7 +501,8 @@ impl Hooks for Panel {
     async fn follow_ups(&mut self) -> Vec<Message> {
         let mut out = Vec::new();
         for f in self.io.take_follows() {
-            if let Some(j) = &self.work.judge {
+            // Main's words and the loop's notes are not the user's permission
+            if let Some(j) = self.work.judge.as_ref().filter(|_| !f.text.starts_with(FROM_MAIN) && !f.text.starts_with("(system)")) {
                 j.heard(f.text.clone());
             }
             if !f.attachments.is_empty() {
