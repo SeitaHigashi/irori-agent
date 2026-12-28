@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// The tree: what waits for the user on top, then Main and its threads. A page of the panel, the left column
+// The tree: what waits for the user on top, then Main and its threads, then the Sub Projects and theirs. A page of the panel, the left column
 // of the bottom island.
 Flickable {
   id: root
@@ -10,12 +10,15 @@ Flickable {
   readonly property var t: api.theme
   property bool narrow: false   // no delete time column
   signal picked()
+  signal newProject()
+  property bool all: false       // Main's threads past the first five, so Projects stay in reach
   function ink(a) { return t.ink ? t.ink(a) : Qt.rgba(0, 0, 0, a); }
   clip: true
   contentHeight: tree.implicitHeight
   boundsBehavior: Flickable.StopAtBounds
 
   readonly property var waiting: (st?.chats ?? []).filter(c => c.approvals.length)
+  function threadsOf(id) { return (st?.threads ?? []).filter(t => (t.project ?? "") === id); }
 
   component Head: Text {
     font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.fgDim
@@ -28,12 +31,13 @@ Flickable {
     property bool strong: false
     property bool selected: false
     property bool deletable: false
+    property int indent: 0
     signal clicked()
     signal removed()
     width: tree.width; height: 40; radius: 8
     color: selected ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : lm.containsMouse ? root.ink(0.06) : "transparent"
     MouseArea { id: lm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ln.clicked() }   // allow-raw: tree row
-    Text { x: 10; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 10 - stt.width - (ln.deletable ? 44 : 12); elide: Text.ElideRight
+    Text { x: 10 + ln.indent; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 10 - ln.indent - stt.width - (ln.deletable ? 44 : 12); elide: Text.ElideRight
       textFormat: Text.PlainText; text: ln.label; font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: ln.strong ? Font.DemiBold : Font.Normal; color: root.t.fg }
     Text { id: stt; anchors.right: parent.right; anchors.rightMargin: ln.deletable ? 38 : 10; anchors.verticalCenter: parent.verticalCenter
       text: ln.state_; font.family: root.t.font; font.pixelSize: root.t.textXs
@@ -48,6 +52,17 @@ Flickable {
     }
   }
 
+  component ThreadLine: Line {
+    required property var modelData
+    label: modelData.title || "(untitled)"
+    state_: root.st.stateOf(modelData.id)
+    strong: modelData.unread
+    selected: root.st.current?.conversation === modelData.id
+    deletable: true
+    onClicked: { root.st.openThread(modelData.id); root.picked(); }
+    onRemoved: root.st.remove(modelData.id)
+  }
+
   Column {
     id: tree
     width: root.width
@@ -60,31 +75,55 @@ Flickable {
         label: modelData.title()
         state_: "Waiting for you"
         strong: true
-        onClicked: { if (modelData.isMain) root.st.openMain(); else root.st.openThread(modelData.conversation); root.picked(); }
+        onClicked: { if (modelData.isMain) root.st.openMain(); else if (modelData.isProject) root.st.openProject(modelData.conversation); else root.st.openThread(modelData.conversation); root.picked(); }
       }
     }
     Line {
       label: "Main"
-      selected: !root.st?.current
+      selected: !root.st?.current && !root.st?.project
       state_: root.st?.main?.busy ? "Working" : ""
       strong: root.st?.main?.unread ?? false
       onClicked: { root.st.openMain(); root.picked(); }
     }
     Head { text: "THREADS" }
-    Text { visible: (root.st?.threads.length ?? 0) === 0; width: parent.width; leftPadding: 10; wrapMode: Text.Wrap
+    Text { visible: root.threadsOf("").length === 0; width: parent.width; leftPadding: 10; wrapMode: Text.Wrap
       font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fgDim
       text: "No threads yet. Ask Main for something longer, or start one with +." + ((root.st?.historyDays ?? 0) > 0 ? " Threads older than " + root.st.historyDays + " days are deleted." : "") }
     Repeater {
-      model: root.st?.threads ?? []
-      delegate: Line {
+      model: root.all ? root.threadsOf("") : root.threadsOf("").slice(0, 5)
+      delegate: ThreadLine {}
+    }
+    Line {
+      visible: root.threadsOf("").length > 5
+      label: root.all ? "Show fewer ▾" : (root.threadsOf("").length - 5) + " more ▸"
+      onClicked: root.all = !root.all
+    }
+    Item {
+      width: parent.width; height: ph.implicitHeight
+      Head { id: ph; text: "PROJECTS" }
+      Text { anchors.right: parent.right; anchors.rightMargin: 10; anchors.bottom: parent.bottom; anchors.bottomMargin: 2
+        text: "+ New"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent
+        MouseArea { anchors.fill: parent; anchors.margins: -6; cursorShape: Qt.PointingHandCursor; onClicked: { root.st.openMain(); root.st.draftProject = true; root.newProject(); } } }   // allow-raw: inline link
+    }
+    Repeater {
+      model: root.st?.projects ?? []
+      delegate: Column {
+        id: pj
         required property var modelData
-        label: modelData.title || "(untitled)"
-        state_: root.st.stateOf(modelData.id)
-        strong: modelData.unread
-        selected: root.st.current?.conversation === modelData.id
-        deletable: true
-        onClicked: { root.st.openThread(modelData.id); root.picked(); }
-        onRemoved: root.st.remove(modelData.id)
+        readonly property bool open: root.st.project?.conversation === modelData.id
+        width: tree.width
+        spacing: 2
+        Line {
+          label: (pj.open ? "▾ " : "▸ ") + pj.modelData.name
+          state_: root.st.stateOf(pj.modelData.id) === "Done" ? "" : root.st.stateOf(pj.modelData.id)
+          strong: pj.modelData.unread || root.threadsOf(pj.modelData.id).some(t => t.unread)
+          selected: pj.open && !root.st.current
+          onClicked: { root.st.openProject(pj.modelData.id); root.picked(); }
+        }
+        Repeater {
+          model: pj.open ? root.threadsOf(pj.modelData.id) : []
+          delegate: ThreadLine { indent: 16 }
+        }
       }
     }
   }
