@@ -364,12 +364,12 @@ Column {
       id: uc
       readonly property var it: parent?.it ?? ({})
       width: parent?.width ?? 0
-      height: ub.height + by.height
-      Text { id: by; anchors.right: parent.right; visible: !!uc.it.from; height: visible ? implicitHeight + 2 : 0
+      height: ub.y + ub.height
+      Text { id: by; anchors.right: parent.right; visible: !!uc.it.from
         text: "from " + (uc.it.from ?? ""); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
       Rectangle {
         id: ub
-        y: by.height
+        y: by.visible ? by.implicitHeight + 2 : 0
         anchors.right: parent.right
         width: Math.min(parent.width - 60, ut.implicitWidth + 24)
         height: ut.implicitHeight + 16
@@ -393,12 +393,12 @@ Column {
       readonly property string state_: root.st ? root.st.stateOf(it.id) : ""
       readonly property bool gone: !chat && !record
       readonly property var ask: chat?.approval ?? null
-      readonly property string report: chat && chat.items.length ? (chat.busy ? "" : chat.items.slice().reverse().find(x => x.kind === "assistant")?.text ?? "") : record?.report ?? ""
+      readonly property string report: chat?.busy ? "" : record?.report || (chat?.items.slice().reverse().find(x => x.kind === "assistant")?.text ?? "")
       width: parent?.width ?? 0
       height: tcol.implicitHeight + 16
       radius: 10
-      color: ask ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.08) : root.ink(0.035)
-      border.color: ask ? root.t.accent : root.ink(0.06)
+      color: tcard.ask ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.08) : root.ink(0.035)
+      border.color: tcard.ask ? root.t.accent : root.ink(0.06)
       Column {
         id: tcol
         x: 12; y: 8; width: parent.width - 24
@@ -638,7 +638,7 @@ Column {
           text: {   // past tense only once it is done
             const f = root.st.fileLabel(tc.it);
             if (f) return f;
-            const n = tc.it.name.replace(/^agent__/, "");
+            const n = (tc.it.name ?? "").replace(/^agent__/, "");
             if (!tc.open_) return tc.names[n] ?? n;
             if (n === "run_code") return "Running code";
             if (tc.it.phase === "running") return root.st.describe(n, JSON.parse(tc.it.args || "{}"));
