@@ -840,6 +840,7 @@ Column {
       id: cc
       readonly property var it: parent?.it ?? ({})
       readonly property bool open: root.openTools[it.uid] === true
+      onHeightChanged: if (open && flick.anchor === it.uid) flick.show(parent?.parent?.y ?? 0, height)
       function k(n) { return n >= 1000 ? Math.round(n / 1000) + "K" : String(n); }
       width: parent?.width ?? 0
       spacing: 6

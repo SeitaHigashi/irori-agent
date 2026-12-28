@@ -402,7 +402,7 @@ QtObject {
     case "usage": tokens += e.total; turnTokens += e.total; ctxUsed = e.prompt; break;
     case "compacting": activity = "Compacting the conversation"; break;
     case "compacted":
-      if (e.summary) { push({ kind: "compacted", text: e.summary, before: e.before, after: e.after }); ctxUsed = e.after; }
+      if (e.summary) { push({ kind: "compacted", text: e.summary, before: e.before, after: e.after }); if (ctxUsed) ctxUsed = Math.max(e.after, ctxUsed - e.before + e.after); }
       else push({ kind: "note", text: "Nothing to compact yet" });
       break;
     case "capture":
