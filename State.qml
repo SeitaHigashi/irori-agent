@@ -323,7 +323,7 @@ QtObject {
     if (!x) {
       const p = projectRecord(id);
       x = createChat(p ? { conversation: id, name: p.name, isProject: true, projectId: id, folder: p.folder }
-                       : { conversation: id, name: threadRecord(id)?.title ?? "", projectId: threadRecord(id)?.project ?? "" });
+                       : { conversation: id, name: threadRecord(id)?.title ?? "", projectId: threadRecord(id)?.project ?? "", folder: "" });   // "": the agent keeps the saved folder, also when a turn starts before it is read
       x.load();
     }
     return x;
@@ -357,9 +357,10 @@ QtObject {
   // an empty thread of the user's own, under the opened project; it gets its record with the first message
   function newThread() {
     if (current && !current.conversation && !current.busy && !current.items.length) return;
-    current = createChat({ projectId: project?.conversation ?? "" });
+    const id = project?.conversation ?? "";
+    current = createChat({ projectId: id, folder: projectRecord(id)?.folder ?? "~" });   // the panel reads c.folder at once
     current.loaded = true;
-    current.loadFolder(projectRecord(current.projectId)?.folder ?? "~");
+    current.loadFolder(current.folder);
   }
   function seen(x) {
     x.unread = false;
@@ -378,22 +379,24 @@ QtObject {
 
   // ---- projects ----
   function loadMemories(id) {
-    memories = [];
+    if (memoryProc.project !== id) memories = [];
+    memoryProc.project = id;
     memoryProc.command = agentCmd(["project", id]);
     memoryProc.running = true;
   }
   property Process memoryProc: Process {
+    property string project: ""
     stdout: StdioCollector { onStreamFinished: { try { s.memories = JSON.parse(text).memories ?? []; } catch (x) {} } }
   }
   function saveProject(id, name, folder, instructions) {
-    saveProc.command = agentCmd(["project-save", JSON.stringify({ id: id, name: name, folder: folder, instructions: instructions })]);
-    saveProc.running = true;
+    projectProc.command = agentCmd(["project-save", JSON.stringify({ id: id, name: name, folder: folder, instructions: instructions })]);
+    projectProc.running = true;
     const x = chatFor(id);
     if (x) { x.name = name; x.folder = folder || "~"; }
   }
-  property Process saveProc: Process {
+  property Process projectProc: Process {
     property string made: ""
-    stdout: StdioCollector { onStreamFinished: { try { s.saveProc.made = JSON.parse(text).id; } catch (x) {} } }
+    stdout: StdioCollector { onStreamFinished: { try { s.projectProc.made = JSON.parse(text).id; } catch (x) {} } }
     onExited: s.loadThreads()
   }
   // hidden, not deleted: its chats stop, the records stay
@@ -419,7 +422,7 @@ QtObject {
   // `name`: it is a project's chat (which may be newer than the records read so far)
   function messageThread(id, text, name) {
     let x = chatFor(id);
-    if (!x && name) { x = createChat({ conversation: id, name: name, isProject: true, projectId: id }); x.load(); }
+    if (!x && name) { x = createChat({ conversation: id, name: name, isProject: true, projectId: id, folder: projectRecord(id)?.folder ?? "" }); x.load(); }
     x = x ?? threadChat(id);
     // a project's chat hands work out: it does not wait for a thread's place
     if (x.busy || x.isProject) x.send("[from Main] " + text);
@@ -455,6 +458,7 @@ QtObject {
     wake();
     pump();
     loadThreads();
+    if (project && x.projectId === project.conversation) loadMemories(x.projectId);   // it may have saved one
   }
   function wake() {
     const w = wakes.find(o => !o.chat.busy);
@@ -482,9 +486,9 @@ QtObject {
         s.threads = j.threads;
         s.projects = j.projects ?? [];
         // a project just created in the form opens
-        if (s.saveProc.made && s.projectRecord(s.saveProc.made)) {
-          const id = s.saveProc.made;
-          s.saveProc.made = "";
+        if (s.projectProc.made && s.projectRecord(s.projectProc.made)) {
+          const id = s.projectProc.made;
+          s.projectProc.made = "";
           if (s.draftProject) s.openProject(id);
         }
         const open = s.current ?? s.project;

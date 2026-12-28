@@ -25,7 +25,11 @@ Flickable {
   function reset() {
     editing = false; sure = false; fill();
     if (id_) st.loadMemories(id_);
+    grab();
   }
+  function grab() { if (visible && form) name.grab(); }
+  onVisibleChanged: { sure = false; grab(); }
+  onFormChanged: grab()
   onId_Changed: reset()
   Component.onCompleted: reset()
   function save() {
@@ -46,6 +50,7 @@ Flickable {
     id: box
     property alias text: edit.text
     property bool tall: false
+    function grab() { edit.forceActiveFocus(); }
     width: col.width; radius: 8
     height: Math.max(tall ? 96 : 32, edit.contentHeight + 14)
     color: root.t.card ?? "white"
@@ -53,7 +58,8 @@ Flickable {
     TextEdit {   // allow-raw: form field (plugins can't use irori's Field)
       id: edit
       x: 10; y: 7; width: parent.width - 20; height: parent.height - 14
-      wrapMode: TextEdit.Wrap; selectByMouse: true
+      wrapMode: TextEdit.Wrap; selectByMouse: true; activeFocusOnTab: true
+      Keys.onTabPressed: edit.nextItemInFocusChain().forceActiveFocus()
       font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
       Keys.onReturnPressed: e => { if (box.tall) e.accepted = false; else root.save(); }
     }

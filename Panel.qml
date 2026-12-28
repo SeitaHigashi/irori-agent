@@ -29,7 +29,7 @@ Column {
     openTools = ({}); openGroups = ({}); folderMenu = false;
     input.text = c.draft; input.cursorPosition = input.length;
     st.seen(c);
-    view = st.draftProject && !stage ? "project" : "chat";
+    view = st.draftProject && pane === "" ? "project" : "chat";
     if (!isMain) c.loadFolder(c.folder);
     flick.latest();
   }
@@ -38,6 +38,15 @@ Column {
   readonly property color card: t.card ?? "white"
   readonly property color warn: t.danger ?? "#B03A2E"
   property string view: "chat"     // chat | history | project
+  // the form is a view here; beside the chat, a wide bottom island has its own column for it
+  function syncForm() {
+    if (!ready) return;
+    if (pane === "" && st.draftProject) view = "project";
+    else if (view === "project" && (pane !== "" || isMain)) view = "chat";
+  }
+  onPaneChanged: syncForm()
+  Connections { target: root.st; function onDraftProjectChanged() { root.syncForm(); } }
+  onViewChanged: if (view === "chat") input.forceActiveFocus()
   property bool profMenu: false    // the model list above the bottom row
   property bool folderMenu: false  // recent folders and the instruction files, above the folder chip
   // Chat text size: one of irori's type-scale steps (Settings > Appearance > text size); notes and tool
@@ -213,7 +222,7 @@ Column {
         : (root.c?.title() ?? "") + (root.manager && !root.stage ? " ▾" : "")
       MouseArea { anchors.fill: parent; enabled: !root.stage && root.manager; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: root.toggleView("history") }   // allow-raw: title opens the tree
     }
-    IconBtn { id: info; visible: !root.stage && root.view !== "history" && (root.c?.isProject ?? false); code: 0xF02FD; on: root.view === "project"; tip: "Folder, instructions, memory"; onClicked: root.toggleView("project") }   // information
+    IconBtn { id: info; visible: root.pane === "" && root.view !== "history" && (root.c?.isProject ?? false); code: 0xF02FD; on: root.view === "project"; tip: "Folder, instructions, memory"; onClicked: root.toggleView("project") }   // information
     IconBtn { visible: root.view === "chat" && (root.c?.items.length ?? 0) > 0; code: 0xF018F; tip: "Copy all as Markdown (Ctrl+Shift+Y)"; onClicked: root.c.copyAll() }   // content-copy
     IconBtn { visible: root.view === "chat" && (root.c?.items.length ?? 0) > 0; code: 0xF0193; tip: "Save as Markdown (Ctrl+S)"; onClicked: root.c.saveAll() }           // content-save
     IconBtn { code: 0xF0415; tip: "New thread (Ctrl+N)"; onClicked: { root.st.newThread(); root.view = "chat"; } }  // plus
@@ -416,7 +425,7 @@ Column {
           width: tcol.width; height: ttl.implicitHeight
           Text { id: ttl; width: parent.width - sts.implicitWidth - 8; elide: Text.ElideRight; textFormat: Text.PlainText; text: tcard.it.title ?? ""
             font.family: root.t.font; font.pixelSize: root.body; font.weight: Font.DemiBold; color: root.t.fg }
-          Text { id: sts; anchors.right: parent.right; text: tcard.gone ? "Deleted" : tcard.state_; font.family: root.t.font; font.pixelSize: root.small
+          Text { id: sts; anchors.right: parent.right; text: tcard.gone ? (String(tcard.it.id).startsWith("p-") ? "Archived" : "Deleted") : tcard.state_; font.family: root.t.font; font.pixelSize: root.small
             color: tcard.state_ === "Working" || tcard.state_ === "Waiting for you" ? root.t.accent : tcard.state_ === "Failed" ? root.warn : root.t.fgDim }
         }
         Small { visible: tcard.state_ === "Working" && text !== ""; font.pixelSize: root.small; width: tcol.width; wrapMode: Text.NoWrap; elide: Text.ElideRight; text: tcard.chat?.statusText ?? "" }
@@ -882,7 +891,7 @@ Column {
         Small { width: qcol.width; font.pixelSize: root.small; font.weight: Font.DemiBold; text: qc.it.from ? "Asked by " + qc.it.from : "Asked " + (qc.it.to ?? "") }
         Small { width: qcol.width; color: root.t.fg; text: qc.it.question ?? "" }
         Small { width: qcol.width; text: qc.it.answer ?? "" }
-        Btn { visible: !qc.it.from; height: 26; label: "Open " + (qc.it.to ?? "")
+        Btn { visible: !qc.it.from && (qc.it.id === "main" || (root.st?.projects ?? []).some(p => p.id === qc.it.id)); height: 26; label: "Open " + (qc.it.to ?? "")
           onClicked: qc.it.id === "main" ? root.st.openMain() : root.st.openProject(qc.it.id) }
       }
     }
@@ -1016,11 +1025,11 @@ Column {
       x: 4; y: 4; width: parent.width - 8
       Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Folder for this chat"; font.pixelSize: root.t.textXs }
       Repeater {
-        model: [root.c?.folder ?? "~"].concat((root.c?.folderRecent ?? []).filter(f => f !== root.c.folder && f !== "~")).concat(root.c?.folder !== "~" ? ["~"] : [])
+        model: [root.c?.folder ?? "~"].concat((root.c?.folderRecent ?? []).filter(f => f !== root.c?.folder && f !== "~")).concat(root.c?.folder !== "~" ? ["~"] : [])
         Rectangle {
           id: fo
           required property string modelData
-          readonly property bool cur: modelData === root.c.folder
+          readonly property bool cur: modelData === root.c?.folder
           width: fm.width; height: 28; radius: 7
           color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : foma.containsMouse ? root.ink(0.05) : "transparent"
           Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle
@@ -1252,7 +1261,7 @@ Column {
     visible: root.view === "project"
     api: root.api
     width: parent.width
-    height: 520
+    height: root.stage ? Math.max(200, root.stageH - 40) : 520
     onDone: root.view = "chat"
   }
 }
