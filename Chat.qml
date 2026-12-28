@@ -26,6 +26,8 @@ QtObject {
   property bool then: false          // Main goes on once this thread finishes
   property bool unread: false
   property int tokens: 0
+  property int ctxUsed: 0            // prompt size of the last round, and the model's window (0: unknown)
+  property int ctxWindow: 0
   property var attachments: []       // [{path, label}] taken with Ctrl+1 / Ctrl+2, sent with the next question
   // Tools waiting for the user's OK, oldest first: {id, name, args, ...}. The panel shows the first one.
   property var approvals: []
@@ -185,14 +187,17 @@ QtObject {
   function send(text) {
     text = (text || "").trim();
     if (!text && attachments.length === 0) return false;
+    // "/compact [what to keep]" is for the agent, not the model: no bubble, and not during a turn
+    const command = /^\/compact(\s|$)/.test(text);
+    if (command && (busy || queued || !conversation)) return false;
     if (busy) { followUp(text); return true; }
     if (queued) { s.enqueue(c, text); return true; }   // after its task, which still waits
     // "(system) …" wakes Main for a finished thread; "[from Main] …" is Main's task to a thread
     const fromMain = text.startsWith("[from Main] ");
-    if (!text.startsWith("(system)")) push({ kind: "user", text: fromMain ? text.slice(12) : text, from: fromMain ? "Main" : "", images: attachments.length });
+    if (!text.startsWith("(system)") && !command) push({ kind: "user", text: fromMain ? text.slice(12) : text, from: fromMain ? "Main" : "", images: attachments.length });
     pending = { conversation: conversation, text: text, folder: folder,
-      attachments: attachments.map(a => ({ path: a.path, mime: "image/jpeg" })) };
-    attachments = [];
+      attachments: command ? [] : attachments.map(a => ({ path: a.path, mime: "image/jpeg" })) };
+    if (!command) attachments = [];
     flushReveal();
     busy = true; queued = false; stopped = false; failed = false; streamAt = -1; thinkAt = -1; errText = ""; planAt = -1;
     turnVia = s.model + " · " + s.providerName;
@@ -394,7 +399,12 @@ QtObject {
       if (planAt < 0) planAt = push({ kind: "plan", steps: e.steps ?? [] });
       else patch(planAt, { steps: e.steps ?? [] });
       break;
-    case "usage": tokens += e.total; turnTokens += e.total; break;
+    case "usage": tokens += e.total; turnTokens += e.total; ctxUsed = e.prompt; break;
+    case "compacting": activity = "Compacting the conversation"; break;
+    case "compacted":
+      if (e.summary) { push({ kind: "compacted", text: e.summary, before: e.before, after: e.after }); ctxUsed = e.after; }
+      else push({ kind: "note", text: "Nothing to compact yet" });
+      break;
     case "capture":
       activity = e.what === "screen" ? "Looking at the screen" : "Looking at the window";
       s.capture(e.what, path => answer({ id: e.id, path: path, window: s.lastWindow }),
@@ -426,6 +436,7 @@ QtObject {
     case "error": push({ kind: "error", text: e.message + authHint(e.message) }); errText = ""; failed = true; break;
     case "end": {
       endOfReply();
+      ctxWindow = e.context ?? 0;
       if (e.reason === "stalled") push({ kind: "note", text: "Stopped: no progress" });
       const secs = Math.round((Date.now() - startedAt) / 1000);
       const tk = turnTokens >= 1000 ? (turnTokens / 1000).toFixed(1) + "k" : String(turnTokens);
@@ -513,6 +524,7 @@ QtObject {
       case "plan": for (const st of it.steps ?? []) out.push("- [" + (st.status === "done" ? "x" : " ") + "] " + st.text); break;
       case "error": case "note": out.push("", "> " + it.text); break;
       case "report": out.push("", "**Progress · step " + it.step + "**"); break;
+      case "compacted": out.push("", "> Compacted. Summary:", "", it.text); break;
       }
     }
     return out.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";

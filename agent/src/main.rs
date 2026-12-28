@@ -63,7 +63,7 @@ struct Config {
     tz_offset_h: i32,
     /// Directory of agent.db; default $XDG_STATE_HOME/irori/ai.
     state_dir: String,
-    /// Messages of earlier turns sent along (kept small: the vision model has an 8K context).
+    /// Messages of earlier turns the judge reads for what you asked (the model itself gets all since the last compaction).
     history: usize,
     /// The model's context window in tokens; old tool results are masked past it minus headroom.
     /// 0 (default): ask the server (llama-swap / llama.cpp props, or /models).

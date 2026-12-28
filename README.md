@@ -20,6 +20,10 @@ together, one per folder (home aside); the rest wait as Queued. `message_thread`
 The list (`irori-agent threads`) has each one's state and report. Text Main writes to a thread starts with `[from Main] `
 and is never taken as the user's words by the judge. Chats from earlier versions appear as finished threads.
 
+**/compact.** `/compact [what to keep]` in the input, and by itself after a reply once the conversation passes 70% of the
+model's window: everything but the last 4 exchanges is summarized (gotoku's `compact`). The messages stay on screen under a
+divider; the model is sent the summary instead.
+
 ## How a turn runs
 
 The panel starts `irori-agent turn` and writes the request (question, conversation id, settings, key) as
@@ -27,6 +31,7 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 
 | Event | Meaning |
 |---|---|
+| `compacting` / `compacted` | a compaction started / is done (`summary`, `before`, `after` tokens; none of them: nothing to compact) |
 | `start` | conversation id |
 | `start_thread` / `message_thread` | Main only: the panel runs the new thread (`id`, `title`, `task`, `folder`, `then`) / passes `text` on |
 | `text` / `reasoning` | the `reply` tool's text as it streams / thinking (and any plain text outside `reply`) |
@@ -170,7 +175,7 @@ confirm card first goes to a judge model (`judgeModel`): a decision model only, 
 models such as `d1-2b`), or listed by hand in the provider's `decision` ids. It sees only the user's messages and the
 call, is asked one typed question on `<base URL>/systemone` (OpenRouter: also `/api/alpha/decisions`), and the call runs
 when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Once a conversation has read something from this PC (a shell command, the screen, an
-attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first, unless its site is allowed (settings `webAllow`, Settings > Safety, or "Always allow" on the card): an entry is a host (`docs.rs`, not its subdomains) or a host and a path (`github.com/me`), https only, and a redirect to a site that is not allowed is not followed. Destructive tools always ask, and so do file writes and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
+attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first, unless its site is allowed (settings `webAllow`, Settings > Safety, or "Always allow" on the card): an entry is a host (`docs.rs`, not its subdomains) or a host and a path (`github.com/me`), https only, and a redirect to a site that is not allowed is not followed. An address also opens as it is, without a card, when you typed it in the chat or `web_search` returned it as a result; one the model put together or changed still asks. Destructive tools always ask, and so do file writes and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
 
 Each tool row says why the call ran: `Judge NN%` (the judge let it), `Allowed` (no permission needed: the allowed
 list, a tool on Auto, a built-in), `Isolated` (ran in the isolation and wrote nothing) or `You` (approved on a card);
