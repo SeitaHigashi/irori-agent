@@ -11,6 +11,7 @@ Flickable {
   property bool narrow: false   // no delete time column
   signal picked()
   signal newProject()
+  property bool all: false       // Main's threads past the first five, so Projects stay in reach
   function ink(a) { return t.ink ? t.ink(a) : Qt.rgba(0, 0, 0, a); }
   clip: true
   contentHeight: tree.implicitHeight
@@ -89,8 +90,13 @@ Flickable {
       font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fgDim
       text: "No threads yet. Ask Main for something longer, or start one with +." + ((root.st?.historyDays ?? 0) > 0 ? " Threads older than " + root.st.historyDays + " days are deleted." : "") }
     Repeater {
-      model: root.threadsOf("")
+      model: root.all ? root.threadsOf("") : root.threadsOf("").slice(0, 5)
       delegate: ThreadLine {}
+    }
+    Line {
+      visible: root.threadsOf("").length > 5
+      label: root.all ? "Show fewer ▾" : (root.threadsOf("").length - 5) + " more ▸"
+      onClicked: root.all = !root.all
     }
     Item {
       width: parent.width; height: ph.implicitHeight
