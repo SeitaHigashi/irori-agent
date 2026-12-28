@@ -13,7 +13,20 @@ use gotoku::{Content, Message, Part};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
+use crate::threads::MAIN;
+
 pub const IMAGE_PLACEHOLDER: &str = "[screenshot]";
+
+/// A thread's line in the list.
+#[derive(Debug, serde::Serialize)]
+pub struct Thread {
+    pub id: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub state: String,
+    pub report: String,
+    pub unread: bool,
+}
 
 pub struct Store {
     conn: Connection,
@@ -65,6 +78,11 @@ impl Store {
         // added later: why a tool call ran, on its result's row (the model never sees it)
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN why TEXT", []);
         let _ = conn.execute("ALTER TABLE conversations ADD COLUMN cwd TEXT", []);
+        // Main's threads: working | queued | done | failed | stopped (NULL: a chat from before threads), the
+        // last reply as the report, and whether the user has not opened the result yet.
+        let _ = conn.execute("ALTER TABLE conversations ADD COLUMN state TEXT", []);
+        let _ = conn.execute("ALTER TABLE conversations ADD COLUMN report TEXT", []);
+        let _ = conn.execute("ALTER TABLE conversations ADD COLUMN unread INTEGER NOT NULL DEFAULT 0", []);
         Ok(Self { conn })
     }
 
@@ -73,6 +91,50 @@ impl Store {
         let title = gotoku::text::truncate(first_text.lines().next().unwrap_or("").trim(), 40);
         self.conn.execute("INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![id, title, now_ms])?;
         Ok(())
+    }
+
+    pub fn set_state(&self, id: &str, state: &str) -> Result<()> {
+        self.conn.execute("UPDATE conversations SET state = ?2 WHERE id = ?1", params![id, state])?;
+        Ok(())
+    }
+
+    /// A turn of a thread is over. An empty report keeps the earlier one.
+    pub fn finish(&self, id: &str, state: &str, report: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE conversations SET state = ?2, report = CASE WHEN ?3 = '' THEN report ELSE ?3 END, unread = 1 WHERE id = ?1",
+            params![id, state, report],
+        )?;
+        Ok(())
+    }
+
+    pub fn seen(&self, id: &str) -> Result<()> {
+        self.conn.execute("UPDATE conversations SET unread = 0 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Nothing runs when irori starts: what was left working or queued stopped with it.
+    pub fn stop_stale(&self) -> Result<()> {
+        self.conn.execute("UPDATE conversations SET state = 'stopped' WHERE state IN ('working', 'queued')", [])?;
+        Ok(())
+    }
+
+    /// The conversations other than Main, newest first.
+    pub fn threads(&self, limit: usize) -> Result<Vec<Thread>> {
+        self.select_threads("id != ?1 ORDER BY updated_at DESC LIMIT ?2", params![MAIN, limit as i64])
+    }
+
+    pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
+        Ok(self.select_threads("id != ?1 AND id = ?2", params![MAIN, id])?.pop())
+    }
+
+    fn select_threads(&self, filter: &str, p: impl rusqlite::Params) -> Result<Vec<Thread>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT id, title, updated_at, COALESCE(state, 'done'), COALESCE(report, ''), unread FROM conversations WHERE {filter}"
+        ))?;
+        let rows = st.query_map(p, |r| {
+            Ok(Thread { id: r.get(0)?, title: r.get(1)?, updated_at: r.get(2)?, state: r.get(3)?, report: r.get(4)?, unread: r.get(5)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn set_folder(&self, id: &str, path: &str) -> Result<()> {
@@ -218,8 +280,8 @@ impl Store {
 
     /// Deletes conversations not touched since `before_ms`; returns how many.
     pub fn prune(&self, before_ms: i64) -> Result<usize> {
-        self.conn.execute("DELETE FROM messages WHERE conversation IN (SELECT id FROM conversations WHERE updated_at < ?1)", params![before_ms])?;
-        Ok(self.conn.execute("DELETE FROM conversations WHERE updated_at < ?1", params![before_ms])?)
+        self.conn.execute("DELETE FROM messages WHERE conversation IN (SELECT id FROM conversations WHERE updated_at < ?1 AND id != ?2)", params![before_ms, MAIN])?;
+        Ok(self.conn.execute("DELETE FROM conversations WHERE updated_at < ?1 AND id != ?2", params![before_ms, MAIN])?)
     }
 }
 
@@ -331,6 +393,10 @@ fn put_plan(out: &mut Vec<Value>, steps: &Value) {
 /// Starts a message the user sent while a turn ran, so it is not taken for the start of a new turn.
 pub const FOLLOW_UP: &str = "[follow-up] ";
 
+/// Starts a task or message that Main wrote to a thread: shown as from Main, and never taken for the user's own
+/// words (the judge must not read an AI's text as the user's permission).
+pub const FROM_MAIN: &str = "[from Main] ";
+
 /// A conversation as the panel draws it: user / assistant text, and one row per tool call.
 pub fn display(msgs: &[Message]) -> Vec<Value> {
     let mut out = Vec::new();
@@ -347,10 +413,15 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                 if m.text().starts_with(LATE_RESULTS) {
                     fill_late(&mut out, &m.text());
                 } else if let Some(t) = user_words(m) {
-                    out.push(match t.strip_prefix(FOLLOW_UP) {
-                        Some(t) => json!({"kind": "user", "text": t, "follow": true}),
+                    let (t, follow) = t.strip_prefix(FOLLOW_UP).map_or((t, false), |t| (t, true));
+                    let mut row = match t.strip_prefix(FROM_MAIN) {
+                        Some(t) => json!({"kind": "user", "text": t, "from": "Main"}),
                         None => json!({"kind": "user", "text": t}),
-                    });
+                    };
+                    if follow {
+                        row["follow"] = true.into();
+                    }
+                    out.push(row);
                 }
             }
             "assistant" => {

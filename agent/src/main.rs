@@ -3,7 +3,7 @@
 //! `irori-agent turn` reads the request (one JSON line) on stdin, runs gotoku's tool loop
 //! against an OpenAI-compatible server and writes JSON Lines events on stdout; approvals and
 //! screenshots are asked of the panel over the same pipes (see `proto`). Other subcommands
-//! serve the history: `list`, `show <id>`, `delete <id>`, `prune <days>`, the folder menu `folder [path]`, and `models`.
+//! serve the history: `list`, `threads`, `seen <id>`, `show <id>`, `delete <id>`, `prune <days>`, the folder menu `folder [path]`, and `models`.
 
 mod code;
 mod desktop;
@@ -16,6 +16,7 @@ mod shell;
 mod sites;
 mod sources;
 mod store;
+mod threads;
 mod tools;
 mod why;
 mod work;
@@ -36,7 +37,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use proto::Io;
-use store::{Store, FOLLOW_UP};
+use store::{Store, FOLLOW_UP, FROM_MAIN};
 
 /// gotoku's per-turn context; the tools keep what they need themselves.
 #[derive(Default)]
@@ -559,7 +560,14 @@ async fn turn() -> Result<()> {
     let req: Request = serde_json::from_str(first.trim()).context("bad request line")?;
     let reader = io.clone();
     tokio::spawn(async move { reader.read_answers(stdin).await });
+    let (conv, state_cfg) = (req.conversation.clone(), db_path(&req.config));
     if let Err(e) = run_turn(&io, req).await {
+        // failed before it could say so itself
+        if let (false, Ok(db)) = (conv.is_empty() || conv == threads::MAIN, state_cfg) {
+            if let Err(e) = Store::open(&db).and_then(|s| s.finish(&conv, "failed", "")) {
+                tracing::warn!(error = %e, "could not record the failure");
+            }
+        }
         io.error(&format!("{e:#}")).await;
         return Err(e);
     }
@@ -573,6 +581,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     let now = now_ms();
     let conv = if req.conversation.is_empty() { chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string() } else { req.conversation.clone() };
+    let main = conv == threads::MAIN;
     let db = db_path(cfg)?;
     let store = Store::open(&db)?;
     let mem = Arc::new(Mutex::new(MemoryStore::open(&db)?));
@@ -580,7 +589,10 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let scope = vec!["desktop".to_string()];
     let memories = mem.lock().unwrap().visible(&scope, now)?.len();
 
-    store.ensure(&conv, &req.text, now)?;
+    store.ensure(&conv, if main { "Main" } else { &req.text }, now)?;
+    if !main {
+        store.set_state(&conv, "working")?;
+    }
     io.emit(json!({"ev": "start", "conversation": conv})).await;
 
     let user = user_message(req.text.clone(), &req.attachments).await?;
@@ -589,17 +601,13 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let defs = tools::fetch(io).await;
     let all_defs = defs.clone();
     let judge = cfg.judge.enabled.then(|| {
-        let mut said: Vec<String> = store
-            .context(&conv, cfg.history)
-            .unwrap_or_default()
-            .iter()
-            .filter(|m| m.role == "user")
-            .filter_map(|m| match &m.content {
-                Some(Content::Text(t)) => Some(t.clone()),
-                _ => None,
-            })
-            .collect();
-        said.push(req.text.clone());
+        let mut said = users_words(&store, &conv, cfg.history);
+        // a thread's task is Main's text: what the user asked is in Main's conversation
+        if req.text.starts_with(FROM_MAIN) {
+            said.extend(users_words(&store, threads::MAIN, cfg.history));
+        } else if !req.text.starts_with("(system)") {
+            said.push(req.text.clone());
+        }
         judge::Judge::new(cfg.judge.clone(), said, defs.clone())
     });
     let read = sources::ReadPc::default();
@@ -659,7 +667,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         "each" => false,
         _ => !fits,
     };
-    let with_files = cfg.files.unwrap_or(cfg.shell);
+    // Main hands work to threads: no commands and no files of its own
+    let with_shell = cfg.shell && !main;
+    let with_files = cfg.files.unwrap_or(cfg.shell) && !main;
     let mut own = {
         let web = Arc::new(Web::with_search(cfg.search(), USER_AGENT)?);
         io.sites.add(cfg.web_allow.iter().cloned());
@@ -678,7 +688,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             tz_offset_h: cfg.tz_offset_h,
             now_ms: now,
         }));
-        if cfg.shell {
+        if with_shell {
             v.push(Box::new(shell::RunShell { judge: io.allow.clone(), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)), folder: cwd.clone() }));
         }
         if with_files {
@@ -688,6 +698,18 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         v
     };
     let mut sys = system_prompt(cfg, now, memories, code_mode);
+    sys.push_str("\n\n");
+    sys.push_str(if main { threads::MAIN_PROMPT } else { threads::THREAD_PROMPT });
+    if main {
+        let (list, from_pc) = threads::overview(&store)?;
+        if from_pc {
+            read.store(true, Relaxed);
+        }
+        if !list.is_empty() {
+            sys.push_str("\n\n");
+            sys.push_str(&list);
+        }
+    }
     if with_files {
         sys.push_str("\n\nRead files with read_file, change part of one with edit_file, and write new files with write_file.");
     }
@@ -696,6 +718,11 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     tools.add(ReplyTool { plan: code_mode, work: work.clone(), alone: Arc::clone(&alone) });
     tools.add(folder::ChangeFolder { folder: cwd.clone(), io: io.clone(), work: work.clone(), read: Arc::clone(&read), max: max_instructions, prompt: Arc::clone(&prompt) });
     let look = desktop::tools(io.clone(), cfg.look);
+    if main {
+        for t in threads::ThreadTool::all(io, &db, &read) {
+            tools.add(t);
+        }
+    }
     if code_mode {
         own.extend(look);
         let mut catalog = sources::Catalog::default();
@@ -838,6 +865,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             store.mark_read(&conv)?;
         }
         saver.write(&msgs, &panel.whys, now_ms())?;
+        if !main {
+            store.finish(&conv, "stopped", &report_of(&msgs[first_new..]))?;
+        }
         return Ok(());
     };
     if read.load(Relaxed) {
@@ -845,6 +875,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     // save what happened even when the LLM failed midway
     saver.write(&msgs, &panel.whys, now_ms())?;
+    if !main {
+        store.finish(&conv, if result.is_ok() { "done" } else { "failed" }, &report_of(&msgs[first_new..]))?;
+    }
     let out = result?;
     let end = match out.end {
         EndReason::Done => "done",
@@ -862,6 +895,23 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
                    "usage": {"prompt": out.usage.prompt_tokens, "completion": out.usage.completion_tokens, "total": out.usage.total_tokens}}))
         .await;
     Ok(())
+}
+
+/// What the user typed in the conversation's recent messages (not what Main wrote there).
+fn users_words(store: &Store, conv: &str, limit: usize) -> Vec<String> {
+    let msgs = store.context(conv, limit).unwrap_or_default();
+    let texts = msgs.iter().filter(|m| m.role == "user").filter_map(|m| match &m.content {
+        Some(Content::Text(t)) => Some(t),
+        _ => None,
+    });
+    texts.filter(|t| !t.starts_with(FROM_MAIN) && !t.starts_with("(system)")).map(String::from).collect()
+}
+
+/// The last thing said to the user in these messages: a thread's report.
+fn report_of(msgs: &[Message]) -> String {
+    let replies = msgs.iter().rev().flat_map(|m| m.tool_calls.iter().flatten().rev()).filter(|c| c.function.name == "reply");
+    let mut texts = replies.filter_map(|c| serde_json::from_str::<Value>(&c.function.arguments).ok()?["text"].as_str().map(str::to_owned));
+    texts.next().unwrap_or_default()
 }
 
 /// Counts a later run of the same turn into `into` (its `end` stays).
@@ -954,6 +1004,20 @@ async fn main_inner() -> Result<()> {
             let mut v = folder::load(&p, max).json();
             v["recent"] = Store::open(&db_path(&cfg)?)?.recent_folders(6)?.iter().map(|f| folder::short(f.as_ref())).collect::<Vec<_>>().into();
             print(&v);
+            Ok(())
+        }
+        // Main's threads, newest first; `--reset` (at irori's start): nothing runs yet, so none is working
+        "threads" => {
+            let store = Store::open(&db_path(&cli_config(&args)?)?)?;
+            if args.iter().any(|a| a == "--reset") {
+                store.stop_stale()?;
+            }
+            print(&json!({"threads": store.threads(200)?}));
+            Ok(())
+        }
+        "seen" => {
+            let id = args.get(1).ok_or_else(|| anyhow!("usage: irori-agent seen <id>"))?;
+            Store::open(&db_path(&cli_config(&args)?)?)?.seen(id)?;
             Ok(())
         }
         "delete" => {
