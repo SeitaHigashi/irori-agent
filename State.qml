@@ -6,7 +6,7 @@ import "Tags.js" as Tags
 // The AI panel's state, shared by the element and the panel. A send starts one irori-agent
 // process for the turn (JSON Lines both ways): it streams text, reasoning and tool rows, asks
 // for screenshots (`capture`, taken here so the panel can step out of the picture) and for
-// approvals. Closing the panel does not stop a turn; Esc in the panel does (the process is killed).
+// approvals. Closing the panel does not stop a turn; the Stop button does (the process is killed).
 // Power: nothing runs between turns. The key is read from the Secret Service per send.
 QtObject {
   id: s

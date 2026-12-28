@@ -7,8 +7,9 @@ import Quickshell.Io
 import "Fences.js" as F
 
 // The AI panel: chat, history and settings in one column (design: docs in the irori AI design doc).
-// Keys (input focused): Enter send, Shift+Enter newline, Esc stop / close, Ctrl+N new, Ctrl+O history,
+// Keys (input focused): Enter send, Shift+Enter newline, Ctrl+N new, Ctrl+O history,
 // Ctrl+1 / Ctrl+2 attach the screen / the focused window, Ctrl+Y copy the last answer, Ctrl+Shift+Y copy all, Ctrl+S save as Markdown,
+// Esc is irori's (closes the panel / bottom island; a running turn goes on): it is taken here only for a menu or a card.
 // Ctrl+A auto-approval on/off, Ctrl+P next model (the chip at the bottom lists the switched-on models of all providers).
 // While a tool waits for approval: Enter runs it, Esc declines (several: one card at a time, oldest first).
 // It exists only while open; the conversation lives in State.
@@ -1068,7 +1069,7 @@ Column {
     Small { width: Math.max(0, foot.width - chip.width - foot.btns - 8 - (kh.visible ? kh.implicitWidth + 8 : 0)); elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
       text: root.st?.flash ? root.st.flash : (root.st?.tokens ?? 0) ? root.st.tokens.toLocaleString() + " tokens" : "" }
-    Small { id: kh; visible: chip.width + foot.btns + implicitWidth + 16 <= foot.width; width: implicitWidth; wrapMode: Text.NoWrap; text: (root.st?.busy ?? false) ? (input.text ? "Enter to follow up · Esc to stop" : "Esc to stop") : "Enter send · Esc close" }
+    Small { id: kh; visible: chip.width + foot.btns + implicitWidth + 16 <= foot.width; width: implicitWidth; wrapMode: Text.NoWrap; text: (root.st?.busy ?? false) ? (input.text ? "Enter to follow up · Esc close" : "Esc close") : "Enter send · Esc close" }
   }
 
   Connections {
@@ -1081,17 +1082,10 @@ Column {
   function key(e) {
     const ctrl = e.modifiers & Qt.ControlModifier;
     if (st.approval && (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && !input.text) { st.approve(true); e.accepted = true; return; }
-    if (e.key === Qt.Key_Escape && st.busy && st.tooSoon()) { e.accepted = true; return; }   // a second Esc must not stop the turn
+    if (e.key === Qt.Key_Escape && st.busy && st.tooSoon()) { e.accepted = true; return; }   // a second Esc must not close the panel
     if (e.key === Qt.Key_Escape && folderMenu) { folderMenu = false; e.accepted = true; return; }
     if (e.key === Qt.Key_Escape && profMenu) { profMenu = false; e.accepted = true; return; }
-    if (e.key === Qt.Key_Escape) {
-      e.accepted = true;
-      if (st.approval) st.approve(false);
-      else if (st.busy) st.stop();
-      else if (stage) api.closeSheet();
-      else api.closePanel();
-      return;
-    }
+    if (e.key === Qt.Key_Escape && st.approval) { st.approve(false); e.accepted = true; return; }
     if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && !(e.modifiers & Qt.ShiftModifier)) { sendInput(); e.accepted = true; return; }
     if (!ctrl) return;
     switch (e.key) {
