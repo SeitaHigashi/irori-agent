@@ -153,6 +153,9 @@ struct Request {
     /// The current folder; empty keeps the conversation's (home for a new one).
     #[serde(default)]
     folder: String,
+    /// The Sub Project a new thread is the user's own under; empty: Main.
+    #[serde(default)]
+    project: String,
 }
 
 const USER_AGENT: &str = "irori-agent/0.1";
@@ -634,10 +637,21 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     let mem = Arc::new(Mutex::new(MemoryStore::open(&db)?));
     mem.lock().unwrap().purge_expired(now)?;
-    let scope = vec!["desktop".to_string()];
-    let memories = mem.lock().unwrap().visible(&scope, now)?.len();
-
     store.ensure(&conv, if main { "Main" } else { &req.text }, now)?;
+    if !req.project.is_empty() && store.project(&req.project)?.is_some() {
+        store.set_project(&conv, &req.project)?;
+    }
+    // the project this chat works for (None: Main), and whether it is a chat that hands work out
+    let owner = store.owner(&conv)?;
+    let project = match &owner {
+        Some(id) => store.project(id)?,
+        None => None,
+    };
+    let manager = main || owner.as_deref() == Some(conv.as_str());
+    // Main's memories are everyone's; a project's stay in it
+    let mut scope = vec!["desktop".to_string()];
+    scope.extend(owner.iter().map(|p| format!("project:{p}")));
+    let memories = mem.lock().unwrap().visible(&scope, now)?.len();
     if !main {
         store.set_state(&conv, "working")?;
     }
@@ -653,6 +667,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         // a thread's task is Main's text: what the user asked is in Main's conversation
         if req.text.starts_with(FROM_MAIN) {
             said.extend(users_words(&store, threads::MAIN, cfg.history));
+            if let Some(p) = owner.as_deref().filter(|p| *p != conv) {
+                said.extend(users_words(&store, p, cfg.history));
+            }
         } else if !req.text.starts_with("(system)") {
             said.push(req.text.clone());
         }
@@ -709,9 +726,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         "each" => false,
         _ => !fits,
     };
-    // Main hands work to threads: no commands and no files of its own
-    let with_shell = cfg.shell && !main;
-    let with_files = cfg.files.unwrap_or(cfg.shell) && !main;
+    // Main and projects hand work to threads: no commands and no files of its own
+    let with_shell = cfg.shell && !manager;
+    let with_files = cfg.files.unwrap_or(cfg.shell) && !manager;
     let mut own = {
         let web = Arc::new(Web::with_search(cfg.search(), USER_AGENT)?);
         io.sites.add(cfg.web_allow.iter().cloned());
@@ -719,6 +736,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         let mut typed = store.typed(&conv)?;
         if req.text.starts_with(FROM_MAIN) {
             typed.extend(store.typed(threads::MAIN)?);
+            if let Some(p) = owner.as_deref().filter(|p| *p != conv) {
+                typed.extend(store.typed(p)?);
+            }
         } else if !req.text.starts_with("(system)") {
             typed.push(req.text.clone());
         }
@@ -732,9 +752,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             })
             .collect();
         v.extend(gotoku::memory::tools(MemoryScope {
-            store: mem,
+            store: Arc::clone(&mem),
             visible: scope.clone(),
-            save_to: "desktop".into(),
+            save_to: scope[scope.len() - 1].clone(),
             by: "user".into(),
             tz_offset_h: cfg.tz_offset_h,
             now_ms: now,
@@ -750,9 +770,23 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     };
     let mut sys = system_prompt(cfg, now, memories, code_mode);
     sys.push_str("\n\n");
-    sys.push_str(if main { threads::MAIN_PROMPT } else { threads::THREAD_PROMPT });
-    if main {
-        let (list, from_pc) = threads::overview(&store)?;
+    match &project {
+        _ if main => {
+            sys.push_str(threads::MAIN_PROMPT);
+            sys.push('\n');
+            sys.push_str(threads::MAIN_PROJECTS_PROMPT);
+        }
+        Some(p) if manager => {
+            sys.push_str(&format!("You are the chat of the user's project \"{}\"; this conversation never ends.\n", p.name));
+            sys.push_str(threads::PROJECT_PROMPT);
+        }
+        _ => sys.push_str(threads::THREAD_PROMPT),
+    }
+    if let Some(p) = project.as_ref().filter(|p| !p.instructions.trim().is_empty()) {
+        sys.push_str(&format!("\n\nThe instructions of the project \"{}\":\n{}", p.name, p.instructions.trim()));
+    }
+    if manager {
+        let (list, from_pc) = threads::overview(&store, owner.as_deref())?;
         if from_pc {
             read.store(true, Relaxed);
         }
@@ -769,10 +803,18 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     tools.add(ReplyTool { plan: code_mode, work: work.clone(), alone: Arc::clone(&alone) });
     tools.add(folder::ChangeFolder { folder: cwd.clone(), io: io.clone(), work: work.clone(), read: Arc::clone(&read), max: max_instructions, prompt: Arc::clone(&prompt) });
     let look = desktop::tools(io.clone(), cfg.look);
-    if main {
-        for t in threads::ThreadTool::all(io, &db, &read) {
+    if manager {
+        for t in threads::ThreadTool::all(io, &db, owner.as_deref(), &read) {
             tools.add(t);
         }
+        tools.add(threads::AskProject {
+            llm: make(&cfg.model, false)?,
+            io: io.clone(),
+            db: db.clone(),
+            memories: Arc::clone(&mem),
+            me: conv.clone(),
+            read: Arc::clone(&read),
+        });
     }
     if code_mode {
         own.extend(look);
@@ -1086,7 +1128,35 @@ async fn main_inner() -> Result<()> {
             if args.iter().any(|a| a == "--reset") {
                 store.stop_stale()?;
             }
-            print(&json!({"threads": store.threads(200)?}));
+            let mut projects = store.projects()?;
+            projects.iter_mut().for_each(|p| p.folder = folder::short(p.folder.as_ref()));
+            print(&json!({"threads": store.threads(200)?, "projects": projects}));
+            Ok(())
+        }
+        // irori-agent project <id>: its memories. project-save '{"id"?, "name", "folder", "instructions"}'; archive <id>
+        "project" => {
+            let id = args.get(1).ok_or_else(|| anyhow!("usage: irori-agent project <id>"))?;
+            let db = db_path(&cli_config(&args)?)?;
+            Store::open(&db)?;
+            let memories = MemoryStore::open(&db)?.visible(&[format!("project:{id}")], now_ms())?;
+            print(&json!({"id": id, "memories": memories.iter().map(|m| m.content.as_str()).collect::<Vec<_>>()}));
+            Ok(())
+        }
+        "project-save" => {
+            let v: Value = serde_json::from_str(args.get(1).ok_or_else(|| anyhow!("usage: irori-agent project-save <json>"))?)?;
+            let name = v["name"].as_str().unwrap_or("").trim();
+            if name.is_empty() {
+                bail!("a project needs a name");
+            }
+            let id = v["id"].as_str().filter(|i| !i.is_empty()).map_or_else(|| threads::new_id("p-"), str::to_owned);
+            let folder = v["folder"].as_str().map(str::trim).filter(|f| !f.is_empty()).unwrap_or("~");
+            Store::open(&db_path(&cli_config(&args)?)?)?.save_project(&id, name, folder, v["instructions"].as_str().unwrap_or(""), now_ms())?;
+            print(&json!({"id": id}));
+            Ok(())
+        }
+        "archive" => {
+            let id = args.get(1).ok_or_else(|| anyhow!("usage: irori-agent archive <id>"))?;
+            Store::open(&db_path(&cli_config(&args)?)?)?.archive_project(id)?;
             Ok(())
         }
         "seen" => {

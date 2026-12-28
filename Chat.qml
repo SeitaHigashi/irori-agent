@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// One conversation: Main, or a thread. A send starts one irori-agent process for the turn (JSON Lines both
+// One conversation: Main, a Sub Project's chat, or a thread. A send starts one irori-agent process for the turn (JSON Lines both
 // ways): it streams text, reasoning and tool rows, asks for screenshots (`capture`, taken by State so the
 // panel can step out of the picture) and for approvals. Closing the panel does not stop a turn; the Stop
 // button does (the process is killed). Power: nothing runs between turns. The key is read from the Secret
@@ -11,10 +11,13 @@ QtObject {
   id: c
   required property var s
   property bool isMain: false
+  property bool isProject: false     // a Sub Project's chat
+  readonly property bool manager: isMain || isProject   // hands work to threads
+  property string projectId: ""      // the Sub Project it works for (its own id for a project's chat); "": Main
   property string conversation: ""
   property string name: ""           // a thread's title ("" for a new one: the first words stand in)
   // in front of the user: it types replies out and marks nothing as unread
-  readonly property bool shown: s.panelOpen && (isMain || s.current === c)
+  readonly property bool shown: s.panelOpen && (isMain || s.current === c || s.project === c)
 
   // Conversation as the panel draws it: {kind: user|assistant|reasoning|tool|plan|error|note, text, name, args, ok, result, id, steps}
   property var items: []
@@ -150,7 +153,12 @@ QtObject {
       onStreamFinished: {
         let j = null;
         try { j = JSON.parse(text); } catch (x) {}
-        if (!j?.items || c.busy) return;
+        if (!j?.items) return;
+        // a turn that started before the records were read: they go above what it has so far
+        if (c.busy) {
+          if (!c.loaded && c.streamAt < 0 && c.thinkAt < 0 && c.planAt < 0) { c.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done")).map(c.tagged).concat(c.items); c.loaded = true; }
+          return;
+        }
         c.flushReveal(); c.revealAt = -1; c.revealFull = ""; c.planAt = -1;
         c.folder = j.folder ?? "~"; c.folderFiles = []; c.folderSkipped = [];
         c.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done")).map(c.tagged);
@@ -195,7 +203,7 @@ QtObject {
     // "(system) …" wakes Main for a finished thread; "[from Main] …" is Main's task to a thread
     const fromMain = text.startsWith("[from Main] ");
     if (!text.startsWith("(system)") && !command) push({ kind: "user", text: fromMain ? text.slice(12) : text, from: fromMain ? "Main" : "", images: attachments.length });
-    pending = { conversation: conversation, text: text, folder: folder,
+    pending = { conversation: conversation, text: text, folder: folder, project: projectId,
       attachments: command ? [] : attachments.map(a => ({ path: a.path, mime: "image/jpeg" })) };
     if (!command) attachments = [];
     flushReveal();
@@ -338,8 +346,10 @@ QtObject {
     if (["step", "reasoning", "text"].includes(e.ev) || (e.ev === "tool" && !e.in)) idle = false;
     switch (e.ev) {
     case "start": conversation = e.conversation; break;
-    case "start_thread": s.startThread(e); break;
-    case "message_thread": s.messageThread(e.id, e.text); break;
+    case "start_thread": s.startThread(e, c); break;
+    case "project": s.loadThreads(); break;           // create_project
+    case "consulted": s.consulted(e); break;          // ask_project, shown in the asked chat too
+    case "message_thread": s.messageThread(e.id, e.text, e.project); break;
     case "folder":      // at the start of a turn, and after change_folder
       takeFolder(e);
       if (e.note) push({ kind: "note", text: e.note });
@@ -524,6 +534,7 @@ QtObject {
       case "plan": for (const st of it.steps ?? []) out.push("- [" + (st.status === "done" ? "x" : " ") + "] " + st.text); break;
       case "error": case "note": out.push("", "> " + it.text); break;
       case "report": out.push("", "**Progress · step " + it.step + "**"); break;
+      case "asked": out.push("", "> Asked by " + it.from + ": " + it.question, "> " + it.answer); break;
       case "compacted": out.push("", "> Compacted. Summary:", "", it.text); break;
       }
     }

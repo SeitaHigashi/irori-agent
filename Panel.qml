@@ -12,20 +12,24 @@ import "Fences.js" as F
 // Esc is irori's (closes the panel / bottom island; a running turn goes on): it is taken here only for a menu or a card.
 // Ctrl+A auto-approval on/off, Ctrl+P next model (the chip at the bottom lists the switched-on models of all providers).
 // While a tool waits for approval: Enter runs it, Esc declines (several: one card at a time, oldest first).
-// It exists only while open; the conversations live in State. It draws Main or the opened thread (`pane`).
+// It exists only while open; the conversations live in State. It draws Main, a project's chat or the opened thread (`pane`).
 Column {
   id: root
   required property var api
   readonly property var st: api.state
-  property string pane: ""         // "" the panel: Main or the opened thread; "main" / "thread": one side of the bottom island
-  readonly property var c: pane === "main" ? st?.main : pane === "thread" ? st?.current : st?.current ?? st?.main
+  property string pane: ""         // "" the panel: the opened thread, else the opened chat; "main" / "thread": one side of the bottom island
+  readonly property var c: pane === "main" ? st?.project ?? st?.main : pane === "thread" ? st?.current : st?.current ?? st?.project ?? st?.main
   readonly property bool isMain: c?.isMain ?? true
+  readonly property bool manager: c?.manager ?? true   // Main or a project's chat
+  readonly property string projectName: st?.projects.find(p => p.id === c?.projectId)?.name ?? ""
+  function back() { if (c.isProject || !c.projectId) st.openMain(); else st.openProject(c.projectId); }
   property bool ready: false
   onCChanged: if (ready && c) enter()
   function enter() {
     openTools = ({}); openGroups = ({}); folderMenu = false;
     input.text = c.draft; input.cursorPosition = input.length;
     st.seen(c);
+    view = st.draftProject && !stage ? "project" : "chat";
     if (!isMain) c.loadFolder(c.folder);
     flick.latest();
   }
@@ -33,7 +37,7 @@ Column {
   function ink(a) { return t.ink ? t.ink(a) : Qt.rgba(0, 0, 0, a); }
   readonly property color card: t.card ?? "white"
   readonly property color warn: t.danger ?? "#B03A2E"
-  property string view: "chat"     // chat | history
+  property string view: "chat"     // chat | history | project
   property bool profMenu: false    // the model list above the bottom row
   property bool folderMenu: false  // recent folders and the instruction files, above the folder chip
   // Chat text size: one of irori's type-scale steps (Settings > Appearance > text size); notes and tool
@@ -125,13 +129,15 @@ Column {
   // Consecutive tool rows become one {kind: "tools", rows} block (design doc: grouped tool calls);
   // run_code's own calls (sub) stay in it, drawn under run_code
   function parsed(s) { try { return JSON.parse(s) ?? {}; } catch (x) { return {}; } }
-  function threadOf(it) { return it.kind === "tool" && it.name === "start_thread" ? parsed(it.result).id ?? "" : ""; }
+  function threadOf(it) { return it.kind === "tool" && (it.name === "start_thread" || it.name === "assign_project") ? parsed(it.result).id ?? "" : ""; }
   function grouped(items) {
     const out = [];
     for (const it of items) {
       const last = out[out.length - 1];
       const thread = threadOf(it);
-      if (thread) out.push({ kind: "thread", uid: it.uid, id: thread, title: parsed(it.args).title ?? "" });
+      const asked = it.kind === "tool" && it.name === "ask_project" ? parsed(it.result) : null;
+      if (thread) out.push({ kind: "thread", uid: it.uid, id: thread, title: parsed(it.args).title ?? parsed(it.result).name ?? "" });
+      else if (asked?.answer !== undefined) out.push({ kind: "asked", uid: it.uid, from: "", to: asked.project, id: asked.id, question: asked.question, answer: asked.answer });
       else if (it.kind !== "tool") out.push(it);
       else if (last?.kind === "tools") last.rows.push(it);
       else out.push({ kind: "tools", uid: "g" + it.uid, rows: [it] });
@@ -194,18 +200,20 @@ Column {
   Row {
     width: parent.width
     spacing: 6
-    IconBtn { id: back; visible: root.view === "chat" && !root.isMain; code: root.pane === "thread" ? 0xF0156 : 0xF0141; tip: "Back to Main"; onClicked: root.st.openMain() }   // close / chevron-left
+    IconBtn { id: back; visible: root.view === "chat" && !root.isMain || root.view === "project"; code: root.pane === "thread" ? 0xF0156 : 0xF0141; tip: "Back"; onClicked: { if (root.view !== "project") return root.back(); root.st.draftProject = false; root.view = "chat"; } }   // close / chevron-left
     Text {
-      width: parent.width - (back.visible ? 32 : 0) - ((canExport ? 5 : 3) - (root.stage ? 1 : 0)) * 32
+      width: parent.width - (back.visible ? 32 : 0) - ((canExport ? 5 : 3) - (root.stage ? 1 : 0) + (info.visible ? 1 : 0)) * 32
       readonly property bool canExport: root.view === "chat" && (root.c?.items.length ?? 0) > 0
       anchors.verticalCenter: parent.verticalCenter
       elide: Text.ElideRight
       textFormat: Text.PlainText
       font.family: root.t.font; font.pixelSize: root.t.textMd; font.weight: Font.DemiBold
       color: root.t.fg
-      text: root.view === "history" ? "Threads" : root.isMain ? (root.stage ? "Main" : "Main ▾") : root.c?.title() ?? ""
-      MouseArea { anchors.fill: parent; enabled: !root.stage && root.isMain; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: root.toggleView("history") }   // allow-raw: title opens the tree
+      text: root.view === "history" ? "Threads" : root.view === "project" ? (root.st?.draftProject ? "New project" : root.projectName)
+        : (root.c?.title() ?? "") + (root.manager && !root.stage ? " ▾" : "")
+      MouseArea { anchors.fill: parent; enabled: !root.stage && root.manager; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: root.toggleView("history") }   // allow-raw: title opens the tree
     }
+    IconBtn { id: info; visible: !root.stage && root.view !== "history" && (root.c?.isProject ?? false); code: 0xF02FD; on: root.view === "project"; tip: "Folder, instructions, memory"; onClicked: root.toggleView("project") }   // information
     IconBtn { visible: root.view === "chat" && (root.c?.items.length ?? 0) > 0; code: 0xF018F; tip: "Copy all as Markdown (Ctrl+Shift+Y)"; onClicked: root.c.copyAll() }   // content-copy
     IconBtn { visible: root.view === "chat" && (root.c?.items.length ?? 0) > 0; code: 0xF0193; tip: "Save as Markdown (Ctrl+S)"; onClicked: root.c.saveAll() }           // content-save
     IconBtn { code: 0xF0415; tip: "New thread (Ctrl+N)"; onClicked: { root.st.newThread(); root.view = "chat"; } }  // plus
@@ -221,11 +229,12 @@ Column {
   // Main: how the threads stand (a click opens the tree)
   Row {
     id: chips
-    readonly property var states: (root.st?.threads ?? []).map(t => root.st.stateOf(t.id))
+    readonly property var mine: (root.st?.threads ?? []).filter(t => (t.project ?? "") === (root.c?.projectId ?? ""))
+    readonly property var states: mine.map(t => root.st.stateOf(t.id))
     readonly property int working: states.filter(x => x === "Working" || x === "Queued").length
     readonly property int asking: root.st?.waiting ?? 0
-    readonly property int fresh: (root.st?.threads ?? []).filter(t => t.unread).length
-    visible: root.view === "chat" && root.isMain && !root.stage && (working > 0 || asking > 0 || fresh > 0)
+    readonly property int fresh: mine.filter(t => t.unread).length
+    visible: root.view === "chat" && root.manager && !root.stage && (working > 0 || asking > 0 || fresh > 0)
     spacing: 6
     Repeater {
       model: [chips.working ? chips.working + " working" : "", chips.asking ? chips.asking + " waiting for you" : "", chips.fresh ? chips.fresh + " new result" + (chips.fresh > 1 ? "s" : "") : ""].filter(x => x)
@@ -300,7 +309,7 @@ Column {
         Text { anchors.horizontalCenter: parent.horizontalCenter; text: "What can I help with?"
           font.family: root.t.font; font.pixelSize: root.t.textLg; font.weight: Font.DemiBold; color: root.t.fg }
         Small { horizontalAlignment: Text.AlignHCenter
-          text: (root.isMain ? "Longer work runs in threads. " : "") + ((root.st?.look ?? true) ? "For questions about the screen, the AI looks when it needs to." : "The AI does not look at the screen (turn on in Settings).") }
+          text: (root.manager ? "Longer work runs in threads. " : "") + ((root.st?.look ?? true) ? "For questions about the screen, the AI looks when it needs to." : "The AI does not look at the screen (turn on in Settings).") }
       }
 
       Repeater {
@@ -317,7 +326,7 @@ Column {
             id: content
             width: parent.width
             sourceComponent: !row.it ? null : row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
-              : row.it.kind === "thread" ? threadC : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : row.it.kind === "compacted" ? compactedC : noteC
+              : row.it.kind === "thread" ? threadC : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : row.it.kind === "asked" ? askedC : row.it.kind === "compacted" ? compactedC : noteC
             property var it: row.it
           }
         }
@@ -366,7 +375,7 @@ Column {
       width: parent?.width ?? 0
       height: ub.y + ub.height
       Text { id: by; anchors.right: parent.right; visible: !!uc.it.from
-        text: "from " + (uc.it.from ?? ""); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
+        text: "from " + (!root.manager && root.projectName ? root.projectName : uc.it.from ?? ""); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
       Rectangle {
         id: ub
         y: by.visible ? by.implicitHeight + 2 : 0
@@ -389,7 +398,7 @@ Column {
       id: tcard
       readonly property var it: parent?.it ?? ({})
       readonly property var chat: root.st?.chats.find(x => x.conversation === it.id) ?? null
-      readonly property var record: root.st?.threads.find(x => x.id === it.id) ?? null
+      readonly property var record: root.st?.threads.find(x => x.id === it.id) ?? root.st?.projects.find(x => x.id === it.id) ?? null
       readonly property string state_: root.st ? root.st.stateOf(it.id) : ""
       readonly property bool gone: !chat && !record
       readonly property var ask: chat?.approval ?? null
@@ -421,7 +430,7 @@ Column {
           readonly property bool quick: !!tcard.ask && !tcard.ask.file && !tcard.ask.shell?.apply && !(tcard.ask.shell?.writes?.length)
           Btn { visible: parent.quick; height: 26; primary: true; label: tcard.ask?.web ? "Open page" : "Allow"; onClicked: tcard.chat.approve(true) }
           Btn { visible: !!tcard.ask; height: 26; label: "Cancel"; onClicked: tcard.chat.approve(false) }
-          Btn { height: 26; label: "Open thread"; onClicked: root.st.openThread(tcard.it.id) }
+          Btn { height: 26; label: root.st.projects.some(p => p.id === tcard.it.id) ? "Open project" : "Open thread"; onClicked: root.st.openThread(tcard.it.id) }
           Btn { visible: tcard.state_ === "Working" || tcard.state_ === "Queued"; height: 26; label: "Stop"; onClicked: tcard.chat.stop() }
         }
       }
@@ -857,6 +866,28 @@ Column {
     }
   }
   Component {
+    id: askedC   // a question between two chats, drawn in both
+    Rectangle {
+      id: qc
+      readonly property var it: parent?.it ?? ({})
+      width: parent?.width ?? 0
+      height: qcol.implicitHeight + 16
+      radius: 10
+      color: root.ink(0.035)
+      border.color: root.ink(0.06)
+      Column {
+        id: qcol
+        x: 12; y: 8; width: parent.width - 24
+        spacing: 6
+        Small { width: qcol.width; font.pixelSize: root.small; font.weight: Font.DemiBold; text: qc.it.from ? "Asked by " + qc.it.from : "Asked " + (qc.it.to ?? "") }
+        Small { width: qcol.width; color: root.t.fg; text: qc.it.question ?? "" }
+        Small { width: qcol.width; text: qc.it.answer ?? "" }
+        Btn { visible: !qc.it.from; height: 26; label: "Open " + (qc.it.to ?? "")
+          onClicked: qc.it.id === "main" ? root.st.openMain() : root.st.openProject(qc.it.id) }
+      }
+    }
+  }
+  Component {
     id: noteC
     Text {
       readonly property var it: parent?.it ?? ({})
@@ -1063,7 +1094,7 @@ Column {
         font.family: root.t.font; font.pixelSize: root.body; color: root.t.fg
         selectByMouse: true
         onTextChanged: if (root.st) root.c.draft = text   // kept when the panel closes or moves to the bottom island
-        Text { visible: !input.text && !input.preeditText; text: root.isMain ? "Ask Main…" : (root.c?.items.length ?? 0) ? "Follow up…" : "Ask anything"
+        Text { visible: !input.text && !input.preeditText; text: root.isMain ? "Ask Main…" : root.manager ? "Ask, or hand out work in " + root.projectName : (root.c?.items.length ?? 0) ? "Follow up…" : "Ask anything"
           font: input.font; color: root.t.fgDim }
         Keys.onPressed: e => root.key(e)
       }
@@ -1215,5 +1246,13 @@ Column {
     width: parent.width
     height: 520
     onPicked: { root.view = "chat"; input.forceActiveFocus(); }
+    onNewProject: root.view = "project"
+  }
+  ProjectInfo {
+    visible: root.view === "project"
+    api: root.api
+    width: parent.width
+    height: 520
+    onDone: root.view = "chat"
   }
 }

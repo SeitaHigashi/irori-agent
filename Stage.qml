@@ -1,7 +1,7 @@
 import QtQuick
 
-// The chat in irori's bottom island (a `sheet` part): the tree on the left, Main in the middle, the opened
-// thread on the right (a narrow island shows one of the two). Conversations and unsent questions live in
+// The chat in irori's bottom island (a `sheet` part): the tree on the left, Main or the opened project in
+// the middle, the opened thread (or the project's own page) on the right (a narrow island shows one of the two). Conversations and unsent questions live in
 // State, so moving here from the panel loses nothing.
 Item {
   id: root
@@ -20,7 +20,8 @@ Item {
     height: root.height - 28
   }
   readonly property real from: tree.visible ? tree.x + tree.width + 24 : 20
-  readonly property bool split: root.width - from >= 900 && !!st?.current
+  readonly property bool info: !st?.current && (!!st?.project || !!st?.draftProject)
+  readonly property bool split: root.width - from >= 900 && (!!st?.current || info)
   readonly property real column: split ? (root.width - from - 44) / 2 : Math.min(760, root.width - from - 20)
 
   component Pane: Flickable {   // the settings can be taller than the half size
@@ -44,9 +45,18 @@ Item {
     x: root.split ? root.from : root.from + Math.max(0, (root.width - root.from - 20 - width) / 2)
   }
   Loader {
-    active: root.split
+    active: root.split && !root.info
     visible: active
     x: root.from + root.column + 24
     sourceComponent: Pane { panel: "thread" }
+  }
+  Loader {
+    active: root.split && root.info
+    visible: active
+    x: root.from + root.column + 24
+    y: 8
+    width: root.column
+    height: root.height - 28
+    sourceComponent: ProjectInfo { api: root.api }
   }
 }

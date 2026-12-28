@@ -24,6 +24,11 @@ and is never taken as the user's words by the judge. Chats from earlier versions
 model's window: everything but the last 4 exchanges is summarized (gotoku's `compact`). The messages stay on screen under a
 divider; the model is sent the summary instead.
 
+**Sub Projects.** A project is a chat like Main with its own threads, folder, instructions and memories (Main's memories are
+used there too). Make one with "+ New" in the tree, or ask Main. Main hands work to a project (`assign_project`); any of
+these chats can ask another what it knows (`ask_project`): one model call without tools over that chat's talk, memories and
+thread reports, shown as a card in both. Archiving a project hides it and its threads; nothing is deleted.
+
 ## How a turn runs
 
 The panel starts `irori-agent turn` and writes the request (question, conversation id, settings, key) as
@@ -31,6 +36,8 @@ one JSON line on stdin. The agent streams JSON Lines events back on stdout:
 
 | Event | Meaning |
 |---|---|
+| `project` | `create_project` made one |
+| `consulted` | `ask_project` asked chat `id`: `from`, `question`, `answer` |
 | `compacting` / `compacted` | a compaction started / is done (`summary`, `before`, `after` tokens; none of them: nothing to compact) |
 | `start` | conversation id |
 | `start_thread` / `message_thread` | Main only: the panel runs the new thread (`id`, `title`, `task`, `folder`, `then`) / passes `text` on |

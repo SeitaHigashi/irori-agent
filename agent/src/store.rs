@@ -26,6 +26,20 @@ pub struct Thread {
     pub state: String,
     pub report: String,
     pub unread: bool,
+    /// The Sub Project it belongs to; None: Main's own.
+    pub project: Option<String>,
+}
+
+/// A Sub Project. Its chat is the conversation with the same id; `state`, `report` and `unread` are that chat's.
+#[derive(Debug, serde::Serialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub instructions: String,
+    pub folder: String,
+    pub state: String,
+    pub report: String,
+    pub unread: bool,
 }
 
 pub struct Store {
@@ -81,6 +95,20 @@ impl Store {
                  before_tokens INTEGER NOT NULL,
                  after_tokens INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS projects (
+                 id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                 name TEXT NOT NULL,
+                 instructions TEXT NOT NULL,
+                 archived INTEGER NOT NULL DEFAULT 0
+             );
+             -- questions another chat asked this one (ask_project), drawn in the asked chat
+             CREATE TABLE IF NOT EXISTS consults (
+                 conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                 at INTEGER NOT NULL,
+                 asker TEXT NOT NULL,
+                 question TEXT NOT NULL,
+                 answer TEXT NOT NULL
+             );
              PRAGMA foreign_keys = ON;",
         )?;
         // added later: why a tool call ran, on its result's row (the model never sees it)
@@ -91,6 +119,7 @@ impl Store {
         let _ = conn.execute("ALTER TABLE conversations ADD COLUMN state TEXT", []);
         let _ = conn.execute("ALTER TABLE conversations ADD COLUMN report TEXT", []);
         let _ = conn.execute("ALTER TABLE conversations ADD COLUMN unread INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE conversations ADD COLUMN project TEXT", []);
         Ok(Self { conn })
     }
 
@@ -126,23 +155,85 @@ impl Store {
         Ok(())
     }
 
-    /// The conversations other than Main, newest first.
+    /// Every thread, newest first (not Main, not project chats, not an archived project's).
     pub fn threads(&self, limit: usize) -> Result<Vec<Thread>> {
-        self.select_threads("id != ?1 ORDER BY updated_at DESC LIMIT ?2", params![MAIN, limit as i64])
+        self.select_threads(
+            "id != ?1 AND id NOT IN (SELECT id FROM projects) AND COALESCE(project, '') NOT IN (SELECT id FROM projects WHERE archived)
+             ORDER BY updated_at DESC LIMIT ?2",
+            params![MAIN, limit as i64],
+        )
+    }
+
+    /// The threads of one manager (None: Main), newest first.
+    pub fn threads_of(&self, project: Option<&str>, limit: usize) -> Result<Vec<Thread>> {
+        self.select_threads(
+            "id != ?1 AND id NOT IN (SELECT id FROM projects) AND project IS ?2 ORDER BY updated_at DESC LIMIT ?3",
+            params![MAIN, project, limit as i64],
+        )
     }
 
     pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
-        Ok(self.select_threads("id != ?1 AND id = ?2", params![MAIN, id])?.pop())
+        Ok(self.select_threads("id != ?1 AND id = ?2 AND id NOT IN (SELECT id FROM projects)", params![MAIN, id])?.pop())
     }
 
     fn select_threads(&self, filter: &str, p: impl rusqlite::Params) -> Result<Vec<Thread>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT id, title, updated_at, COALESCE(state, 'done'), COALESCE(report, ''), unread FROM conversations WHERE {filter}"
+            "SELECT id, title, updated_at, COALESCE(state, 'done'), COALESCE(report, ''), unread, project FROM conversations WHERE {filter}"
         ))?;
         let rows = st.query_map(p, |r| {
-            Ok(Thread { id: r.get(0)?, title: r.get(1)?, updated_at: r.get(2)?, state: r.get(3)?, report: r.get(4)?, unread: r.get(5)? })
+            Ok(Thread { id: r.get(0)?, title: r.get(1)?, updated_at: r.get(2)?, state: r.get(3)?, report: r.get(4)?, unread: r.get(5)?, project: r.get(6)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Creates or edits a Sub Project.
+    pub fn save_project(&self, id: &str, name: &str, folder: &str, instructions: &str, now_ms: i64) -> Result<()> {
+        self.ensure(id, name, now_ms)?;
+        self.conn.execute("UPDATE conversations SET title = ?2, cwd = ?3 WHERE id = ?1", params![id, name, folder])?;
+        self.conn.execute(
+            "INSERT INTO projects (id, name, instructions) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET name = ?2, instructions = ?3",
+            params![id, name, instructions],
+        )?;
+        Ok(())
+    }
+
+    /// Hides a project and its threads; nothing is deleted.
+    pub fn archive_project(&self, id: &str) -> Result<()> {
+        self.conn.execute("UPDATE projects SET archived = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let mut st = self.conn.prepare(
+            "SELECT p.id, p.name, p.instructions, COALESCE(c.cwd, '~'), COALESCE(c.state, 'done'), COALESCE(c.report, ''), c.unread
+             FROM projects p JOIN conversations c ON c.id = p.id WHERE NOT p.archived ORDER BY p.name",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(Project { id: r.get(0)?, name: r.get(1)?, instructions: r.get(2)?, folder: r.get(3)?, state: r.get(4)?, report: r.get(5)?, unread: r.get(6)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn project(&self, id: &str) -> Result<Option<Project>> {
+        Ok(self.projects()?.into_iter().find(|p| p.id == id))
+    }
+
+    /// Puts a thread under a project.
+    pub fn set_project(&self, id: &str, project: &str) -> Result<()> {
+        self.conn.execute("UPDATE conversations SET project = ?2 WHERE id = ?1", params![id, project])?;
+        Ok(())
+    }
+
+    /// The project a conversation works for: itself for a project's chat, None for Main and its threads.
+    pub fn owner(&self, id: &str) -> Result<Option<String>> {
+        let q = "SELECT COALESCE((SELECT id FROM projects WHERE id = ?1), (SELECT project FROM conversations WHERE id = ?1))";
+        Ok(self.conn.query_row(q, params![id], |r| r.get(0))?)
+    }
+
+    pub fn add_consult(&self, id: &str, asker: &str, question: &str, answer: &str) -> Result<()> {
+        let at = self.next_seq(id)?;
+        self.conn.execute("INSERT INTO consults (conversation, at, asker, question, answer) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, at, asker, question, answer])?;
+        Ok(())
     }
 
     pub fn set_folder(&self, id: &str, path: &str) -> Result<()> {
@@ -303,16 +394,22 @@ impl Store {
 
     /// The conversation as the panel draws it, each tool row with why it ran.
     pub fn show(&self, id: &str) -> Result<Vec<Value>> {
-        // the dividers split the history where each compaction happened (always between turns)
+        // dividers and consultations sit between turns: split the history at each
         let mut st = self.conn.prepare("SELECT at, summary, before_tokens, after_tokens FROM summaries WHERE conversation = ?1 ORDER BY rowid")?;
-        let cuts = st.query_map(params![id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?
+        let mut cuts = st
+            .query_map(params![id], |r| Ok((r.get::<_, i64>(0)?, json!({"kind": "compacted", "text": r.get::<_, String>(1)?, "before": r.get::<_, i64>(2)?, "after": r.get::<_, i64>(3)?}))))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut st = self.conn.prepare("SELECT at, asker, question, answer FROM consults WHERE conversation = ?1 ORDER BY rowid")?;
+        for row in st.query_map(params![id], |r| Ok((r.get::<_, i64>(0)?, json!({"kind": "asked", "from": r.get::<_, String>(1)?, "question": r.get::<_, String>(2)?, "answer": r.get::<_, String>(3)?}))))? {
+            cuts.push(row?);
+        }
+        cuts.sort_by_key(|c| c.0);
         let mut rest = self.numbered(id)?;
         let mut out = Vec::new();
-        for (at, summary, before, after) in cuts {
+        for (at, row) in cuts {
             let later = rest.split_off(rest.partition_point(|(seq, _)| *seq < at));
             out.extend(display(&rest.into_iter().map(|(_, m)| m).collect::<Vec<_>>()));
-            out.push(json!({"kind": "compacted", "text": summary, "before": before, "after": after}));
+            out.push(row);
             rest = later;
         }
         out.extend(display(&rest.into_iter().map(|(_, m)| m).collect::<Vec<_>>()));
@@ -343,8 +440,8 @@ impl Store {
 
     /// Deletes conversations not touched since `before_ms`; returns how many.
     pub fn prune(&self, before_ms: i64) -> Result<usize> {
-        self.conn.execute("DELETE FROM messages WHERE conversation IN (SELECT id FROM conversations WHERE updated_at < ?1 AND id != ?2)", params![before_ms, MAIN])?;
-        Ok(self.conn.execute("DELETE FROM conversations WHERE updated_at < ?1 AND id != ?2", params![before_ms, MAIN])?)
+        self.conn.execute("DELETE FROM messages WHERE conversation IN (SELECT id FROM conversations WHERE updated_at < ?1 AND id != ?2 AND id NOT IN (SELECT id FROM projects))", params![before_ms, MAIN])?;
+        Ok(self.conn.execute("DELETE FROM conversations WHERE updated_at < ?1 AND id != ?2 AND id NOT IN (SELECT id FROM projects)", params![before_ms, MAIN])?)
     }
 }
 
@@ -731,5 +828,25 @@ mod tests {
         assert_eq!(rows[0]["text"], "one");
         assert_eq!(rows.last().unwrap()["kind"], "compacted");
         assert_eq!(s.typed("c").unwrap(), ["one", "two", "four"]);
+    }
+
+    #[test]
+    fn a_project_keeps_its_threads_apart_and_archiving_hides_them() {
+        let s = Store::open(":memory:").unwrap();
+        s.save_project("p-1", "irori", "~/src/irori", "be brief", 0).unwrap();
+        s.ensure("t1", "in project", 0).unwrap();
+        s.set_project("t1", "p-1").unwrap();
+        s.ensure("t2", "main's", 0).unwrap();
+        assert_eq!(s.threads(9).unwrap().len(), 2);
+        assert_eq!(s.threads_of(Some("p-1"), 9).unwrap()[0].id, "t1");
+        assert_eq!(s.threads_of(None, 9).unwrap()[0].id, "t2");
+        assert!(s.thread("p-1").unwrap().is_none());
+        assert_eq!((s.owner("p-1").unwrap(), s.owner("t1").unwrap(), s.owner("t2").unwrap()), (Some("p-1".into()), Some("p-1".into()), None));
+        s.add_consult("p-1", "Main", "can you?", "yes").unwrap();
+        assert_eq!(s.show("p-1").unwrap()[0]["kind"], "asked");
+        assert_eq!(s.prune(10).unwrap(), 2);
+        assert_eq!(s.projects().unwrap().len(), 1);
+        s.archive_project("p-1").unwrap();
+        assert!(s.projects().unwrap().is_empty());
     }
 }
