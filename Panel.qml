@@ -317,7 +317,7 @@ Column {
             id: content
             width: parent.width
             sourceComponent: !row.it ? null : row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
-              : row.it.kind === "thread" ? threadC : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : noteC
+              : row.it.kind === "thread" ? threadC : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : row.it.kind === "compacted" ? compactedC : noteC
             property var it: row.it
           }
         }
@@ -835,6 +835,28 @@ Column {
     }
   }
   Component {
+    id: compactedC   // where the old part was summarized: the messages above stay on screen
+    Column {
+      id: cc
+      readonly property var it: parent?.it ?? ({})
+      readonly property bool open: root.openTools[it.uid] === true
+      onHeightChanged: if (open && flick.anchor === it.uid) flick.show(parent?.parent?.y ?? 0, height)
+      function k(n) { return n >= 1000 ? Math.round(n / 1000) + "K" : String(n); }
+      width: parent?.width ?? 0
+      spacing: 6
+      Item {
+        width: parent.width; height: head.implicitHeight
+        Text { id: head; width: parent.width; elide: Text.ElideRight
+          textFormat: Text.PlainText; text: "Compacted · " + cc.k(cc.it.before ?? 0) + " to " + cc.k(cc.it.after ?? 0) + " tokens · " + (cc.open ? "Hide summary" : "Show summary")
+          font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.accent }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(cc.it.uid) }   // allow-raw: divider toggle
+      }
+      Rectangle { width: parent.width; height: 1; color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.25) }
+      Text { visible: cc.open; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: cc.it.text ?? ""
+        font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
+    }
+  }
+  Component {
     id: noteC
     Text {
       readonly property var it: parent?.it ?? ({})
@@ -1153,7 +1175,8 @@ Column {
     }
     Small { width: Math.max(0, foot.width - chip.width - foot.btns - 8 - (kh.visible ? kh.implicitWidth + 8 : 0)); elide: Text.ElideRight; wrapMode: Text.NoWrap
       anchors.verticalCenter: parent.verticalCenter
-      text: root.st?.flash ? root.st.flash : (root.c?.tokens ?? 0) ? root.c.tokens.toLocaleString() + " tokens" : "" }
+      text: root.st?.flash ? root.st.flash : !(root.c?.ctxUsed ?? 0) ? "" : "Context " + Math.round(root.c.ctxUsed / 1000) + "K"
+        + (root.c.ctxWindow ? " of " + Math.round(root.c.ctxWindow / 1000) + "K" : "") }
     Small { id: kh; visible: chip.width + foot.btns + implicitWidth + 16 <= foot.width; width: implicitWidth; wrapMode: Text.NoWrap; text: (root.c?.busy ?? false) ? (input.text ? "Enter to follow up · Esc close" : "Esc close") : "Enter send · Esc close" }
   }
 
