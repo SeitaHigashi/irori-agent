@@ -123,12 +123,13 @@ QtObject {
   // provider's new typed tags, in the same save: of three saves in a row, irori loses the second.
   function retag(id, next, tags) {
     if (id === next && !tags) return;
-    const inChat = active.provider === editing.name && active.id === id;
+    const prov = editing.name;   // `editing` follows the chat's model, which the save below changes
+    const inChat = active.provider === prov && active.id === id;
     const steps = effortSteps(next);
-    patchProvider(editing.name, p => ({ tags: tags ?? p.tags ?? [], models: (p.models ?? []).map(m => m.id !== id || id === next ? m
+    patchProvider(prov, p => ({ tags: tags ?? p.tags ?? [], models: (p.models ?? []).map(m => m.id !== id || id === next ? m
       : { id: next, effort: steps.includes(m.effort) ? m.effort : firstEffort(next) }) }));
-    if (inChat && id !== next) useModel(editing.name, next);
-    if (reviewRef?.provider === editing.name && reviewRef.id === id && id !== next) setReview({ id: next });   // the reviewer stays picked
+    if (inChat && id !== next) useModel(prov, next);
+    if (reviewRef?.provider === prov && reviewRef.id === id && id !== next) setReview({ id: next });   // the reviewer stays picked
   }
   // Model lists fetched with "Fetch list" (GET /models), per provider name; a cache, not a setting.
   property var catalogs: ({})
