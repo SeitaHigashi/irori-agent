@@ -1380,12 +1380,12 @@ Column {
     }
     Small { visible: !!root.st?.vaultError; color: root.warn; text: root.st?.vaultError ?? "" }
     ListView {
-      id: al
+      id: vl
       width: parent.width; height: 420; clip: true; spacing: 6
       boundsBehavior: Flickable.StopAtBounds
       model: (root.st?.vault.artifacts ?? []).filter(a => !root.st.vaultGone.includes(a.name) && a.name.toLowerCase().includes(aq.text.toLowerCase())).map(a => a.name)
-      delegate: ArtifactBox { required property var modelData; width: al.width; name: modelData; full: true }
-      Small { visible: al.count === 0; text: aq.text ? "Nothing matches." : "Nothing here yet. Ask for a page or a report to keep." }
+      delegate: ArtifactBox { required property var modelData; width: vl.width; name: modelData; full: true }
+      Small { visible: vl.count === 0; text: aq.text ? "Nothing matches." : "Nothing here yet. Ask for a page or a report to keep." }
     }
     Row {
       spacing: 8
