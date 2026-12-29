@@ -339,7 +339,7 @@ impl Files {
         let args = json!({"path": real, "diff": seen});
         let call = crate::work::call_id();
         let ev = json!({"ev": "approve", "call": call, "name": name, "args": {"path": real}, "file": card});
-        if !judge::approve(&self.io, &self.judge, &call, name, &args, ev).await {
+        if judge::approve(&self.io, &self.judge, &call, name, &args, ev).await != judge::Answer::Yes {
             res["applied"] = json!(false);
             res["note"] = json!("The user discarded the change: nothing was written.");
             return Ok(res);

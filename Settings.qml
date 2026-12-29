@@ -451,11 +451,12 @@ Column {
     onVisibleChanged: if (visible) root.st?.refreshScratch()
     Component.onCompleted: if (visible) root.st?.refreshScratch()
     property bool judgeOpen: false
+    property bool reviewOpen: false
     Section { text: "AUTO APPROVAL" }
-    Line { title: "Auto-approve with a judge"; note: "Calls that would ask go to the judge first. Locking, power, file and shell writes always ask"
+    Line { title: "Auto-approve"; note: "Calls that would ask go to the judge, then the reviewer. Locking, power, file and shell writes always ask"
       Switch2 { on: root.st?.autoApprove ?? false; onToggled: root.st.setAutoApprove(!on) } }
-    Line { title: "Judge model"; note: "Decision models only: Fetch list, or the provider's Decision models row"
-      Btn { width: Math.min(implicit.implicitWidth + 24, 280); text: (root.st?.judgeModel ? root.st.judgeModel.id + " · " + root.st.judgeModel.provider : "No decision model") + (safety.judgeOpen ? " ▴" : " ▾")
+    Line { title: "Judge model"; note: "A fast first check. Decision models only: Fetch list, or the provider's Decision models row"
+      Btn { width: Math.min(implicit.implicitWidth + 24, 280); text: (root.st?.judgeModel ? root.st.judgeModel.id + " · " + root.st.judgeModel.provider : "None") + (safety.judgeOpen ? " ▴" : " ▾")
         onClicked: { safety.judgeOpen = !safety.judgeOpen; jq.clear(); }
         Text { id: implicit; visible: false; text: parent.text; font.family: root.t.font; font.pixelSize: root.t.textXs } } }
     Column {   // the judge model list: the decision models of all providers, with a filter
@@ -468,6 +469,7 @@ Column {
         Column {
           id: jlist
           width: parent.width; spacing: 1
+          JItem { label: "None"; chosen: !root.st?.judgeModel; onPicked: { root.api.set("judgeModel", { provider: "", id: "" }); safety.judgeOpen = false; } }
           Repeater {
             model: {
               const w = jq.text.toLowerCase().split(/\s+/).filter(x => x);
@@ -486,7 +488,40 @@ Column {
     }
     Line { title: "Allow when safe ≥ (%)"; note: "50 to 99"
       Input { width: 64; value: String(root.st?.judgeThreshold ?? 70); onSaved: v => { const n = parseInt(v); if (n) root.api.set("judgeThreshold", Math.max(50, Math.min(99, n))); } } }
-    Line { title: "Test"; note: root.st?.judgeStatus || "One sample call to the judge"
+    Line { title: "Reviewer model"; note: "Decides what the judge did not pass, and tells the AI why it blocked. Models switched on for chat"
+      Btn { width: Math.min(rimplicit.implicitWidth + 24, 280); text: (root.st?.reviewModel ? root.st.reviewModel.id + " · " + root.st.reviewModel.provider : "None") + (safety.reviewOpen ? " ▴" : " ▾")
+        onClicked: { safety.reviewOpen = !safety.reviewOpen; rq.clear(); }
+        Text { id: rimplicit; visible: false; text: parent.text; font.family: root.t.font; font.pixelSize: root.t.textXs } } }
+    Column {
+      visible: safety.reviewOpen
+      width: parent.width; spacing: 1
+      Input { id: rq; width: parent.width; mono: false; placeholder: "Search models" }
+      Scroll {
+        width: parent.width; height: Math.min(rlist.implicitHeight, 135)
+        contentHeight: rlist.implicitHeight
+        Column {
+          id: rlist
+          width: parent.width; spacing: 1
+          JItem { label: "None"; chosen: !root.st?.reviewModel; onPicked: { root.api.set("reviewModel", null); safety.reviewOpen = false; } }
+          Repeater {
+            model: {
+              const w = rq.text.toLowerCase().split(/\s+/).filter(x => x);
+              return (root.st?.chatModels ?? []).filter(m => w.every(x => (m.id + " " + m.provider).toLowerCase().includes(x)));
+            }
+            delegate: JItem {
+              required property var modelData
+              label: modelData.id
+              sub: modelData.provider
+              chosen: root.st?.reviewModel?.provider === modelData.provider && root.st?.reviewModel?.id === modelData.id
+              onPicked: { root.api.set("reviewModel", { provider: modelData.provider, id: modelData.id }); safety.reviewOpen = false; }
+            }
+          }
+        }
+      }
+    }
+    Line { title: "Rules"; note: "In your words: places you trust, things to stop. Read by the judge and the reviewer"
+      Input { width: 260; mono: false; placeholder: "Never push to main."; value: root.st?.reviewRules ?? ""; onSaved: v => root.api.set("reviewRules", v) } }
+    Line { title: "Test"; note: root.st?.judgeStatus || "One sample call to the judge and the reviewer"
       Value { width: Math.min(implicitWidth, 230); elide: Text.ElideRight; text: root.st?.judgeStatus ?? "" }
       Btn { text: "Check now"; width: 90; onClicked: root.st.judgeCheck() } }
     Section { text: "WEB" }

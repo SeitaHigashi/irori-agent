@@ -1,4 +1,4 @@
-//! Why a tool call ran (or did not), for the chip on its row: `{by: judge|allowed|isolated|you|declined, note?, judge?}`.
+//! Why a tool call ran (or did not), for the chip on its row: `{by: judge|allowed|isolated|you|declined|blocked, note?, judge?}`.
 
 use serde_json::{json, Value};
 
