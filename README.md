@@ -24,6 +24,9 @@ and is never taken as the user's words by the judge. Chats from earlier versions
 model's window: everything but the last 4 exchanges is summarized (gotoku's `compact`). The messages stay on screen under a
 divider; the model is sent the summary instead.
 
+**Handing work out.** Main and project chats do only what a call or two finishes: each turn they have 2 `web_search` /
+`web_fetch` calls together, and are told to start a thread past that.
+
 **Sub Projects.** A project is a chat like Main with its own threads, folder, instructions and memories (Main's memories are
 used there too). Make one with "+ New" in the tree, or ask Main. Main hands work to a project (`assign_project`); any of
 these chats can ask another what it knows (`ask_project`): one model call without tools over that chat's talk, memories and

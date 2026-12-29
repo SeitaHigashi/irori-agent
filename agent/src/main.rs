@@ -21,7 +21,7 @@ mod tools;
 mod why;
 mod work;
 
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -185,9 +185,19 @@ const IN_CODE: [(&str, &str); 3] = [
     ("wait with wait.", "call done (it waits for the next result, and the turn goes on)."),
 ];
 
-fn system_prompt(cfg: &Config, now_ms: i64, memories: usize, code_mode: bool) -> String {
+/// [`SYSTEM`]'s lines that send a model off to do the work itself, and what a managing chat is told instead.
+const MANAGING: [(&str, &str); 2] = [
+    ("When you are not sure of a fact, check it with", "A single fact you are not sure of, you may check with"),
+    (
+        "For a request that takes two or more steps, first show the steps with plan and update their status as you go. Do not use it for simple questions.",
+        "Research or work with several steps goes to a thread: do not plan it and do it yourself.",
+    ),
+];
+
+fn system_prompt(cfg: &Config, now_ms: i64, memories: usize, code_mode: bool, manager: bool) -> String {
     let now = gotoku::text::fmt_local(now_ms, cfg.tz_offset_h);
-    let base = if code_mode { IN_CODE.iter().fold(SYSTEM.to_string(), |s, (a, b)| s.replace(a, b)) } else { SYSTEM.to_string() };
+    let system = if manager { MANAGING.iter().fold(SYSTEM.to_string(), |s, (a, b)| s.replace(a, b)) } else { SYSTEM.to_string() };
+    let base = if code_mode { IN_CODE.iter().fold(system, |s, (a, b)| s.replace(a, b)) } else { system };
     // without a search service there is no web_search to point at
     let system = if cfg.search().is_some() { base } else { base.replace("web_search / web_fetch", "web_fetch") };
     let mut s = format!("{system}\n\nCurrent time: {now} (UTC{:+}). Memories: {memories} (find them with search_memory).", cfg.tz_offset_h);
@@ -743,12 +753,17 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             typed.push(req.text.clone());
         }
         typed.iter().for_each(|t| io.sites.saw_in(t));
+        let look_ups: Arc<AtomicUsize> = Default::default();
         let mut v: Vec<Box<dyn Tool<Turn>>> = gotoku::web::tools(Arc::clone(&web))
             .into_iter()
             .map(|tool| match tool.name().as_str() {
                 "web_fetch" => Box::new(sites::Fetch { tool, web: Arc::clone(&web), read: Arc::clone(&read), io: io.clone() }) as Box<dyn Tool<Turn>>,
                 "web_search" => Box::new(sites::Search { tool, io: io.clone() }),
                 _ => tool,
+            })
+            .map(|tool| match manager {
+                true => Box::new(threads::Quick { tool, used: Arc::clone(&look_ups) }) as Box<dyn Tool<Turn>>,
+                false => tool,
             })
             .collect();
         v.extend(gotoku::memory::tools(MemoryScope {
@@ -768,7 +783,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         }
         v
     };
-    let mut sys = system_prompt(cfg, now, memories, code_mode);
+    let mut sys = system_prompt(cfg, now, memories, code_mode, manager);
     sys.push_str("\n\n");
     match &project {
         _ if main => {
@@ -1279,6 +1294,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_managing_lines_still_match_the_prompt() {
+        for (line, _) in MANAGING {
+            assert!(SYSTEM.contains(line), "{line}");
+        }
+    }
+
+    #[test]
     fn compact_command_takes_the_words_after_it() {
         assert_eq!(compact_command("/compact"), Some(""));
         assert_eq!(compact_command(" /compact keep the build "), Some("keep the build"));
@@ -1368,7 +1390,7 @@ mod tests {
     #[test]
     fn prompt_has_time_and_extra_instructions() {
         let cfg = Config { system: "敬語で".into(), ..Default::default() };
-        let p = system_prompt(&cfg, 1_797_294_600_000, 3, false);
+        let p = system_prompt(&cfg, 1_797_294_600_000, 3, false, false);
         assert!(!p.contains("web_search") && p.contains("web_fetch"));
         assert!(p.contains("2026-12-15 09:30 (UTC+9)"));
         assert!(p.contains("Memories: 3 "));
@@ -1377,7 +1399,7 @@ mod tests {
 
     #[test]
     fn code_mode_names_only_its_own_direct_tools() {
-        let p = system_prompt(&Config::default(), 0, 0, true);
+        let p = system_prompt(&Config::default(), 0, 0, true, false);
         assert!(IN_CODE.iter().all(|(a, b)| SYSTEM.contains(a) && p.contains(b)), "{p}");
     }
 }
