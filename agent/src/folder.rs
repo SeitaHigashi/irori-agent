@@ -134,7 +134,9 @@ fn load_with(cwd: &Path, max: usize, global: &Path) -> Loaded {
     let top = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);
     let mut dirs: Vec<&Path> = cwd.ancestors().take_while(|d| d.starts_with(top)).collect();
     dirs.reverse();
-    for dir in dirs {
+    let vault = crate::vault::dir();
+    // what the AI may write without a card is never read as instructions
+    for dir in dirs.into_iter().filter(|d| !d.starts_with(&vault)) {
         let Some(p) = ["AGENTS.md", "CLAUDE.md"].iter().map(|n| dir.join(n)).find(|p| p.symlink_metadata().is_ok()) else { continue };
         // a link out of the repository would read any file into the prompt without a card
         match p.canonicalize().ok().filter(|r| r.starts_with(top)).and_then(|r| read(&r)) {

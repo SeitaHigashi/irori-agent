@@ -11,6 +11,8 @@ Flickable {
   property bool narrow: false   // no delete time column
   signal picked()
   signal newProject()
+  signal artifacts()
+  property bool withArtifacts: false   // only where the list has a view to open
   property bool all: false       // Main's threads past the first five, so Projects stay in reach
   function ink(a) { return t.ink ? t.ink(a) : Qt.rgba(0, 0, 0, a); }
   clip: true
@@ -105,6 +107,11 @@ Flickable {
       visible: root.threadsOf("").length > 5
       label: root.all ? "Show fewer ▾" : (root.threadsOf("").length - 5) + " more ▸"
       onClicked: root.all = !root.all
+    }
+    Line {
+      visible: root.withArtifacts
+      label: "Artifacts ▸"
+      onClicked: root.artifacts()
     }
     Item {
       width: parent.width; height: ph.implicitHeight

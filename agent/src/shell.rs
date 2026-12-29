@@ -452,7 +452,7 @@ pub fn render(line: &Line) -> String {
 }
 
 /// bubblewrap: the build can point at it (`IRORI_AGENT_BWRAP`), else it is looked up in PATH.
-fn bwrap() -> &'static str {
+pub fn bwrap() -> &'static str {
     option_env!("IRORI_AGENT_BWRAP").unwrap_or("bwrap")
 }
 
@@ -617,7 +617,45 @@ pub fn overlay_available() -> bool {
     })
 }
 
+/// Whether bubblewrap starts at all (writes to the artifact vault need no overlayfs).
+pub fn bwrap_works() -> bool {
+    static OK: OnceLock<bool> = OnceLock::new();
+    *OK.get_or_init(|| {
+        std::process::Command::new(bwrap())
+            .args(["--ro-bind", "/", "/", "--proc", "/proc"])
+            .args(sealed())
+            .args(["--", "sh", "-c", ":"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
 /// The conversation's /tmp inside the isolation: a folder in memory ($XDG_RUNTIME_DIR), kept between commands, with a size limit.
+/// Runs `script` with `$1` = `path`, everything read-only but what `bind` puts at `at`.
+async fn run_bound(bind: &str, dir: &Path, at: &Path, script: &str, path: &Path, stdin: &[u8]) -> Result<std::process::Output> {
+    use tokio::io::AsyncWriteExt;
+    let mut c = tokio::process::Command::new(bwrap());
+    c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]).args(sealed());
+    c.arg(bind).arg(dir).arg(at).args(["--", "sh", "-c", script, "sh"]).arg(path);
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let mut child = c.spawn()?;
+    let mut pipe = child.stdin.take().expect("stdin is piped");
+    // the script may fail before it reads its input: its exit code tells, not the broken pipe
+    let feed = async move { drop(pipe.write_all(stdin).await) };
+    let (_, out) = tokio::time::timeout(TIMEOUT, async { tokio::join!(feed, child.wait_with_output()) }).await.map_err(|_| anyhow::anyhow!("timed out after {} s", TIMEOUT.as_secs()))?;
+    Ok(out?)
+}
+
+/// Writes a file under `at` (where `dir` is mounted), and nowhere else, whatever links are on the way.
+pub async fn write_in(dir: &Path, at: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let out = run_bound("--bind", dir, at, "mkdir -p -- \"${1%/*}\" && cat > \"$1\"", path, bytes).await?;
+    if !out.status.success() {
+        bail!("{}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Scratch {
     pub dir: PathBuf,
@@ -644,7 +682,7 @@ impl Scratch {
     /// The bytes of a file as the isolation sees it (`path` is under /tmp), None when it isn't there.
     pub async fn read(&self, path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
         self.ready(0)?;
-        let out = self.sh("--ro-bind", &format!("[ -e \"$1\" ] || exit 9; [ -f \"$1\" ] || {{ echo not a file >&2; exit 1; }}; exec head -c {max} -- \"$1\""), path, b"").await?;
+        let out = run_bound("--ro-bind", &self.dir, Path::new("/tmp"), &format!("[ -e \"$1\" ] || exit 9; [ -f \"$1\" ] || {{ echo not a file >&2; exit 1; }}; exec head -c {max} -- \"$1\""), path, b"").await?;
         match out.status.code() {
             Some(0) => Ok(Some(out.stdout)),
             Some(9) => Ok(None),
@@ -654,24 +692,7 @@ impl Scratch {
     /// Writes a file under /tmp, and nowhere else: everything outside the folder is read-only in here.
     pub async fn write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         self.ready(bytes.len() as u64)?;
-        let out = self.sh("--bind", "mkdir -p -- \"${1%/*}\" && cat > \"$1\"", path, bytes).await?;
-        if !out.status.success() {
-            bail!("{}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim());
-        }
-        Ok(())
-    }
-    async fn sh(&self, bind: &str, script: &str, path: &Path, stdin: &[u8]) -> Result<std::process::Output> {
-        use tokio::io::AsyncWriteExt;
-        let mut c = tokio::process::Command::new(bwrap());
-        c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]).args(sealed());
-        c.arg(bind).arg(&self.dir).args(["/tmp", "--", "sh", "-c", script, "sh"]).arg(path);
-        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-        let mut child = c.spawn()?;
-        let mut pipe = child.stdin.take().expect("stdin is piped");
-        // the script may fail before it reads its input: its exit code tells, not the broken pipe
-        let feed = async move { drop(pipe.write_all(stdin).await) };
-        let (_, out) = tokio::time::timeout(TIMEOUT, async { tokio::join!(feed, child.wait_with_output()) }).await.map_err(|_| anyhow::anyhow!("timed out after {} s", TIMEOUT.as_secs()))?;
-        Ok(out?)
+        write_in(&self.dir, Path::new("/tmp"), path, bytes).await
     }
     /// What the panel shows: `{used, limit}` in bytes.
     pub fn event(&self) -> Value {
@@ -779,6 +800,11 @@ impl Overlay {
         for (i, r) in self.roots.iter().enumerate() {
             let r = r.to_string_lossy().to_string();
             a.extend(["--overlay-src".into(), r.clone(), "--overlay".into(), self.upper(i).to_string_lossy().into(), self.dir.join(format!("w{i}")).to_string_lossy().into(), r]);
+        }
+        // the artifact vault is written for real, without a card; once full it is an ordinary folder again
+        let vault = crate::vault::dir();
+        if vault.is_dir() && crate::vault::used(&vault) < crate::vault::LIMIT {
+            a.extend(["--bind".into(), vault.to_string_lossy().into(), vault.to_string_lossy().into()]);
         }
         a.extend(["--chdir".into(), cwd.into(), "--".into(), "sh".into(), "-c".into(), script.into()]);
         a
@@ -1090,7 +1116,13 @@ impl Tool<Turn> for RunShell {
         let cwd = cwd.to_string_lossy().into_owned();
         let stdin = input(&args)?;
         if self.isolated(&args, &line) {
-            return Ok(self.run_isolated(&render(&line), &cwd, &args).await?.into());
+            let before = crate::vault::stamps();
+            let mut res = self.run_isolated(&render(&line), &cwd, &args).await?;
+            let made = crate::vault::changed(&before);
+            if !made.is_empty() {
+                res["artifacts"] = json!(made);
+            }
+            return Ok(res.into());
         }
         Ok(exec(&render(&line), &cwd, sandbox, self.scratch.as_ref().map(|s| s.dir.as_path()), stdin).await?.into())
     }
