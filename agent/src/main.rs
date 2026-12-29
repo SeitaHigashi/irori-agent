@@ -502,7 +502,7 @@ impl Hooks for Panel {
     }
     /// Seita (2026-12-16): a reply to the user is required before done.
     fn refuse_end(&mut self) -> Option<String> {
-        (!self.said).then(|| "You have not answered the user yet. Answer with reply, then call done.".into())
+        (!self.said).then(|| "(system) You have not answered the user yet. Answer with reply, then call done.".into())
     }
     async fn late(&mut self) -> Option<String> {
         let l = self.work.take_late();
