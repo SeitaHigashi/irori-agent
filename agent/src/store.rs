@@ -5,12 +5,13 @@
 //! resend old pictures.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use anyhow::Result;
 use gotoku::agent::REPORT;
 use gotoku::context::LATE_RESULTS;
 use gotoku::{Content, Message, Part};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::threads::MAIN;
@@ -68,9 +69,17 @@ pub fn strip_images(m: &Message) -> Message {
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
         let conn = Connection::open(path)?;
+        // Switching a new file to WAL answers "database is locked" at once, past the busy timeout, when another
+        // irori-agent is doing the same (irori starts several): the first message was lost to it.
+        for tries in 0.. {
+            match conn.execute_batch("PRAGMA journal_mode = WAL") {
+                Ok(()) => break,
+                Err(e) if tries < 100 && e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => return Err(e.into()),
+            }
+        }
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS conversations (
+            "CREATE TABLE IF NOT EXISTS conversations (
                  id TEXT PRIMARY KEY,
                  title TEXT NOT NULL,
                  created_at INTEGER NOT NULL,
@@ -853,5 +862,21 @@ mod tests {
         assert_eq!(s.projects().unwrap().len(), 1);
         s.archive_project("p-1").unwrap();
         assert!(s.projects().unwrap().is_empty());
+    }
+
+    #[test]
+    fn many_processes_can_open_a_new_database_at_once() {
+        let dir = std::env::temp_dir().join(format!("irori-open-{}", std::process::id()));
+        for round in 0..30 {
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = dir.join(format!("{round}.db")).to_string_lossy().into_owned();
+            std::thread::scope(|s| {
+                let all: Vec<_> = (0..8).map(|_| s.spawn(|| Store::open(&db).map(drop))).collect();
+                for t in all {
+                    t.join().unwrap().unwrap();
+                }
+            });
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
