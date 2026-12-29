@@ -604,6 +604,15 @@ const KEEP: usize = 4;
 /// The window assumed when the server does not tell it.
 const WINDOW: usize = 32_000;
 
+/// Main and project chats never end, so their talk is kept short whatever the window is (Seita, 2026-12-29).
+/// The talk alone: counting the prompt and tools would compact every turn once they fill the rest.
+const MANAGER_TALK: usize = 8_000;
+
+/// Whether the old part of a conversation is due for a summary. `overhead`: prompt and tools beside the talk.
+fn compact_due(talk: usize, overhead: usize, window: Option<usize>, manager: bool) -> bool {
+    overhead + talk > compact_at(window) || (manager && talk > MANAGER_TALK)
+}
+
 /// Past this many tokens of prompt the old part of a conversation is summarized.
 fn compact_at(window: Option<usize>) -> usize {
     window.unwrap_or(WINDOW) * 7 / 10
@@ -866,8 +875,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         tools.extend(work::Later::all(own, &work));
     }
     // a long conversation from before compaction: shorten it before it overflows the window
-    let limit = compact_at(ctx_tokens);
-    if approx_tokens(&store.context(&conv, usize::MAX)?) > limit {
+    if compact_due(approx_tokens(&store.context(&conv, usize::MAX)?), 0, ctx_tokens, manager) {
         if let Err(e) = compact_conversation(io, &client(cfg, &cfg.model, false)?, &store, &conv, "").await {
             tracing::warn!(error = %e, "could not compact");
         }
@@ -1002,7 +1010,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     let out = result?;
     // after the reply, so the next question does not wait for it
-    if overhead + approx_tokens(&store.context(&conv, usize::MAX)?) > limit {
+    if compact_due(approx_tokens(&store.context(&conv, usize::MAX)?), overhead, ctx_tokens, manager) {
         tokio::select! {
             r = compact_conversation(io, &llm.text_auto, &store, &conv, "") => if let Err(e) = r {
                 tracing::warn!(error = %e, "could not compact");
@@ -1292,6 +1300,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managing_chats_compact_early_in_a_large_window() {
+        let big = Some(128_000);
+        assert!(compact_due(9_000, 0, big, true));
+        assert!(!compact_due(9_000, 0, big, false));
+        assert!(!compact_due(7_000, 20_000, big, true));
+        // a small window still goes by its own 70%
+        assert!(compact_due(3_000, 3_000, Some(8_000), true));
+    }
 
     #[test]
     fn the_managing_lines_still_match_the_prompt() {

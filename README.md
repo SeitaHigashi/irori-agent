@@ -22,7 +22,7 @@ The list (`irori-agent threads`) has each one's state and report. Text Main writ
 and is never taken as the user's words by the judge. Chats from earlier versions appear as finished threads.
 
 **/compact.** `/compact [what to keep]` in the input, and by itself after a reply once the conversation passes 70% of the
-model's window: everything but the last 4 exchanges is summarized (gotoku's `compact`). The messages stay on screen under a
+model's window (Main and project chats also once the talk itself passes about 8K tokens): everything but the last 4 exchanges is summarized (gotoku's `compact`). The messages stay on screen under a
 divider; the model is sent the summary instead.
 
 **Handing work out.** Main and project chats do only what a call or two finishes: each turn they have 2 `web_search` /
