@@ -46,6 +46,8 @@ pub struct Files {
     pub folder: Folder,
     /// Chars one read returns.
     pub max_read: usize,
+    /// The artifact vault.
+    vault: PathBuf,
     /// Real files whose Apply card is still open.
     waiting: Mutex<HashSet<PathBuf>>,
 }
@@ -55,6 +57,8 @@ pub struct Files {
 enum Place {
     /// In the conversation's /tmp (as the shell sees it).
     Scratch(PathBuf),
+    /// In the artifact vault: no card.
+    Vault(PathBuf),
     /// A real file, links followed; `exists` or to be created.
     Real { path: PathBuf, exists: bool },
 }
@@ -218,7 +222,7 @@ fn diff(old: &str, new: &str) -> (Vec<String>, usize, usize) {
 
 impl Files {
     pub fn new(io: Io, shell: shell::Judge, judge: Option<judge::Judge>, scratch: Option<Scratch>, folder: Folder, max_read: usize) -> Arc<Self> {
-        Arc::new(Self { io, shell, judge, scratch, folder, max_read, waiting: Default::default() })
+        Arc::new(Self { io, shell, judge, scratch, folder, max_read, vault: crate::vault::dir(), waiting: Default::default() })
     }
 
     pub fn tools(self: &Arc<Self>) -> Vec<Box<dyn Tool<Turn>>> {
@@ -231,7 +235,14 @@ impl Files {
         if p.starts_with("/tmp") && self.scratch.is_some() && shell::overlay_available() {
             return Ok(Place::Scratch(p));
         }
-        real(&p)
+        let place = real(&p)?;
+        let at = |p: &Path| p.starts_with(&self.vault);
+        match place {
+            Place::Real { path: real, .. } if at(&real) && shell::bwrap_works() => Ok(Place::Vault(real)),
+            // a path given in the vault is never a way to a file outside it
+            Place::Real { .. } if at(&p) && shell::bwrap_works() => bail!("{path}: a link out of the artifacts folder"),
+            place => Ok(place),
+        }
     }
 
     /// The file's bytes, None when it isn't there.
@@ -239,7 +250,8 @@ impl Files {
         match place {
             Place::Scratch(p) => self.scratch.as_ref().expect("place() checked scratch").read(p, MAX_READ + 1).await,
             Place::Real { exists: false, .. } => Ok(None),
-            Place::Real { path, .. } => {
+            Place::Vault(p) if !p.exists() => Ok(None),
+            Place::Vault(path) | Place::Real { path, .. } => {
                 let p = path.clone();
                 tokio::task::spawn_blocking(move || read_all(&p)).await?.map(Some)
             }
@@ -296,6 +308,19 @@ impl Files {
         }
         let (lines, added, removed) = diff(&before, &new);
         let mut res = json!({"path": card["path"], "created": created, "added": added, "removed": removed});
+        if let Place::Vault(p) = &place {
+            if crate::vault::used(&self.vault) - before.len().min(MAX_WRITE) as u64 + new.len() as u64 > crate::vault::LIMIT {
+                bail!("the artifacts folder is full ({} MB); the user can delete artifacts in the panel", crate::vault::LIMIT >> 20);
+            }
+            if !created {
+                crate::vault::keep(&self.vault, p, before.as_bytes())?;
+            }
+            std::fs::create_dir_all(&self.vault)?;
+            shell::write_in(&self.vault, &self.vault, p, new.as_bytes()).await?;
+            res["path"] = json!(p);
+            res["artifact"] = json!(crate::vault::name_of(&self.vault, p));
+            return Ok(res);
+        }
         let Place::Real { path: real, .. } = &place else {
             let sc = self.scratch.as_ref().expect("place() checked scratch");
             sc.write(&absolute(&self.folder.get(), path)?, new.as_bytes()).await?;
@@ -359,6 +384,9 @@ impl Tool<Turn> for ReadFile {
         )
     }
     fn needs_approval(&self, args: &Value) -> bool {
+        if matches!(self.0.place(args["path"].as_str().unwrap_or_default()), Ok(Place::Vault(_))) {
+            return false;
+        }
         self.0.shell.asks(&["cat", args["path"].as_str().unwrap_or_default()])
     }
     async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
@@ -444,6 +472,30 @@ mod tests {
 
     async fn call(f: &Arc<Files>, i: usize, args: Value) -> Result<Value> {
         f.tools()[i].call(&mut Turn::default(), args).await.map(|o| o.value)
+    }
+
+    #[tokio::test]
+    async fn the_vault_needs_no_card_and_links_cannot_leave_it() {
+        if !shell::bwrap_works() {
+            return;
+        }
+        let d = dir("vault");
+        let (vault, outside) = (d.join("vault"), d.join("secret"));
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::write(&outside, "s").unwrap();
+        std::os::unix::fs::symlink(&outside, vault.join("link")).unwrap();
+        // a card would be refused, so anything that succeeds went without one
+        let mut f = files(|_| false);
+        Arc::get_mut(&mut f).unwrap().vault = vault.clone();
+        let p = vault.join("page/index.html");
+        let made = call(&f, 1, json!({"path": p, "content": "a"})).await.unwrap();
+        assert_eq!((made["artifact"].as_str(), std::fs::read_to_string(&p).unwrap().as_str()), (Some("page"), "a"));
+        assert!(!f.tools()[0].needs_approval(&json!({"path": p})));
+        for i in [0, 1] {
+            assert!(call(&f, i, json!({"path": vault.join("link"), "content": "x", "overwrite": true})).await.is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "s");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

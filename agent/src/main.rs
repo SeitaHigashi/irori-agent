@@ -18,6 +18,7 @@ mod sources;
 mod store;
 mod threads;
 mod tools;
+mod vault;
 mod why;
 mod work;
 
@@ -833,6 +834,12 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     if with_files {
         sys.push_str("\n\nRead files with read_file, change part of one with edit_file, and write new files with write_file.");
+        vault::ensure();
+        sys.push_str(&format!(
+            "\n\nPages, reports and other things you make for the user to keep go in {}/<name>/ (start a page at index.html). \
+             Writing there needs no OK and every chat shares it. A page opens with no network: put scripts, styles and pictures in the files themselves.",
+            vault::dir().display()
+        ));
     }
     let alone: Arc<AtomicBool> = Default::default();
     let mut tools = Toolbox::<Turn>::new();
@@ -1197,6 +1204,21 @@ async fn main_inner() -> Result<()> {
         "seen" => {
             let id = args.get(1).ok_or_else(|| anyhow!("usage: irori-agent seen <id>"))?;
             Store::open(&db_path(&cli_config(&args)?)?)?.seen(id)?;
+            Ok(())
+        }
+        "artifacts" => {
+            vault::ensure();
+            print(&vault::list());
+            Ok(())
+        }
+        "artifact-open" | "artifact-delete" | "artifact-previous" => {
+            let name = args.get(1).ok_or_else(|| anyhow!("usage: irori-agent {cmd} <name>"))?;
+            let r = match cmd {
+                "artifact-open" => vault::open(name),
+                "artifact-delete" => vault::delete(name),
+                _ => vault::previous(name),
+            };
+            print(&r.map_or_else(|e| json!({"error": format!("{e:#}")}), |()| json!({"ok": true})));
             Ok(())
         }
         "delete" => {

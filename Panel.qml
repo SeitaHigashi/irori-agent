@@ -37,7 +37,7 @@ Column {
   function ink(a) { return t.ink ? t.ink(a) : Qt.rgba(0, 0, 0, a); }
   readonly property color card: t.card ?? "white"
   readonly property color warn: t.danger ?? "#B03A2E"
-  property string view: "chat"     // chat | history | project
+  property string view: "chat"     // chat | history | project | artifacts
   // the form is a view here; beside the chat, a wide bottom island has its own column for it
   function syncForm() {
     if (!ready) return;
@@ -147,6 +147,15 @@ Column {
   // grouped tool calls); run_code's own calls (sub) stay in it, drawn under run_code
   function parsed(s) { try { return JSON.parse(s) ?? {}; } catch (x) { return {}; } }
   function threadOf(it) { return it.kind === "tool" && (it.name === "start_thread" || it.name === "assign_project") ? parsed(it.result).id ?? "" : ""; }
+  // the artifacts a run of tool calls wrote: one card each
+  function madeBy(calls) {
+    const names = [];
+    for (const r of calls) {
+      const res = r.result ? parsed(r.result) : {};
+      for (const n of res.artifacts ?? (res.artifact ? [res.artifact] : [])) if (!names.includes(n)) names.push(n);
+    }
+    return names;
+  }
   function grouped(items) {
     const out = [];
     let run = [];   // the tool and thinking rows since anything else; a lone call stays as it is, without a header
@@ -154,6 +163,7 @@ Column {
       const calls = run.filter(r => r.kind === "tool");
       if (calls.length > 1) out.push({ kind: "tools", uid: "g" + calls[0].uid, rows: run });
       else for (const r of run) out.push(r.kind === "tool" ? { kind: "tools", uid: "g" + r.uid, rows: [r] } : r);
+      for (const name of madeBy(calls)) out.push({ kind: "artifact", uid: "a" + calls[0].uid + name, name: name });
       run = [];
     }
     for (const it of items) {
@@ -225,7 +235,7 @@ Column {
   Row {
     width: parent.width
     spacing: 6
-    IconBtn { id: back; visible: root.view === "chat" && !root.isMain || root.view === "project"; code: root.pane === "thread" ? 0xF0156 : 0xF0141; tip: "Back"; onClicked: { if (root.view !== "project") return root.back(); root.st.draftProject = false; root.view = "chat"; } }   // close / chevron-left
+    IconBtn { id: back; visible: root.view === "chat" && !root.isMain || root.view === "project" || root.view === "artifacts"; code: root.pane === "thread" ? 0xF0156 : 0xF0141; tip: "Back"; onClicked: { if (root.view === "artifacts") { root.view = "chat"; return; } if (root.view !== "project") return root.back(); root.st.draftProject = false; root.view = "chat"; } }   // close / chevron-left
     Text {
       width: parent.width - (back.visible ? 32 : 0) - ((canExport ? 5 : 3) - (root.stage ? 1 : 0) + (info.visible ? 1 : 0)) * 32
       readonly property bool canExport: root.view === "chat" && (root.c?.items.length ?? 0) > 0
@@ -234,12 +244,12 @@ Column {
       textFormat: Text.PlainText
       font.family: root.t.font; font.pixelSize: root.t.textMd; font.weight: Font.DemiBold
       color: root.t.fg
-      text: root.view === "history" ? "Threads" : root.view === "project" ? (root.st?.draftProject ? "New project" : root.projectName)
+      text: root.view === "artifacts" ? "Artifacts" : root.view === "history" ? "Threads" : root.view === "project" ? (root.st?.draftProject ? "New project" : root.projectName)
         : (root.c?.title() ?? "") + (root.manager && !root.stage ? " ▾" : "")
       MouseArea { anchors.fill: parent; enabled: !root.stage && root.manager; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: root.toggleView("history")
         Fb {} }   // allow-raw: title opens the tree
     }
-    IconBtn { id: info; visible: root.pane === "" && root.view !== "history" && (root.c?.isProject ?? false); code: 0xF02FD; on: root.view === "project"; tip: "Folder, instructions, memory"; onClicked: root.toggleView("project") }   // information
+    IconBtn { id: info; visible: root.pane === "" && root.view !== "history" && root.view !== "artifacts" && (root.c?.isProject ?? false); code: 0xF02FD; on: root.view === "project"; tip: "Folder, instructions, memory"; onClicked: root.toggleView("project") }   // information
     IconBtn { visible: root.view === "chat" && (root.c?.items.length ?? 0) > 0; code: 0xF018F; tip: "Copy all as Markdown (Ctrl+Shift+Y)"; onClicked: root.c.copyAll() }   // content-copy
     IconBtn { visible: root.view === "chat" && (root.c?.items.length ?? 0) > 0; code: 0xF0193; tip: "Save as Markdown (Ctrl+S)"; onClicked: root.c.saveAll() }           // content-save
     IconBtn { code: 0xF0415; tip: "New thread (Ctrl+N)"; onClicked: { root.st.newThread(); root.view = "chat"; } }  // plus
@@ -249,6 +259,7 @@ Column {
   function toggleView(v) {
     view = view === v ? "chat" : v;
     if (view === "history") st.loadThreads();
+    if (view === "artifacts") { st.loadVault(); st.vaultError = ""; }
     if (view === "chat") input.forceActiveFocus();
   }
 
@@ -352,7 +363,7 @@ Column {
             id: content
             width: parent.width
             sourceComponent: !row.it ? null : row.it.kind === "user" ? userC : row.it.kind === "assistant" ? asstC
-              : row.it.kind === "thread" ? threadC : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : row.it.kind === "asked" ? askedC : row.it.kind === "compacted" ? compactedC : noteC
+              : row.it.kind === "thread" ? threadC : row.it.kind === "reasoning" ? thinkC : row.it.kind === "tools" ? groupC : row.it.kind === "plan" ? planC : row.it.kind === "report" ? reportC : row.it.kind === "handover" ? handoverC : row.it.kind === "asked" ? askedC : row.it.kind === "compacted" ? compactedC : row.it.kind === "artifact" ? artifactC : noteC
             property var it: row.it
           }
         }
@@ -565,6 +576,43 @@ Column {
       Small { visible: th.open; text: th.it.text; font.pixelSize: root.small }
     }
   }
+  function size(b) { return b < 1024 ? b + " B" : b < 1048576 ? Math.round(b / 1024) + " KB" : (b / 1048576).toFixed(1) + " MB"; }
+  function askAbout(a) {
+    root.st.newThread(); view = "chat";
+    input.text = "About the artifact " + root.st.vault.folder + "/" + a.name + (a.file === a.name ? "" : "/" + a.file) + ": ";
+    input.cursorPosition = input.length; input.forceActiveFocus();
+  }
+  component ArtifactBox: Rectangle {
+    id: ab
+    property string name
+    property bool full: false   // the list's row: ask and delete too
+    readonly property var a: root.st?.artifact(name) ?? null
+    width: parent?.width ?? 0
+    height: abc.implicitHeight + 20; radius: root.t.radiusMd ?? 12
+    color: root.card; border.color: root.ink(0.1)
+    Component.onCompleted: root.st?.loadVault()
+    Column {
+      id: abc
+      x: 12; y: 10; width: parent.width - 24; spacing: 6
+      Small { text: ab.name; color: root.t.fg; font.weight: Font.DemiBold; wrapMode: Text.NoWrap; elide: Text.ElideRight }
+      Small { wrapMode: Text.NoWrap; elide: Text.ElideRight; font.pixelSize: root.t.textXs
+        text: ab.a ? ab.a.file + " · " + root.size(ab.a.size) + " · " + Qt.formatDateTime(new Date(ab.a.at * 1000), "d MMM hh:mm") : "Not in the folder any more" }
+      Small { visible: !!ab.a && root.st.vault.browser === false; color: root.warn; text: "Can't open pages offline: no Chromium-based browser was found." }
+      Flow {
+        visible: !!ab.a; width: parent.width; spacing: 6
+        Btn { label: "Open"; primary: true; onClicked: root.st.vaultRun("artifact-open", ab.name) }
+        Btn { visible: !!ab.a?.previous; label: "Previous version"; onClicked: root.st.vaultRun("artifact-previous", ab.name) }
+        Btn { visible: ab.full; label: "Ask about it"; onClicked: root.askAbout(ab.a) }
+        Btn { visible: ab.full; label: "Delete"; onClicked: root.st.deleteArtifact(ab.name) }
+        Btn { label: "Show folder"; onClicked: root.st.showArtifact(ab.name) }
+        Btn { visible: !ab.full; label: "All artifacts ›"; onClicked: root.toggleView("artifacts") }
+      }
+    }
+  }
+  Component {
+    id: artifactC
+    ArtifactBox { name: parent?.it?.name ?? "" }
+  }
   Component {
     id: groupC
     Column {
@@ -697,12 +745,12 @@ Column {
           visible: by !== "" && by !== "declined"
           anchors.verticalCenter: parent.verticalCenter
           width: visible ? jl.implicitWidth + 12 : 0; height: jl.implicitHeight + 2; radius: 5
-          color: by === "judge" ? a : by === "you" || by === "judging" ? Qt.rgba(a.r, a.g, a.b, 0.15) : by === "isolated" ? root.ink(0.08) : "transparent"
+          color: by === "judge" ? a : by === "you" || by === "judging" ? Qt.rgba(a.r, a.g, a.b, 0.15) : by === "isolated" || by === "artifact" ? root.ink(0.08) : "transparent"
           border.width: by === "allowed" ? 1 : 0; border.color: root.ink(0.18)
           Text { id: jl; anchors.centerIn: parent; font.family: root.t.font; font.pixelSize: root.t.textXs
             color: jt.by === "judge" ? (root.t.onAccent ?? "white") : jt.by === "you" || jt.by === "judging" ? jt.a : root.t.fgDim
             text: jt.by === "judging" ? "judging…" : jt.by === "judge" ? "Judge" + (jt.p != null ? " " + Math.round(jt.p * 100) + "%" : "")
-              : jt.by === "you" ? "You" : jt.by === "isolated" ? "Isolated" : "Allowed" }
+              : jt.by === "you" ? "You" : jt.by === "isolated" ? "Isolated" : jt.by === "artifact" ? "Artifact" : "Allowed" }
         }
         Text { id: sr; visible: tc.state_ !== ""; anchors.verticalCenter: parent.verticalCenter; text: tc.state_
           font.family: root.t.font; font.pixelSize: root.small; color: tc.it.phase === "asking" ? root.t.accent : root.t.fgDim }
@@ -786,6 +834,7 @@ Column {
           visible: !!w; width: dcol.width; wrapMode: Text.Wrap
           text: !w ? "" : w.by === "judge" ? "Allowed by the judge · " + (j?.model ?? "") + " (" + said + ")"
             : w.by === "allowed" ? "Allowed without asking · " + (w.note ?? "")
+            : w.by === "artifact" ? (w.note ?? "")
             : w.by === "isolated" ? (w.note ?? "Ran in an isolated copy, changed nothing")
             : (w.note ?? (w.by === "you" ? "You approved it" : "You declined it")) + (said ? " · judge: " + said : "")
         }
@@ -1315,8 +1364,41 @@ Column {
     }
   }
 
+  // ---- artifacts ----
+  Column {
+    visible: root.view === "artifacts"
+    width: parent.width
+    spacing: 8
+    Rectangle {
+      width: parent.width; height: 32; radius: root.t.radiusSm ?? 8; color: root.ink(0.04)
+      TextInput {   // allow-raw: search field inside a plugin (irori's Field is not exported to plugins)
+        id: aq
+        x: 10; width: parent.width - 20; anchors.verticalCenter: parent.verticalCenter; clip: true
+        font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
+        Text { visible: !aq.text; text: "Search"; font: aq.font; color: root.t.fgDim }
+      }
+    }
+    Small { visible: !!root.st?.vaultError; color: root.warn; text: root.st?.vaultError ?? "" }
+    ListView {
+      id: al
+      width: parent.width; height: 420; clip: true; spacing: 6
+      boundsBehavior: Flickable.StopAtBounds
+      model: (root.st?.vault.artifacts ?? []).filter(a => !root.st.vaultGone.includes(a.name) && a.name.toLowerCase().includes(aq.text.toLowerCase())).map(a => a.name)
+      delegate: ArtifactBox { required property var modelData; width: al.width; name: modelData; full: true }
+      Small { visible: al.count === 0; text: aq.text ? "Nothing matches." : "Nothing here yet. Ask for a page or a report to keep." }
+    }
+    Row {
+      spacing: 8
+      Small { width: implicitWidth; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: root.t.textXs
+        text: (root.st?.vault.artifacts.length ?? 0) + " artifacts · " + root.size(root.st?.vault.used ?? 0) + " of 1 GB" }
+      Btn { height: 24; label: "Show folder"; onClicked: root.st.showArtifact("") }
+    }
+  }
+
   // ---- history ----
   History {
+    withArtifacts: true
+    onArtifacts: root.toggleView("artifacts")
     visible: root.view === "history"
     api: root.api
     width: parent.width

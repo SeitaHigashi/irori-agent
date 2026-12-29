@@ -501,6 +501,31 @@ QtObject {
     }
     onExited: if (again) { again = false; Qt.callLater(s.loadThreads); }
   }
+  // ---- the artifact vault (design doc: artifact vault); read only when a card or the list shows it
+  property var vault: ({ artifacts: [], used: 0, browser: true, folder: "" })
+  property string vaultError: ""
+  property var vaultGone: []   // deleted, waiting out the Undo bar
+  function artifact(name) { return vault.artifacts.find(a => a.name === name) ?? null; }
+  function loadVault() { if (vaultProc.running) vaultProc.again = true; else vaultProc.running = true; }
+  property Process vaultProc: Process {
+    property bool again: false
+    command: s.agentCmd(["artifacts"])
+    stdout: StdioCollector { onStreamFinished: { try { s.vault = JSON.parse(text); } catch (x) {} } }
+    onExited: if (again) { again = false; Qt.callLater(s.loadVault); }
+  }
+  property Process vaultAct: Process {   // open / delete / previous: the answer says why it could not
+    stdout: StdioCollector { onStreamFinished: { try { s.vaultError = JSON.parse(text).error ?? ""; } catch (x) {} } }
+    onExited: s.loadVault()
+  }
+  function vaultRun(cmd, name) { if (vaultAct.running) return; vaultError = ""; vaultAct.command = agentCmd([cmd, name]); vaultAct.running = true; }
+  function showArtifact(name) { Quickshell.execDetached(["xdg-open", vault.folder + (name ? "/" + name : "")]); }
+  function deleteArtifact(name) {
+    if (!api.undo) { vaultRun("artifact-delete", name); return; }
+    vaultGone = vaultGone.concat([name]);
+    const forget = () => vaultGone = vaultGone.filter(n => n !== name);
+    api.undo("Deleted " + name, () => { vaultRun("artifact-delete", name); forget(); }, forget);
+  }
+
   // The tree's delete: the thread leaves the list at once and irori's Undo bar gets 5 s before it is really
   // deleted. A running turn stops at the click; Undo restores the conversation, not the turn.
   property var trashed: []

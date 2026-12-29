@@ -22,6 +22,9 @@ pub fn of(recorded: Option<Value>, name: &str, args: &Value, result: &Value, def
     }
     if name.ends_with("write_file") || name.ends_with("edit_file") {
         // so are the cards of the file tools
+        if result["artifact"].is_string() {
+            return json!({"by": "artifact", "note": "Written in the artifacts folder, which needs no OK"});
+        }
         if result["isolated"] == true {
             return json!({"by": "isolated", "note": "Written only to the conversation's /tmp"});
         }

@@ -115,6 +115,16 @@ occur exactly once (or `all`); `write_file` needs `overwrite` for an existing fi
 folder, written without a card inside bubblewrap, where everything else is read-only. Limits: 1 MB per written file, 6,000
 characters per read (64 KB inside `run_code`).
 
+### Artifacts
+
+`~/.local/share/irori/artifacts/<name>/` is a folder shared by every chat that the AI reads and writes with no card:
+the file tools, and writes of isolated shell commands (`run_shell` mounts it at the same path). A link in it that
+leads outside is refused, nothing in it is read as `AGENTS.md`, the file tools keep the version they replaced (in
+`~/.local/state/irori/ai/artifacts/`; shell overwrites and deletes cannot be undone), and it holds up to 1 GB.
+Chats show a card for what was written; "Artifacts" lists them. Open runs HTML, SVG, PDF and unknown types in a
+Chromium-type browser inside bubblewrap with no network, no home folder and a fresh profile, so a page cannot send
+anything out (it also cannot load anything from outside). Pictures and text open in the usual app.
+
 ### Shell
 
 `run_shell` runs a command line on the PC (Settings > Safety, on by default). The line is parsed by the agent, not a
