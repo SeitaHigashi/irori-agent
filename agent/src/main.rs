@@ -613,6 +613,17 @@ fn compact_due(talk: usize, overhead: usize, window: Option<usize>, manager: boo
     overhead + talk > compact_at(window) || (manager && talk > MANAGER_TALK)
 }
 
+/// How many of the last exchanges stay as they are. A managing chat also keeps them to half of [`MANAGER_TALK`]
+/// (at least one), or long replies would leave it over the limit and compact on every turn.
+fn keep_of(msgs: &[Message], manager: bool) -> usize {
+    if !manager {
+        return KEEP;
+    }
+    let starts: Vec<usize> = msgs.iter().enumerate().filter(|(_, m)| m.role == "user").map(|(i, _)| i).collect();
+    let fits = |k: &usize| *k <= starts.len() && approx_tokens(&msgs[starts[starts.len() - k]..]) <= MANAGER_TALK / 2;
+    (1..=KEEP).rev().find(fits).unwrap_or(1)
+}
+
 /// Past this many tokens of prompt the old part of a conversation is summarized.
 fn compact_at(window: Option<usize>) -> usize {
     window.unwrap_or(WINDOW) * 7 / 10
@@ -624,15 +635,16 @@ fn compact_command(text: &str) -> Option<&str> {
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
-/// Summarizes all but the last [`KEEP`] exchanges and tells the panel. False: there was nothing older.
+/// Summarizes all but the last [`keep_of`] exchanges and tells the panel. False: there was nothing older.
 async fn compact_conversation(io: &Io, llm: &dyn Llm, store: &Store, conv: &str, focus: &str) -> Result<bool> {
     let previous = store.summary(conv)?;
     let msgs = store.context(conv, usize::MAX)?;
+    let keep = keep_of(&msgs, conv == threads::MAIN || store.owner(conv)?.as_deref() == Some(conv));
     let tokens = |summary: &str, msgs: &[Message]| summary.len() / 3 + approx_tokens(msgs);
     io.emit(json!({"ev": "compacting"})).await;
-    let Some(c) = compact(llm, &msgs, KEEP, &previous, focus).await? else { return Ok(false) };
+    let Some(c) = compact(llm, &msgs, keep, &previous, focus).await? else { return Ok(false) };
     let (before, after) = (tokens(&previous, &msgs), tokens(&c.summary, &msgs[c.upto..]));
-    store.add_summary(conv, KEEP, &c.summary, (before, after))?;
+    store.add_summary(conv, keep, &c.summary, (before, after))?;
     io.emit(json!({"ev": "compacted", "summary": c.summary, "before": before, "after": after})).await;
     Ok(true)
 }
@@ -1300,6 +1312,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managing_chats_keep_fewer_of_long_exchanges() {
+        let talk = |chars: usize| (0..6).flat_map(|_| [Message::new("user", "q"), Message::new("assistant", "a".repeat(chars))]).collect::<Vec<_>>();
+        assert_eq!(keep_of(&talk(30), true), KEEP);
+        assert_eq!(keep_of(&talk(5_000), true), 2);
+        assert_eq!(keep_of(&talk(30_000), true), 1);
+        assert_eq!(keep_of(&talk(30_000), false), KEEP);
+    }
 
     #[test]
     fn managing_chats_compact_early_in_a_large_window() {
