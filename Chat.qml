@@ -154,11 +154,13 @@ QtObject {
         let j = null;
         try { j = JSON.parse(text); } catch (x) {}
         if (!j?.items) return;
-        // a turn that started before the records were read: they go above what it has so far
-        if (c.busy) {
-          if (!c.loaded && c.streamAt < 0 && c.thinkAt < 0 && c.planAt < 0) { c.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done")).map(c.tagged).concat(c.items); c.loaded = true; }
+        // sent before the records were read (its turn waits for them, see send): they go above it
+        if (!c.loaded && c.items.length) {
+          c.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done")).map(c.tagged).concat(c.items);
+          c.loaded = true;
           return;
         }
+        if (c.busy) return;
         c.flushReveal(); c.revealAt = -1; c.revealFull = ""; c.planAt = -1;
         c.folder = j.folder ?? "~"; c.folderFiles = []; c.folderSkipped = [];
         c.items = j.items.filter(it => !(it.kind === "tool" && it.name === "done")).map(c.tagged);
@@ -166,6 +168,7 @@ QtObject {
         if (c.s.panelOpen) c.loadFolder(c.folder);
       }
     }
+    onExited: if (c.pending) c.keyLookup.running = true;   // a question sent meanwhile
   }
 
   // ---- current folder ----
@@ -211,7 +214,8 @@ QtObject {
     turnVia = s.model + " · " + s.providerName;
     activity = "Thinking"; stepN = 0; reportStep = 0; startedAt = Date.now(); turnTokens = 0;
     keyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", s.keyUrl(s.baseUrl)];
-    keyLookup.running = true;
+    // after the records are read: they must not hold this turn, or come in over it once it is done
+    if (!showProc.running) keyLookup.running = true;
     return true;
   }
 
@@ -318,7 +322,8 @@ QtObject {
     stderr: StdioCollector { onStreamFinished: if (text.trim()) c.errText = text.trim().split("\n").pop() }
     onExited: (code, status) => {
       const ran = c.busy;
-      if (c.busy && code !== 0 && c.errText) { c.push({ kind: "error", text: c.errText + c.authHint(c.errText) }); c.failed = true; }
+      if (c.busy && code !== 0 && c.errText && !c.failed) {   // failed: its error event was shown
+        c.push({ kind: "error", text: c.errText + c.authHint(c.errText) }); c.failed = true; }
       c.agentUp = false;
       c.busy = false; c.closeTurn();
       if (!c.shown) c.unread = true;
