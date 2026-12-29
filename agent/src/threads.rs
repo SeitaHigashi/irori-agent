@@ -59,7 +59,8 @@ impl Tool<Turn> for Quick {
     }
     async fn call(&self, t: &mut Turn, args: Value) -> Result<Output> {
         if self.used.fetch_add(1, Relaxed) >= LOOK_UPS {
-            bail!("this chat only looks up a little itself: give the rest to a thread with start_thread, saying what to find out");
+            // a normal result, not an error: a run_code loop keeps the pages it already got
+            return Ok(json!({"refused": "this chat only looks up a little itself: give the rest to a thread with start_thread, saying what to find out"}).into());
         }
         self.tool.call(t, args).await
     }
@@ -225,7 +226,7 @@ impl ThreadTool {
                 let then = args["then"].as_bool() == Some(true) || args["then"].as_str() == Some("true");
                 (
                     Some(json!({"ev": "start_thread", "id": id, "title": title, "task": task, "folder": folder, "then": then})),
-                    json!({"id": id, "state": "started", "note": "It works on its own; do not wait for it."}),
+                    json!({"id": id, "state": "started", "note": "It works on its own; do not wait for it, and do not read it now."}),
                 )
             }
             Kind::Message => {
@@ -402,6 +403,7 @@ mod tests {
             t.call(&mut Turn {}, json!({})).await.unwrap();
         }
         assert!(!t.needs_approval(&json!({})));
-        assert!(t.call(&mut Turn {}, json!({})).await.err().unwrap().to_string().contains("start_thread"));
+        let over = t.call(&mut Turn {}, json!({})).await.unwrap().value;
+        assert!(over["refused"].as_str().unwrap().contains("start_thread"), "{over}");
     }
 }
