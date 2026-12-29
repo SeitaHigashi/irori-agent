@@ -218,7 +218,8 @@ let through (`reviewModel`; with *Judge model* set to None it is the only check)
 them too) and the call, never the AI's text or tool results, and answers ALLOW or BLOCK with a reason. A blocked call
 does not run and shows no card: the AI gets the reason and can try another way. "Don't push" holds until you lift it.
 After 3 blocks in a row, or 20 in one turn, the card is back. An error, an unreadable answer or 30 s without one shows
-the card. What always asks (above) still always asks. It is sent with effort `low` where the model has it.
+the card. What always asks (above) still always asks. Its effort (`low` unless you pick another) and `model:tag`
+tags are set under it, apart from the chat's.
 
 Each tool row says why the call ran: `Judge NN%` (the judge let it), `Reviewer` (the reviewer did; `Blocked` when it stopped it), `Allowed` (no permission needed: the allowed
 list, a tool on Auto, a built-in), `Isolated` (ran in the isolation and wrote nothing) or `You` (approved on a card);
