@@ -627,7 +627,7 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                             let v: Value = serde_json::from_str(&c.function.arguments).unwrap_or(Value::Null);
                             put_plan(&mut out, &v["steps"]);
                         }
-                        _ => out.push(json!({"kind": "tool", "id": c.id, "name": c.function.name, "args": shown(&c.function.arguments)})),
+                        _ => out.push(json!({"kind": "tool", "id": c.id, "name": c.function.name, "args": shown(&c.function.arguments), "step": rounds})),
                     }
                 }
             }
@@ -664,6 +664,7 @@ mod tests {
             Message::new("user", format!("{FOLLOW_UP}also this")), Message::new("user", format!("{LATE_RESULTS}\n{}", json!({"id": "w1", "result": {"seen": 1}})))];
         let d = display(&msgs);
         assert_eq!((d[2]["text"].as_str(), d[2]["follow"].as_bool()), (Some("also this"), Some(true)));
+        assert_eq!(d[1]["step"], 1, "tool rows say which round they came from");
         assert_eq!(d[1]["result"], r#"{"seen":1}"#);
         let s = Store::open(":memory:").unwrap();
         s.ensure("c", "q", 0).unwrap();
