@@ -151,6 +151,12 @@ QtObject {
   readonly property int imageEdge: api.settings.imageEdge ?? 1280     // long edge of a screenshot, px
   readonly property string system: api.settings.system ?? ""
   readonly property int historyDays: api.settings.historyDays ?? 30   // 0: keep forever
+  readonly property bool logTurns: api.settings.logTurns ?? false     // the tuning log (the CLI's log.rs)
+  readonly property int logDays: api.settings.logDays ?? 30
+  property real logBytes: 0
+  property string logDir: ""
+  function refreshLogs() { logProc.command = agentCmd(["logs"]); logProc.running = true; }
+  function clearLogs() { logClear.command = agentCmd(["logs-clear"]); logClear.running = true; }
   readonly property string textSize: api.settings.textSize ?? "textSm"  // chat text: an irori type-scale step
   // How reply text appears: "char" one character at a time (catches up in ~1.5 s; servers such as
   // OpenRouter send a reply in one piece), "line" whole lines, "raw" as it arrives.
@@ -274,7 +280,7 @@ QtObject {
   function config(key, searchKey, judgeKey) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
       system: system, reasoning_effort: effort, look: look, search: search && searchKey ? { service: search.id, key: searchKey } : null, tool_budget: toolBudget, tool_mode: toolMode, report_every: reportEvery,
-      shell: shell, files: files, scratch_mb: scratchMb, shell_allow: shellAllow, web_allow: webAllow, judge: judgeConfig(judgeKey) };
+      shell: shell, files: files, log: logTurns, log_days: logDays, scratch_mb: scratchMb, shell_allow: shellAllow, web_allow: webAllow, judge: judgeConfig(judgeKey) };
   }
 
   // the API key file, where there is no Secret Service
@@ -472,6 +478,10 @@ QtObject {
   }
 
   // ---- the records ----
+  property Process logProc: Process {   // the logs' size and folder, only when asked (Settings > Chat, Clear)
+    stdout: StdioCollector { onStreamFinished: { try { const r = JSON.parse(text); s.logBytes = r.bytes; s.logDir = r.dir; } catch (e) {} } }
+  }
+  property Process logClear: Process { onExited: s.refreshLogs() }
   property bool pruned: false
   function loadThreads() {
     if (listProc.running) { listProc.again = true; return; }

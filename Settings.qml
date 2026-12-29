@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import Quickshell
 import "Tags.js" as Tags
 
 // The AI panel's settings page (the gear). Text rows save on Enter or when the field loses focus.
@@ -643,6 +644,8 @@ Column {
   // ---- Chat ----
   Column {
     visible: root.tab === "chat"
+    onVisibleChanged: if (visible) root.st?.refreshLogs()
+    Component.onCompleted: if (visible) root.st?.refreshLogs()
     width: root.width
     Section { text: "DISPLAY" }
     Line { title: "Text size"; note: "Chat text, one of irori's type-scale steps"
@@ -656,6 +659,15 @@ Column {
       Seg { value: root.st?.historyDays ?? 30; options: [{ l: "7 days", v: 7 }, { l: "30 days", v: 30 }, { l: "Forever", v: 0 }]; onPicked: v => root.api.set("historyDays", v) } }
     Line { title: "Extra instructions"; note: "Added to the system prompt"
       Input { width: 260; mono: false; placeholder: "Added to the system prompt"; value: root.st?.system ?? ""; onSaved: v => root.api.set("system", v) } }
+    Section { text: "LOG" }
+    Line { title: "Log turns for tuning"; note: "Saves prompts, tool results and judge decisions on this PC. They can hold private text"
+      Switch2 { on: root.st?.logTurns ?? false; onToggled: root.api.set("logTurns", !on) } }
+    Line { title: "Keep logs"; note: "Older logs are deleted when the next turn starts; all of them stay under 500 MB"
+      Seg { value: root.st?.logDays ?? 30; options: [{ l: "7 days", v: 7 }, { l: "30 days", v: 30 }, { l: "90 days", v: 90 }]; onPicked: v => root.api.set("logDays", v) } }
+    Line { title: "Logs on this PC"; note: root.st?.logDir ?? ""
+      Value { text: ((root.st?.logBytes ?? 0) / 1048576).toFixed(1) + " MB" }
+      Btn { width: 90; text: "Show folder"; enabled: (root.st?.logBytes ?? 0) > 0; onClicked: Quickshell.execDetached(["xdg-open", root.st.logDir]) }
+      Btn { text: "Clear"; onClicked: root.st?.clearLogs() } }
   }
 
   // ---- footer: the hovered row's note ----

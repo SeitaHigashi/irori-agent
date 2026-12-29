@@ -13,7 +13,7 @@ use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use gotoku::memory::MemoryStore;
 use gotoku::tool::{function, opt_str, req_str, Output, Tool};
-use gotoku::{Llm, Message, OpenAiLlm};
+use gotoku::{Message, OpenAiLlm};
 use serde_json::{json, Value};
 
 use crate::proto::Io;
@@ -345,7 +345,7 @@ impl Tool<Turn> for AskProject {
         if read {
             self.read.store(true, Relaxed);
         }
-        let reply = self.llm.chat(&msgs, &[], &mut |_| {}).await?;
+        let reply = self.io.log.chat("consult", &self.llm.model, &self.llm, &msgs, &[], &mut |_| {}).await?;
         let answer = reply.message.text().trim().to_string();
         Store::open(&self.db)?.add_consult(id, &asker, question, &answer)?;
         self.io.emit(json!({"ev": "consulted", "id": id, "from": asker, "question": question, "answer": answer})).await;

@@ -98,13 +98,17 @@ impl Judge {
     }
 
     pub async fn judge(&self, name: &str, args: &Value) -> Result<Verdict> {
+        self.ask(&self.state(name, args)).await
+    }
+
+    /// What the judge reads for this call.
+    pub fn state(&self, name: &str, args: &Value) -> String {
         let (shown, a) = target(name, args);
         let a = crate::shell::shown_args(&a);
         let desc = self.def(name, args).and_then(|d| d["description"].as_str()).unwrap_or_default();
         let user = self.latest();
         let asked = if user.is_empty() { "(nothing)".to_string() } else { user.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n") };
-        let msg = format!("User's messages (latest last):\n{asked}\n\nTool: {shown}\nWhat it does: {desc}\nArguments: {a}");
-        self.ask(&msg).await
+        format!("User's messages (latest last):\n{asked}\n\nTool: {shown}\nWhat it does: {desc}\nArguments: {a}")
     }
 
     async fn ask(&self, msg: &str) -> Result<Verdict> {
@@ -163,16 +167,28 @@ pub fn target(name: &str, args: &Value) -> (String, Value) {
 /// Before a card: the judge's say. Ok(true) = run without asking (the panel got an `auto` event);
 /// otherwise the card goes out, with `judge` on it when the judge answered.
 pub async fn approve(io: &Io, judge: &Option<Judge>, call: &str, name: &str, args: &Value, mut ev: Value) -> bool {
+    // for the log: what the judge was asked
+    let mut note = json!({});
     // Seita (2026-12-20): destructive calls and shell writes are judged too, but only to assist: the card always shows.
     if let Some(j) = judge.as_ref().filter(|j| j.cfg.enabled) {
         let must_ask = j.hard(name, args, &ev);
         io.emit(json!({"ev": "judging", "call": call})).await;
-        match tokio::time::timeout(TIMEOUT, j.judge(name, args)).await {
+        let state = j.state(name, args);
+        if io.log.on() {
+            note = json!({"threshold": j.cfg.threshold, "state": state, "must_ask": must_ask});
+        }
+        match tokio::time::timeout(TIMEOUT, j.ask(&state)).await {
             Ok(Ok(v)) => {
                 let info = v.to_json(&j.cfg.model);
                 if !must_ask && v.allows(j.cfg.threshold) {
                     io.emit(json!({"ev": "auto", "call": call, "judge": info})).await;
                     io.set_why(call, json!({"by": "judge", "judge": info}));
+                    if io.log.on() {
+                        for (k, v) in [("call", json!(call)), ("name", json!(name)), ("args", crate::shell::shown_args(args)), ("judge", info), ("answer", json!("auto"))] {
+                            note[k] = v;
+                        }
+                        io.log.write("approval", note);
+                    }
                     return true;
                 }
                 ev["judge"] = info;
@@ -182,7 +198,7 @@ pub async fn approve(io: &Io, judge: &Option<Judge>, call: &str, name: &str, arg
         }
     }
     let judge = ev["judge"].clone();
-    let ok = crate::work::ask(io, ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false));
+    let ok = crate::work::ask_noted(io, ev, note).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false));
     io.set_why(call, json!({"by": if ok { "you" } else { "declined" }, "judge": judge}));
     ok
 }

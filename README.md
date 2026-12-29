@@ -173,6 +173,16 @@ irori-agent's own, irori's registry); a new source such as an MCP server only im
 Nothing runs between turns. Closing the panel does not stop a turn; the Stop button kills it (Esc does not: irori closes the panel).
 Conversations and memories are in `$XDG_STATE_HOME/irori/ai/agent.db` (images are never stored).
 
+**Log turns for tuning** (Settings > Chat, off by default) writes each turn to
+`$XDG_STATE_HOME/irori/ai/log/<day>/<time>-<conversation>.jsonl`: the prompts and replies, token counts, every tool call
+(run_code's too), each approval with what the judge read and said and what you answered, retries and warnings. It holds
+whatever the chat and the tools read; API keys are blanked and pictures written as type and size. Logs go after 30 days
+(7 or 90), past 500 MB, or with their conversation. For example, what the judge held back and you allowed:
+
+```sh
+cat ~/.local/state/irori/ai/log/*/*.jsonl | jq -r 'select(.ev == "approval" and .judge.p != null and .judge.p < .threshold and .answer == "allowed") | [.judge.p, .name] | @tsv'
+```
+
 Other subcommands: `list`, `show <id>`, `folder [path]`, `delete <id>`, `prune <days>`, `models` (all take `--config '{...}'`).
 
 ## Install (Nix, home-manager)
