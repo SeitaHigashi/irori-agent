@@ -5,7 +5,7 @@
 //! A Sub Project is a chat like Main with its own threads, folder, instructions and memories. Projects
 //! may ask each other ([`AskProject`]); only Main hands them work and creates them.
 
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use std::sync::{Arc, Mutex};
 
@@ -24,17 +24,46 @@ use crate::Turn;
 pub const MAIN: &str = "main";
 
 pub const MAIN_PROMPT: &str = "You are Main, the user's resident assistant; this conversation never ends.\n\
-- Do small things yourself: desktop controls, memories, short questions, one quick look-up.\n\
-- For research, changing files, running commands or any long work, call start_thread. A thread sees only the task you write, so put in it everything it needs (goal, constraints, what to report). Separate jobs go to separate threads.\n\
-- You cannot run commands or write files yourself.\n\
-- Do not wait for a thread. Say in one line what you started; its report appears to the user on the thread's card. Set then: true only when the user asked you to go on with something once it is done.\n\
+- Your job is to hand work out, not to do it here. Do yourself only what one or two tool calls finish: desktop controls, memories, reading a thread, a question you can answer from what you know, one look-up of a single fact.\n\
+- Everything else goes to start_thread at once, before you try it yourself: research and comparing, files, code, commands, finding the cause of a problem, anything with several steps. When unsure, start a thread. You cannot run commands or write files.\n\
+- A thread sees only the task you write, so put in it everything it needs (goal, constraints, what to report). Separate jobs go to separate threads.\n\
+- Do not wait for a thread or work on its job too. Say in one line what you started; its report appears to the user on the thread's card. Set then: true only when the user asked you to go on with something once it is done.\n\
 - To add to or correct a thread's work use message_thread; to read its report use read_thread.";
 
 /// What a Sub Project's chat is, after its name.
-pub const PROJECT_PROMPT: &str = "- Do small things yourself. For research, changing files, running commands or any long work, call start_thread; a thread sees only the task you write. You cannot run commands or write files yourself.\n\
-- Do not wait for a thread. Say in one line what you started. Set then: true only when the user asked you to go on with something once it is done.\n\
+pub const PROJECT_PROMPT: &str = "- Your job is to hand work out, not to do it here. Do yourself only what one or two tool calls finish, such as one look-up of a single fact.\n\
+- Everything else goes to start_thread at once, before you try it yourself: research and comparing, files, code, commands, finding the cause of a problem, anything with several steps. When unsure, start a thread. You cannot run commands or write files. A thread sees only the task you write.\n\
+- Do not wait for a thread or work on its job too. Say in one line what you started. Set then: true only when the user asked you to go on with something once it is done.\n\
 - To add to or correct a thread's work use message_thread; to read its report use read_thread.\n\
 - To ask what another project (or Main) knows, use ask_project; it only answers, it does no work.";
+
+/// web_search and web_fetch calls a managing chat has per turn, together: one look-up, not research.
+pub const LOOK_UPS: usize = 2;
+
+/// A web tool of a managing chat: past [`LOOK_UPS`] it says to start a thread instead. The prompt alone
+/// did not keep Main from doing the research itself (Seita, 2026-12-29).
+pub struct Quick {
+    pub tool: Box<dyn Tool<Turn>>,
+    /// Calls so far this turn, over both web tools.
+    pub used: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool<Turn> for Quick {
+    fn schema(&self) -> Value {
+        self.tool.schema()
+    }
+    fn needs_approval(&self, args: &Value) -> bool {
+        // no card for a call that will be refused
+        self.used.load(Relaxed) < LOOK_UPS && self.tool.needs_approval(args)
+    }
+    async fn call(&self, t: &mut Turn, args: Value) -> Result<Output> {
+        if self.used.fetch_add(1, Relaxed) >= LOOK_UPS {
+            bail!("this chat only looks up a little itself: give the rest to a thread with start_thread, saying what to find out");
+        }
+        self.tool.call(t, args).await
+    }
+}
 
 pub const MAIN_PROJECTS_PROMPT: &str = "- A job that belongs to a Sub Project's subject goes to it with assign_project; it starts its own threads, and you are not called when it finishes. Ask what a project knows with ask_project. Call create_project only when the user asks for a project.";
 
@@ -348,5 +377,31 @@ mod tests {
         assert!(read.load(Relaxed));
         assert!(look.call(&mut Turn {}, json!({"id": "nope"})).await.is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    struct Echo;
+
+    #[async_trait]
+    impl Tool<Turn> for Echo {
+        fn schema(&self) -> Value {
+            function("echo", "", json!({}), &[])
+        }
+        fn needs_approval(&self, _: &Value) -> bool {
+            true
+        }
+        async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
+            Ok(args.into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_managing_chat_looks_up_only_a_little() {
+        let t = Quick { tool: Box::new(Echo), used: Default::default() };
+        for _ in 0..LOOK_UPS {
+            assert!(t.needs_approval(&json!({})));
+            t.call(&mut Turn {}, json!({})).await.unwrap();
+        }
+        assert!(!t.needs_approval(&json!({})));
+        assert!(t.call(&mut Turn {}, json!({})).await.err().unwrap().to_string().contains("start_thread"));
     }
 }
