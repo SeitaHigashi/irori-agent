@@ -58,10 +58,24 @@ QtObject {
   readonly property string statusText: {
     if (!busy) return "";
     const n = approvals.length;
-    const r = items.filter(it => it.kind === "tool" && it.ok === undefined && it.phase === "running" && it.name !== "run_code").length;
+    const r = items.filter(it => it.kind === "tool" && it.ok === undefined && it.phase === "running" && !it.fresh && it.name !== "run_code").length;
     if (idle) return n ? "Waiting for your answer" : "Waiting for " + (r > 1 ? r + " running tools" : "a running tool");
     if (n) return activity + " · " + n + " waiting for you";
     return activity + (r && (activity === "Thinking" || activity === "Writing") ? " · " + r + " running" : "");
+  }
+  // A new call shows up only once it has run 200 ms, so one that returns at once doesn't flash
+  property Timer freshT: Timer { onTriggered: c.unfresh() }
+  function unfresh() {
+    const now = Date.now();
+    let next = 0;
+    items = items.map(it => {
+      if (!it.fresh) return it;
+      const left = it.since + 200 - now;
+      if (left <= 0) return Object.assign({}, it, { fresh: false });
+      next = next ? Math.min(next, left) : left;
+      return it;
+    });
+    if (next) { freshT.interval = next; freshT.start(); }
   }
   property int stepN: 0
   property int reportStep: 0
@@ -390,7 +404,8 @@ QtObject {
       break;
     case "tool": {
       const row = { kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args), sub: e.in === "run_code", of: e.of,
-                    phase: e.phase ?? "running", since: Date.now(), step: items[rowOf(e.of)]?.step ?? stepN };
+                    phase: e.phase ?? "running", since: Date.now(), step: items[rowOf(e.of)]?.step ?? stepN, fresh: true };
+      if (!freshT.running) { freshT.interval = 200; freshT.start(); }
       if (row.sub) { pushSub(row); break; }
       endOfReply();
       streamAt = -1; thinkAt = -1;

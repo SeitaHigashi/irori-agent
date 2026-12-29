@@ -572,6 +572,8 @@ Column {
       readonly property var it: parent?.it ?? ({})
       readonly property var rows: it.rows ?? []
       readonly property var calls: rows.filter(r => r.kind === "tool")
+      // too new to show (Chat.unfresh); one at a card shows at once
+      function early(r) { return r.kind === "tool" && r.ok === undefined && !!r.fresh && r.phase !== "asking"; }
       readonly property bool open: calls.length < 2 || !!root.openGroups[it.uid]
       property var held: []   // what was shown when a card opened: it stays, so nothing moves above the card
       readonly property bool hasCard: rows.some(r => root.openTools[r.uid])
@@ -581,8 +583,8 @@ Column {
       readonly property int steps: new Set(calls.map(r => r.step).filter(n => n)).size   // rounds of the model
       readonly property int failed: calls.filter(r => r.ok === false || r.why?.by === "declined").length
       // not finished: at a card, queued or running; a program counts only while none of its calls is open
-      readonly property int waiting: calls.filter(r => r.ok === undefined && !rows.some(o => o.of === r.id && o.ok === undefined)).length
-      readonly property bool running: calls.some(r => r.ok === undefined)
+      readonly property int waiting: calls.filter(r => r.ok === undefined && !early(r) && !rows.some(o => o.of === r.id && o.ok === undefined && !early(o))).length
+      readonly property bool running: calls.some(r => r.ok === undefined && !early(r))
       width: parent?.width ?? 0
       Item {
         visible: grp.calls.length > 1
@@ -611,7 +613,7 @@ Column {
         model: ScriptModel {   // closed: unfinished calls and open cards, and the programs of the shown ones
           id: shownRows
           values: {
-            const shown = grp.rows.filter(r => grp.open || (r.kind === "tool" && r.ok === undefined) || root.openTools[r.uid] || grp.held.includes(r.uid));
+            const shown = grp.rows.filter(r => !grp.early(r) && (grp.open || (r.kind === "tool" && r.ok === undefined) || root.openTools[r.uid] || grp.held.includes(r.uid)));
             return grp.rows.filter(r => shown.includes(r) || shown.some(o => o.of && o.of === r.id)).map(r => r.uid);
           }
         }
