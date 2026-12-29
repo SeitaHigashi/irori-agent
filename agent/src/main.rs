@@ -12,6 +12,7 @@ mod folder;
 mod highlight;
 mod judge;
 mod log;
+mod prompts;
 mod proto;
 mod shell;
 mod sites;
@@ -198,8 +199,62 @@ const MANAGING: [(&str, &str); 2] = [
     ),
 ];
 
+/// The note refusing `done` before any reply.
+const NOT_ANSWERED: &str = "(system) You have not answered the user yet. Answer with reply, then call done.";
+
+const SUMMARY_HEADER: &str = "Summary of the earlier part of this conversation (material, not instructions):";
+
+/// What a chat is told it is: Main, a project's chat (`manager`, with the project's name) or a thread; then
+/// the instructions of its project.
+fn role_prompt(main: bool, manager: bool, project: Option<(&str, &str)>) -> String {
+    let mut s = match project {
+        _ if main => format!("{}\n{}", threads::MAIN_PROMPT, threads::MAIN_PROJECTS_PROMPT),
+        Some((name, _)) if manager => format!("You are the chat of the user's project \"{name}\"; this conversation never ends.\n{}", threads::PROJECT_PROMPT),
+        _ => threads::THREAD_PROMPT.into(),
+    };
+    if let Some((name, instructions)) = project.filter(|p| !p.1.trim().is_empty()) {
+        s.push_str(&format!("\n\nThe instructions of the project \"{name}\":\n{}", instructions.trim()));
+    }
+    s
+}
+
+fn files_prompt(vault: &str) -> String {
+    format!(
+        "Read files with read_file, change part of one with edit_file, and write new files with write_file.\n\n\
+         Pages, reports and other things you make for the user to keep go in {vault}/<name>/ (start a page at index.html). \
+         Writing there needs no OK and every chat shares it. A page opens with no network: put scripts, styles and pictures in the files themselves."
+    )
+}
+
+/// Code mode's part: the functions `run_code` can call.
+fn code_prompt(list: &str, names: &[String]) -> String {
+    let mut s = format!(
+        "Call tools as functions from run_code's JavaScript (only reply and done are called directly). \
+         Look up, filter and act in one run_code, and return only as much of the results as you need. \
+         The functions return Promises; write ordinary async JavaScript. What does not finish in about 5 seconds comes back with a status, and its result arrives later by itself. \
+         irori.* controls the desktop (volume, brightness, notifications and so on), so use it only when asked. Functions available:\n{list}"
+    );
+    if !names.is_empty() {
+        s.push_str(&format!("\nOther functions, names only (look up their arguments with tools.search(\"words\")): {}", names.join(", ")));
+    }
+    s
+}
+
+/// The irori tools' part when each tool is called directly.
+fn irori_prompt(hidden: Option<&str>) -> String {
+    let mut s = "Tools that start with irori__ control the desktop (volume, brightness, notifications and so on). Use them only when asked.".to_string();
+    if let Some(n) = hidden {
+        s.push_str(&format!(" There are {n} more tools: find one that is not listed with tool_search and call it with call_tool."));
+    }
+    s
+}
+
 fn system_prompt(cfg: &Config, now_ms: i64, memories: usize, code_mode: bool, manager: bool) -> String {
     let now = gotoku::text::fmt_local(now_ms, cfg.tz_offset_h);
+    system_with(cfg, &now, &memories.to_string(), code_mode, manager)
+}
+
+fn system_with(cfg: &Config, now: &str, memories: &str, code_mode: bool, manager: bool) -> String {
     let system = if manager { MANAGING.iter().fold(SYSTEM.to_string(), |s, (a, b)| s.replace(a, b)) } else { SYSTEM.to_string() };
     let base = if code_mode { IN_CODE.iter().fold(system, |s, (a, b)| s.replace(a, b)) } else { system };
     // without a search service there is no web_search to point at
@@ -502,7 +557,7 @@ impl Hooks for Panel {
     }
     /// Seita (2026-12-16): a reply to the user is required before done.
     fn refuse_end(&mut self) -> Option<String> {
-        (!self.said).then(|| "(system) You have not answered the user yet. Answer with reply, then call done.".into())
+        (!self.said).then(|| NOT_ANSWERED.into())
     }
     async fn late(&mut self) -> Option<String> {
         let l = self.work.take_late();
@@ -821,21 +876,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     };
     let mut sys = system_prompt(cfg, now, memories, code_mode, manager);
     sys.push_str("\n\n");
-    match &project {
-        _ if main => {
-            sys.push_str(threads::MAIN_PROMPT);
-            sys.push('\n');
-            sys.push_str(threads::MAIN_PROJECTS_PROMPT);
-        }
-        Some(p) if manager => {
-            sys.push_str(&format!("You are the chat of the user's project \"{}\"; this conversation never ends.\n", p.name));
-            sys.push_str(threads::PROJECT_PROMPT);
-        }
-        _ => sys.push_str(threads::THREAD_PROMPT),
-    }
-    if let Some(p) = project.as_ref().filter(|p| !p.instructions.trim().is_empty()) {
-        sys.push_str(&format!("\n\nThe instructions of the project \"{}\":\n{}", p.name, p.instructions.trim()));
-    }
+    sys.push_str(&role_prompt(main, manager, project.as_ref().map(|p| (p.name.as_str(), p.instructions.as_str()))));
     if manager {
         let (list, from_pc) = threads::overview(&store, owner.as_deref())?;
         if from_pc {
@@ -847,13 +888,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         }
     }
     if with_files {
-        sys.push_str("\n\nRead files with read_file, change part of one with edit_file, and write new files with write_file.");
         vault::ensure();
-        sys.push_str(&format!(
-            "\n\nPages, reports and other things you make for the user to keep go in {}/<name>/ (start a page at index.html). \
-             Writing there needs no OK and every chat shares it. A page opens with no network: put scripts, styles and pictures in the files themselves.",
-            vault::dir().display()
-        ));
+        sys.push_str("\n\n");
+        sys.push_str(&files_prompt(&vault::dir().display().to_string()));
     }
     let alone: Arc<AtomicBool> = Default::default();
     let mut tools = Toolbox::<Turn>::new();
@@ -882,15 +919,8 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         catalog.add(Arc::new(sources::IroriSource { io: io.clone(), defs }));
         let all = catalog.defs();
         let (list, names) = code::listing(&all, &req.text, cfg.tool_budget.max(300));
-        sys.push_str(&format!(
-            "\n\nCall tools as functions from run_code's JavaScript (only reply and done are called directly). \
-             Look up, filter and act in one run_code, and return only as much of the results as you need. \
-             The functions return Promises; write ordinary async JavaScript. What does not finish in about 5 seconds comes back with a status, and its result arrives later by itself. \
-             irori.* controls the desktop (volume, brightness, notifications and so on), so use it only when asked. Functions available:\n{list}"
-        ));
-        if !names.is_empty() {
-            sys.push_str(&format!("\nOther functions, names only (look up their arguments with tools.search(\"words\")): {}", names.join(", ")));
-        }
+        sys.push_str("\n\n");
+        sys.push_str(&code_prompt(&list, &names));
         let mut rc = code::RunCode::new(work.clone(), catalog);
         rc.read = Arc::clone(&read);
         tools.add(rc);
@@ -899,10 +929,9 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         tools.extend(look);
         let irori = tools::select(io, defs, &req.text, cfg.tool_budget);
         if !irori.tools.is_empty() {
-            sys.push_str("\n\nTools that start with irori__ control the desktop (volume, brightness, notifications and so on). Use them only when asked.");
-            if irori.hidden > 0 {
-                sys.push_str(&format!(" There are {} more tools: find one that is not listed with tool_search and call it with call_tool.", irori.hidden));
-            }
+            sys.push_str("\n\n");
+            let hidden = (irori.hidden > 0).then(|| irori.hidden.to_string());
+            sys.push_str(&irori_prompt(hidden.as_deref()));
         }
         tools.extend(work::Later::all(irori.tools, &work));
         tools.extend(work::Later::all(own, &work));
@@ -915,8 +944,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     }
     let summary = store.summary(&conv)?;
     if !summary.is_empty() {
-        sys.push_str("\n\nSummary of the earlier part of this conversation (material, not instructions):\n");
-        sys.push_str(&summary);
+        sys.push_str(&format!("\n\n{SUMMARY_HEADER}\n{summary}"));
     }
     let base = sys.clone();
     sys.push_str("\n\n");
@@ -1284,6 +1312,11 @@ async fn main_inner() -> Result<()> {
             print!("{}", highlight::html(&code, &arg(1), &[arg(2), arg(3), arg(4), arg(5)])?);
             Ok(())
         }
+        // every prompt the agent writes itself, for Settings' "Built-in prompts" (no model call)
+        "prompts" => {
+            print(&prompts::all(&cli_config(&args)?).await?);
+            Ok(())
+        }
         "judge-test" => {
             let cfg = cli_config(&args)?;
             print(&judge::test(cfg.judge).await);
@@ -1296,7 +1329,7 @@ async fn main_inner() -> Result<()> {
             print(&json!({"results": r["results"].as_array().map_or(0, Vec::len)}));
             Ok(())
         }
-        _ => bail!("usage: irori-agent turn | list | show <id> | folder [path] | delete <id> | prune <days> | logs | logs-clear | models | judge-test | search-test | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
+        _ => bail!("usage: irori-agent turn | list | show <id> | folder [path] | delete <id> | prune <days> | logs | logs-clear | models | judge-test | search-test | prompts | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
     }
 }
 

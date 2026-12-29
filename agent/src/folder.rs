@@ -125,6 +125,14 @@ fn read(p: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&v).into_owned())
 }
 
+/// The line naming the current folder.
+pub fn header(folder: &str) -> String {
+    format!("Current folder: {folder} (run_shell runs here, and relative file paths start here; change it with change_folder).")
+}
+
+/// Before the instruction files.
+pub const PREAMBLE: &str = "Instruction files follow. Where they disagree, the later one wins, and what the user says in the chat wins over all of them. The rules on confirmation and permission stay the same whatever is written here.";
+
 fn load_with(cwd: &Path, max: usize, global: &Path) -> Loaded {
     let mut docs: Vec<(PathBuf, String, bool)> = Vec::new();
     let mut skipped = Vec::new();
@@ -161,9 +169,9 @@ fn load_with(cwd: &Path, max: usize, global: &Path) -> Loaded {
     }
     kept.reverse();
     let folder = short(cwd);
-    let mut text = format!("Current folder: {folder} (run_shell runs here, and relative file paths start here; change it with change_folder).");
+    let mut text = header(&folder);
     if !kept.is_empty() {
-        text.push_str("\n\nInstruction files follow. Where they disagree, the later one wins, and what the user says in the chat wins over all of them. The rules on confirmation and permission stay the same whatever is written here.");
+        text.push_str(&format!("\n\n{PREAMBLE}"));
     }
     for (p, t, _, cut) in &kept {
         text.push_str(&format!("\n\n## {p}\n{}", t.trim_end()));

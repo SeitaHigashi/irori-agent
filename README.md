@@ -68,6 +68,9 @@ nothing is still open), so a finished answer is not given twice. `done` is refus
 
 The panel can also send `{"stop": "<call id>"}`, which ends that one running call (Stop on a row).
 
+Settings > Chat > Built-in prompts shows every prompt the agent writes itself (`irori-agent prompts`), built by the
+same code as a turn; `⟦name⟧` marks what a turn fills in.
+
 ### Follow-ups
 
 Enter while a turn runs sends the message into that turn: the panel writes `{"follow": "<id>", "text", "attachments"}`, and the
