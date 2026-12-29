@@ -190,7 +190,7 @@ QtObject {
 
   // Auto-approval (design doc: auto-approval by a judge model): a judge model decides before a confirm card.
   readonly property bool autoApprove: api.settings.autoApprove ?? false
-  readonly property var judgeRef: api.settings.judgeModel ?? null          // {provider, id}; null = same as chat
+  readonly property var judgeRef: api.settings.judgeModel ?? null          // {provider, id}; null = the first found, {id: ""} = none
   // judge candidates: only decision models (typed answers on <base>/systemone, no chat); chat LLMs are never
   // offered (Seita 2026-12-20). Found by Fetch list (`/models` output_modalities "decisions": OpenRouter,
   // llama-swap v262+) or marked by hand per provider (`decision`: ids) for servers that don't say.
@@ -200,12 +200,24 @@ QtObject {
   }
   readonly property var judgeModels: providers.reduce((all, p) =>
     all.concat(decisionIds(p).map(id => ({ provider: p.name, id: id, baseUrl: p.baseUrl ?? "" }))), [])
-  readonly property var judgeModel: (judgeRef && judgeModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? judgeModels[0] ?? null
+  readonly property var judgeModel: judgeRef?.id === "" ? null
+    : (judgeRef && judgeModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? judgeModels[0] ?? null
+  // The reviewer (design doc: a reviewer LLM): a chat model that decides on what the judge did not let through.
+  readonly property var reviewRef: api.settings.reviewModel ?? null        // {provider, id}; null = none
+  readonly property var reviewModel: chatModels.find(m => m.provider === reviewRef?.provider && m.id === reviewRef?.id) ?? null
+  readonly property string reviewRules: api.settings.reviewRules ?? ""     // trusted places and what to stop, in prose
   readonly property int judgeThreshold: api.settings.judgeThreshold ?? 70        // % of P(safe), 50..99
   property string judgeStatus: ""
-  function judgeConfig(key) {
-    return { enabled: autoApprove && !!judgeModel, base_url: judgeModel?.baseUrl ?? "", model: judgeModel?.id ?? "", api_key: key || null,
-             threshold: judgeThreshold / 100 };
+  // the endpoints whose keys a turn or Check now needs beyond the chat's own: [judge, reviewer]
+  function judgeUrls() { return [judgeModel, reviewModel].map(m => keyUrl(m?.baseUrl ?? "")); }
+  // one line per url, empty where the keyring has none
+  function keyCmd(urls) { return ["sh", "-c", 'for u; do [ -n "$u" ] && secret-tool lookup service irori-ai url "$u"; echo; done', "sh"].concat(urls); }
+  function judgeConfig(key, reviewKey) {
+    // low effort is enough for one ALLOW / BLOCK line
+    const effort = reviewModel && (effortSteps(reviewModel.id, reviewModel.provider).includes("low") ? "low" : reviewModel.effort);
+    return { enabled: autoApprove && !!(judgeModel || reviewModel), base_url: judgeModel?.baseUrl ?? "", model: judgeModel?.id ?? "", api_key: key || null,
+             threshold: judgeThreshold / 100, rules: reviewRules,
+             review: reviewModel ? { base_url: reviewModel.baseUrl, model: reviewModel.id, api_key: reviewKey || null, effort: effort || null } : null };
   }
 
   // the shell isolation's /tmp: one folder per conversation in memory, size limit in MB (Settings > Safety)
@@ -277,10 +289,10 @@ QtObject {
       + (r.added !== undefined ? " · +" + r.added + (r.removed ? " −" + r.removed : "") : "");
   }
 
-  function config(key, searchKey, judgeKey) {
+  function config(key, searchKey, judgeKey, reviewKey) {
     return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
       system: system, reasoning_effort: effort, look: look, search: search && searchKey ? { service: search.id, key: searchKey } : null, tool_budget: toolBudget, tool_mode: toolMode, report_every: reportEvery,
-      shell: shell, files: files, log: logTurns, log_days: logDays, scratch_mb: scratchMb, shell_allow: shellAllow, web_allow: webAllow, judge: judgeConfig(judgeKey) };
+      shell: shell, files: files, log: logTurns, log_days: logDays, scratch_mb: scratchMb, shell_allow: shellAllow, web_allow: webAllow, judge: judgeConfig(judgeKey, reviewKey) };
   }
 
   // the API key file, where there is no Secret Service
@@ -672,20 +684,19 @@ QtObject {
   // Check now for the judge: one sample call through `judge-test`; remembers whether logprobs came back
   function setAutoApprove(on) { api.set("autoApprove", on); }
   function judgeCheck() {
-    if (!judgeModel) { judgeStatus = "No decision model: Fetch list on a provider that has one"; return; }
+    if (!judgeModel && !reviewModel) { judgeStatus = "No model: pick a judge or a reviewer"; return; }
     judgeStatus = "Checking…";
     judgeCk.out = "";
-    judgeCk.command = ["secret-tool", "lookup", "service", "irori-ai", "url", keyUrl(judgeModel.baseUrl)];
+    judgeCk.command = keyCmd(judgeUrls());
     judgeCk.running = true;
   }
   property Process judgeCk: Process {
     property string out: ""
-    stdout: StdioCollector { onStreamFinished: judgeCk.out = text.trim() }
+    stdout: StdioCollector { onStreamFinished: judgeCk.out = text }
     onExited: {
-      let k = judgeCk.out;
-      if (!k) { keyFile.reload(); k = keyFile.text().trim(); }
-      const c = s.judgeConfig(k); c.enabled = true;
-      judgeProc.who = s.judgeModel.provider + "/" + s.judgeModel.id;
+      const keys = judgeCk.out.split("\n");
+      const file = () => { keyFile.reload(); return keyFile.text().trim(); };
+      const c = s.judgeConfig(keys[0] || file(), keys[1] || file()); c.enabled = true;
       judgeProc.request = JSON.stringify({ judge: c });
       judgeProc.command = s.agentCmd(["judge-test", "--config", "-"]);
       judgeProc.running = true;
@@ -693,7 +704,6 @@ QtObject {
   }
   property Process judgeProc: Process {
     property string request: ""
-    property string who: ""
     stdinEnabled: true
     onStarted: { write(request); request = ""; stdinEnabled = false; }
     onRunningChanged: if (!running) stdinEnabled = true
@@ -703,8 +713,9 @@ QtObject {
       let j = null;
       try { j = JSON.parse(judgeOut.text); } catch (x) {}
       if (!j) { s.judgeStatus = "Failed · " + judgeErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 140); return; }
-      s.judgeStatus = (j.safe ? "safe" : "unsafe") + (j.p !== null && j.p !== undefined ? " " + Math.round(j.p * 100) + "%" : " (no logprobs)")
-        + " · " + (j.ms / 1000).toFixed(1) + " s";
+      const say = (name, r, ok) => !r ? "" : name + " " + (r.error ? "failed: " + r.error.slice(0, 100) : ok + " · " + (r.ms / 1000).toFixed(1) + " s");
+      s.judgeStatus = [say("judge", j.judge, (j.judge?.safe ? "safe" : "unsafe") + (j.judge?.p != null ? " " + Math.round(j.judge.p * 100) + "%" : "")),
+                       say("reviewer", j.review, j.review?.safe ? "allows" : "blocks")].filter(x => x).join(", ");
     }
   }
 

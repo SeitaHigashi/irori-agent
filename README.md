@@ -180,7 +180,7 @@ whatever the chat and the tools read; API keys are blanked and pictures written 
 (7 or 90), past 500 MB, or with their conversation. For example, what the judge held back and you allowed:
 
 ```sh
-cat ~/.local/state/irori/ai/log/*/*.jsonl | jq -r 'select(.ev == "approval" and .judge.p != null and .judge.p < .threshold and .answer == "allowed") | [.judge.p, .name] | @tsv'
+cat ~/.local/state/irori/ai/log/*/*.jsonl | jq -r 'select(.ev == "approval" and ((.judge.first.p // .judge.p) // 1) < .threshold and .answer == "allowed") | [(.judge.first.p // .judge.p), .name] | @tsv'
 ```
 
 Other subcommands: `list`, `show <id>`, `folder [path]`, `delete <id>`, `prune <days>`, `models` (all take `--config '{...}'`).
@@ -212,7 +212,15 @@ call, is asked one typed question on `<base URL>/systemone` (OpenRouter: also `/
 when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Once a conversation has read something from this PC (a shell command, the screen, an
 attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first, unless its site is allowed (settings `webAllow`, Settings > Safety, or "Always allow" on the card): an entry is a host (`docs.rs`, not its subdomains) or a host and a path (`github.com/me`), https only, and a redirect to a site that is not allowed is not followed. An address also opens as it is, without a card, when you typed it in the chat or `web_search` returned it as a result; one the model put together or changed still asks. Destructive tools always ask, and so do file writes and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
 
-Each tool row says why the call ran: `Judge NN%` (the judge let it), `Allowed` (no permission needed: the allowed
+**Reviewer** (Settings > Safety > *Reviewer model*, none by default): an ordinary chat model for what the judge did not
+let through (`reviewModel`; with *Judge model* set to None it is the only check). It reads all you wrote in the chat
+(the latest 16,000 characters), your *Rules* (`reviewRules`, prose: places you trust, things to stop; the judge reads
+them too) and the call, never the AI's text or tool results, and answers ALLOW or BLOCK with a reason. A blocked call
+does not run and shows no card: the AI gets the reason and can try another way. "Don't push" holds until you lift it.
+After 3 blocks in a row, or 20 in one turn, the card is back. An error, an unreadable answer or 30 s without one shows
+the card. What always asks (above) still always asks. It is sent with effort `low` where the model has it.
+
+Each tool row says why the call ran: `Judge NN%` (the judge let it), `Reviewer` (the reviewer did; `Blocked` when it stopped it), `Allowed` (no permission needed: the allowed
 list, a tool on Auto, a built-in), `Isolated` (ran in the isolation and wrote nothing) or `You` (approved on a card);
 the reason is on the row's detail card and saved with the conversation.
 

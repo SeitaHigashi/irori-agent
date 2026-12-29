@@ -250,7 +250,7 @@ impl Work {
     }
 
     /// Asks for the user's OK (through the judge first).
-    pub async fn approve(&self, call: &str, name: &str, args: &Value) -> bool {
+    pub async fn approve(&self, call: &str, name: &str, args: &Value) -> crate::judge::Answer {
         let mut ev = json!({"ev": "approve", "call": call, "name": name, "args": args});
         crate::shell::card_into(&mut ev, &self.io.allow, name, args);
         crate::sites::card_into(&mut ev, name, args);
@@ -274,10 +274,10 @@ impl Work {
             let w = me.clone();
             me.run(key, async move {
                 if asks {
-                    if !w.approve(&call, &tool.name(), &args).await {
-                        return json!({"error": gotoku::agent::DECLINED});
+                    if let Some(v) = w.approve(&call, &tool.name(), &args).await.refusal(gotoku::agent::DECLINED) {
+                        return v;
                     }
-                    w.phase(key, Phase::Running).await; // the judge said yes
+                    w.phase(key, Phase::Running).await; // the judge or the reviewer said yes
                 }
                 match tool.call(&mut Turn::default(), args).await {
                     Ok(o) => o.value,

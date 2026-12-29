@@ -277,28 +277,33 @@ QtObject {
 
   // 2. the turn
   property bool turnHasKey: false
-  property string judgeKey: ""
+  property var judgeKeys: []      // [judge, reviewer]
   property string turnKey: ""
-  // the judge on another endpoint needs that endpoint's key (looked up only when auto-approval is on)
+  // a judge or reviewer on another endpoint needs that endpoint's key (looked up only when auto-approval is on)
   function startTurn(key) {
     if (!pending) { busy = false; return; }
     turnKey = key;
-    if (s.autoApprove && s.judgeModel && s.keyUrl(s.judgeModel.baseUrl) !== s.keyUrl(s.baseUrl)) {
-      judgeKeyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", s.keyUrl(s.judgeModel.baseUrl)];
+    const own = s.autoApprove ? s.judgeUrls().map(u => u && u !== s.keyUrl(s.baseUrl) ? u : "") : ["", ""];
+    if (own.some(u => u)) {
+      judgeKeyLookup.command = s.keyCmd(own);
       judgeKeyLookup.running = true;
       return;
     }
-    launch(key, key);
+    launch(key, [key, key]);
   }
   property Process judgeKeyLookup: Process {
     property string out: ""
-    stdout: StdioCollector { onStreamFinished: c.judgeKeyLookup.out = text.trim() }
-    onExited: c.launch(c.turnKey, c.judgeKeyLookup.out)
+    stdout: StdioCollector { onStreamFinished: c.judgeKeyLookup.out = text }
+    onExited: {
+      const found = c.judgeKeyLookup.out.split("\n");
+      // same endpoint as the chat: the chat's key
+      c.launch(c.turnKey, c.s.judgeUrls().map((u, i) => u === c.s.keyUrl(c.s.baseUrl) ? c.turnKey : found[i] ?? ""));
+    }
   }
-  function launch(key, jkey) {
+  function launch(key, jkeys) {
     if (!pending) { busy = false; return; }
     turnHasKey = !!key;
-    judgeKey = jkey || "";
+    judgeKeys = jkeys;
     if (!s.search) { go(""); return; }
     searchKeyLookup.out = "";
     searchKeyLookup.command = ["secret-tool", "lookup", "service", "irori-ai", "url", s.search.url];
@@ -317,8 +322,8 @@ QtObject {
   }
   function go(searchKey) {
     if (!pending) { busy = false; return; }
-    const req = Object.assign({}, pending, { config: s.config(turnKey, searchKey, judgeKey) });
-    pending = null; judgeKey = ""; turnKey = "";
+    const req = Object.assign({}, pending, { config: s.config(turnKey, searchKey, judgeKeys[0], judgeKeys[1]) });
+    pending = null; judgeKeys = []; turnKey = "";
     agent.request = JSON.stringify(req);
     agent.command = s.agentCmd(["turn"]);
     agent.running = true;

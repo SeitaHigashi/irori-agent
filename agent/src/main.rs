@@ -65,8 +65,6 @@ struct Config {
     tz_offset_h: i32,
     /// Directory of agent.db; default $XDG_STATE_HOME/irori/ai.
     state_dir: String,
-    /// Messages of earlier turns the judge reads for what you asked (the model itself gets all since the last compaction).
-    history: usize,
     /// The model's context window in tokens; old tool results are masked past it minus headroom.
     /// 0 (default): ask the server (llama-swap / llama.cpp props, or /models).
     context_tokens: usize,
@@ -106,7 +104,6 @@ impl Default for Config {
             search: None,
             tz_offset_h: 9,
             state_dir: String::new(),
-            history: 12,
             context_tokens: 0,
             tool_budget: 1500,
             tool_mode: "auto".into(),
@@ -675,11 +672,12 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let db = db_path(cfg)?;
     let store = Store::open(&db)?;
     if cfg.log {
-        let secrets = [&cfg.api_key, &cfg.judge.api_key, &cfg.search.as_ref().and_then(|s| s.key.clone())].into_iter().flatten().cloned().collect();
+        let secrets = [&cfg.api_key, &cfg.judge.api_key, &cfg.judge.review.as_ref().and_then(|r| r.api_key.clone()), &cfg.search.as_ref().and_then(|s| s.key.clone())].into_iter().flatten().cloned().collect();
         match io.log.open(&state_dir(cfg)?, &conv, cfg.log_days, cfg.tz_offset_h, secrets) {
             Ok(()) => io.log.write("turn", json!({"conversation": conv, "text": req.text, "attachments": req.attachments.len(), "model": cfg.model, "vision_model": cfg.vision_model,
                 "base_url": cfg.base_url, "effort": cfg.reasoning_effort, "tool_mode": cfg.tool_mode, "tool_budget": cfg.tool_budget,
-                "judge": {"enabled": cfg.judge.enabled, "model": cfg.judge.model, "threshold": cfg.judge.threshold}, "version": env!("CARGO_PKG_VERSION")})),
+                "judge": {"enabled": cfg.judge.enabled, "model": cfg.judge.model, "threshold": cfg.judge.threshold,
+                    "rules": cfg.judge.rules, "review": cfg.judge.review.as_ref().map(|r| &r.model)}, "version": env!("CARGO_PKG_VERSION")})),
             Err(e) => tracing::warn!(error = %e, "could not open the log"),
         }
     }
@@ -718,19 +716,20 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     // irori's tools (the panel lists them); how the model reaches them depends on tool_mode
     let defs = tools::fetch(io).await;
     let all_defs = defs.clone();
-    let judge = cfg.judge.enabled.then(|| {
-        let mut said = users_words(&store, &conv, cfg.history);
-        // a thread's task is Main's text: what the user asked is in Main's conversation
-        if req.text.starts_with(FROM_MAIN) {
-            said.extend(users_words(&store, threads::MAIN, cfg.history));
-            if let Some(p) = owner.as_deref().filter(|p| *p != conv) {
-                said.extend(users_words(&store, p, cfg.history));
-            }
-        } else if !req.text.starts_with("(system)") {
-            said.push(req.text.clone());
+    // what the user typed, oldest first, for the judge and for web_fetch (see sites.rs)
+    let mut said = Vec::new();
+    // a thread's task is Main's text: what the user asked is in Main's conversation
+    if req.text.starts_with(FROM_MAIN) {
+        said.extend(store.typed(threads::MAIN)?);
+        if let Some(p) = owner.as_deref().filter(|p| *p != conv) {
+            said.extend(store.typed(p)?);
         }
-        judge::Judge::new(cfg.judge.clone(), said, defs.clone())
-    });
+    }
+    said.extend(store.typed(&conv)?);
+    if !req.text.starts_with(FROM_MAIN) && !req.text.starts_with("(system)") {
+        said.push(req.text.clone());
+    }
+    let judge = cfg.judge.enabled.then(|| judge::Judge::new(cfg.judge.clone(), said.clone(), defs.clone()));
     let read = sources::ReadPc::default();
     read.store(store.has_read(&conv)? || !req.attachments.is_empty(), Relaxed);
     let make = |model: &str, forced: bool| client(cfg, model, forced);
@@ -789,16 +788,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         let web = Arc::new(Web::with_search(cfg.search(), USER_AGENT)?);
         io.sites.add(cfg.web_allow.iter().cloned());
         // addresses the user typed, here or (for a thread Main started) in Main
-        let mut typed = store.typed(&conv)?;
-        if req.text.starts_with(FROM_MAIN) {
-            typed.extend(store.typed(threads::MAIN)?);
-            if let Some(p) = owner.as_deref().filter(|p| *p != conv) {
-                typed.extend(store.typed(p)?);
-            }
-        } else if !req.text.starts_with("(system)") {
-            typed.push(req.text.clone());
-        }
-        typed.iter().for_each(|t| io.sites.saw_in(t));
+        said.iter().for_each(|t| io.sites.saw_in(t));
         let look_ups: Arc<AtomicUsize> = Default::default();
         let mut v: Vec<Box<dyn Tool<Turn>>> = gotoku::web::tools(Arc::clone(&web))
             .into_iter()
@@ -1083,16 +1073,6 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     Ok(())
 }
 
-/// What the user typed in the conversation's recent messages (not what Main wrote there).
-fn users_words(store: &Store, conv: &str, limit: usize) -> Vec<String> {
-    let msgs = store.context(conv, limit).unwrap_or_default();
-    let texts = msgs.iter().filter(|m| m.role == "user").filter_map(|m| match &m.content {
-        Some(Content::Text(t)) => Some(t),
-        _ => None,
-    });
-    texts.filter(|t| !t.starts_with(FROM_MAIN) && !t.starts_with("(system)")).map(String::from).collect()
-}
-
 /// The last thing said to the user in these messages: a thread's report.
 fn report_of(msgs: &[Message]) -> String {
     let replies = msgs.iter().rev().flat_map(|m| m.tool_calls.iter().flatten().rev()).filter(|c| c.function.name == "reply");
@@ -1306,7 +1286,7 @@ async fn main_inner() -> Result<()> {
         }
         "judge-test" => {
             let cfg = cli_config(&args)?;
-            print(&judge::test(cfg.judge).await?);
+            print(&judge::test(cfg.judge).await);
             Ok(())
         }
         // the panel's Check now: one real search

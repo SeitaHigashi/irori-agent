@@ -110,8 +110,11 @@ impl later::Host for Program {
             let w = work.clone();
             Box::pin(work.scoped(key, async move {
                 // asks the panel when the call's policy says so
-                if src.needs_ok(&name, &args, &def) && !w.approve(&id, &name, &args).await {
-                    return json!({"error": format!("the user did not allow {name}")});
+                if src.needs_ok(&name, &args, &def) {
+                    let refused = w.approve(&id, &name, &args).await.refusal(&format!("the user did not allow {name}"));
+                    if let Some(v) = refused {
+                        return v;
+                    }
                 }
                 w.phase(key, Phase::Running).await;
                 match src.call(&name, args).await {
