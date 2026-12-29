@@ -1390,7 +1390,8 @@ Column {
     Row {
       spacing: 8
       Small { width: implicitWidth; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: root.t.textXs
-        text: (root.st?.vault.artifacts.length ?? 0) + " artifacts · " + root.size(root.st?.vault.used ?? 0) + " of 1 GB" }
+        readonly property int n: (root.st?.vault.artifacts ?? []).filter(a => !root.st.vaultGone.includes(a.name)).length
+        text: n + (n === 1 ? " artifact · " : " artifacts · ") + root.size(root.st?.vault.used ?? 0) + " of 1 GB" }
       Btn { height: 24; label: "Show folder"; onClicked: root.st.showArtifact("") }
     }
   }
