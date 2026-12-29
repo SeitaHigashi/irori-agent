@@ -15,13 +15,15 @@ Two parts in one repository:
 
 The panel opens on **Main**, one conversation that never ends. It does small things itself and starts a **thread** for
 longer work (`start_thread`; it has no shell or file tools of its own). Each thread is a conversation that runs its own
-`irori-agent turn`; its last reply is the report, shown on the card in Main. At most "Threads at once" (Settings, 2) run
+`irori-agent turn`; its last reply is the report, shown on the card in Main; when a thread Main (or a project) started or wrote to finishes, that
+chat is called once and tells you the result in a line or two (not after your own words to a thread, or after Stop). At most "Threads at once" (Settings, 2) run
 together, one per folder (home aside); the rest wait as Queued. `message_thread` and `read_thread` follow a thread up.
 The list (`irori-agent threads`) has each one's state and report. Text Main writes to a thread starts with `[from Main] `
 and is never taken as the user's words by the judge. Chats from earlier versions appear as finished threads.
 
 **/compact.** `/compact [what to keep]` in the input, and by itself after a reply once the conversation passes 70% of the
-model's window: everything but the last 4 exchanges is summarized (gotoku's `compact`). The messages stay on screen under a
+model's window (Main and project chats also once the talk itself passes about 8K tokens): everything but the last 4 exchanges
+(fewer in Main and project chats when those are long) is summarized (gotoku's `compact`). The messages stay on screen under a
 divider; the model is sent the summary instead.
 
 **Handing work out.** Main and project chats do only what a call or two finishes: each turn they have 2 `web_search` /
