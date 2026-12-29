@@ -59,6 +59,12 @@ Column {
   function hex(c) { return String(Qt.rgba(c.r, c.g, c.b, 1)); }
   function turn(c, d) { return hex(Qt.hsla((c.hslHue + d) % 1, c.hslSaturation, c.hslLightness, 1)); }
   readonly property var codeColors: ({ kw: hex(t.accent), str: turn(t.accent, 1 / 3), num: turn(t.accent, 2 / 3), com: hex(t.fgDim) })
+  // irori's hover / press layer (and tooltip) on the MouseArea this sits in, where this irori has it.
+  component Fb: Item {
+    property var tip
+    property var accent
+    Component.onCompleted: if (root.api?.feedback) root.api.feedback(parent, { tip, accent })
+  }
   // Colored RichText for a piece of code: `irori-agent highlight` (tree-sitter) runs once per code + language
   // and the answer is kept in State.hlCache. html stays "" for a language it doesn't know (the code shows plain).
   component Hl: Process {
@@ -118,10 +124,11 @@ Column {
     property bool on: false
     property string tip: ""
     signal clicked()
-    width: 26; height: 26; radius: 8
-    color: on ? root.t.accent : ma.containsMouse ? root.ink(0.09) : root.ink(0.05)
+    width: 26; height: 26; radius: root.t.radiusSm ?? 8
+    color: on ? root.t.accent : (ma.containsMouse && !root.api?.feedback) ? root.ink(0.09) : root.ink(0.05)
     Icon { anchors.centerIn: parent; code: ib.code; color: ib.on ? root.t.onAccent : root.t.fg }
-    MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ib.clicked() }
+    MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ib.clicked()
+      Fb { tip: ib.tip; accent: ib.on } }
   }
   component Btn: Rectangle {
     id: b
@@ -129,11 +136,12 @@ Column {
     property bool primary: false
     property real maxWidth: 10000
     signal clicked()
-    width: Math.min(bl.implicitWidth + 24, maxWidth); height: 30; radius: 9
-    color: primary ? root.t.accent : bm.containsMouse ? root.ink(0.09) : root.ink(0.06)
+    width: Math.min(bl.implicitWidth + 24, maxWidth); height: 30; radius: root.t.radiusSm ?? 9
+    color: primary ? root.t.accent : (bm.containsMouse && !root.api?.feedback) ? root.ink(0.09) : root.ink(0.06)
     Text { id: bl; anchors.centerIn: parent; width: Math.min(implicitWidth, b.width - 24); elide: Text.ElideMiddle; textFormat: Text.PlainText; text: b.label; font.family: root.t.font; font.pixelSize: root.t.textSm
       color: b.primary ? root.t.onAccent : root.t.fg }
-    MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked() }
+    MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked()
+      Fb { accent: b.primary } }
   }
   // Consecutive tool rows become one {kind: "tools", rows} block (design doc: grouped tool calls);
   // run_code's own calls (sub) stay in it, drawn under run_code
@@ -201,7 +209,8 @@ Column {
     }
     Text { visible: dv.lines.length > 12; text: dv.all ? "Show less" : "Show all " + dv.lines.length + " lines"
       font.family: root.t.font; font.pixelSize: root.small; color: root.t.accent
-      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dv.all = !dv.all } }   // allow-raw: inline link
+      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dv.all = !dv.all
+        Fb {} } }   // allow-raw: inline link
     Small { visible: dv.more > 0; color: root.warn; text: dv.more + " more changed or nearby lines are not shown here" }
   }
 
@@ -220,7 +229,8 @@ Column {
       color: root.t.fg
       text: root.view === "history" ? "Threads" : root.view === "project" ? (root.st?.draftProject ? "New project" : root.projectName)
         : (root.c?.title() ?? "") + (root.manager && !root.stage ? " ▾" : "")
-      MouseArea { anchors.fill: parent; enabled: !root.stage && root.manager; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: root.toggleView("history") }   // allow-raw: title opens the tree
+      MouseArea { anchors.fill: parent; enabled: !root.stage && root.manager; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: root.toggleView("history")
+        Fb {} }   // allow-raw: title opens the tree
     }
     IconBtn { id: info; visible: root.pane === "" && root.view !== "history" && (root.c?.isProject ?? false); code: 0xF02FD; on: root.view === "project"; tip: "Folder, instructions, memory"; onClicked: root.toggleView("project") }   // information
     IconBtn { visible: root.view === "chat" && (root.c?.items.length ?? 0) > 0; code: 0xF018F; tip: "Copy all as Markdown (Ctrl+Shift+Y)"; onClicked: root.c.copyAll() }   // content-copy
@@ -238,7 +248,7 @@ Column {
   // Main: how the threads stand (a click opens the tree)
   Row {
     id: chips
-    readonly property var mine: (root.st?.threads ?? []).filter(t => (t.project ?? "") === (root.c?.projectId ?? ""))
+    readonly property var mine: (root.st?.threads ?? []).filter(t => (t.project ?? "") === (root.c?.projectId ?? "") && !root.st.trashed.includes(t.id))
     readonly property var states: mine.map(t => root.st.stateOf(t.id))
     readonly property int working: states.filter(x => x === "Working" || x === "Queued").length
     readonly property int asking: root.st?.waiting ?? 0
@@ -391,7 +401,7 @@ Column {
         anchors.right: parent.right
         width: Math.min(parent.width - 60, ut.implicitWidth + 24)
         height: ut.implicitHeight + 16
-        radius: 12
+        radius: root.t.radiusLg ?? 12
         color: root.card
         border.color: root.ink(0.06)
         Text { id: ut; x: 12; y: 8; width: parent.width - 24; wrapMode: Text.Wrap
@@ -414,7 +424,7 @@ Column {
       readonly property string report: chat?.busy ? "" : record?.report || (chat?.items.slice().reverse().find(x => x.kind === "assistant")?.text ?? "")
       width: parent?.width ?? 0
       height: tcol.implicitHeight + 16
-      radius: 10
+      radius: root.t.radiusMd ?? 10
       color: tcard.ask ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.08) : root.ink(0.035)
       border.color: tcard.ask ? root.t.accent : root.ink(0.06)
       Column {
@@ -502,7 +512,7 @@ Column {
       Hl { id: hl; code: cb.seg.text; lang: cb.seg.lang ?? ""; want: !!cb.seg.closed }
       width: parent?.width ?? 0
       height: ccol.implicitHeight + 16
-      radius: 10
+      radius: root.t.radiusMd ?? 10
       color: root.ink(0.035)
       border.color: root.ink(0.06)
       Column {
@@ -539,7 +549,8 @@ Column {
       Text {
         text: (th.open ? "▾ " : "▸ ") + "Thinking" + (th.it.text ? "" : "…")
         font.family: root.t.font; font.pixelSize: root.small; color: root.t.fgDim
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: th.open = !th.open }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: th.open = !th.open
+          Fb {} }
       }
       Small { visible: th.open; text: th.it.text; font.pixelSize: root.small }
     }
@@ -580,7 +591,8 @@ Column {
           font.family: root.t.font; font.pixelSize: root.body; font.weight: Font.Medium; color: root.t.fg
         }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor   // allow-raw: group header toggle
-          onClicked: root.toggleGroup(grp.it.uid) }
+          onClicked: root.toggleGroup(grp.it.uid)
+            Fb {} }
       }
       Repeater {
         model: ScriptModel {   // closed: unfinished calls and open cards, and the programs of the shown ones
@@ -684,7 +696,8 @@ Column {
         Text { id: nm; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: (tc.it.sub ? "└ " : "") + tc.it.name
           font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
       }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(tc.it.uid) }   // allow-raw: row toggle
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(tc.it.uid)
+          Fb {} }   // allow-raw: row toggle
         Btn { id: stopBtn; visible: tc.open_ && tc.it.phase === "running" && /run_shell$/.test(tc.it.name) && tc.secs >= 3   // over the row toggle
           anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; height: 22; label: "Stop"; onClicked: root.c.stopCall(tc.it.id) }
       }
@@ -731,7 +744,7 @@ Column {
       readonly property string resText: all || !folded ? lines.join("\n") : lines.slice(0, 12).join("\n")
       width: parent?.width ?? 0
       height: dcol.implicitHeight + 16
-      radius: 10
+      radius: root.t.radiusMd ?? 10
       color: root.ink(0.035)
       border.color: root.ink(0.06)
       component Head: Text { textFormat: Text.PlainText; font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.fgDim }
@@ -771,7 +784,8 @@ Column {
         Mono { text: dc.it.ok === undefined ? (dc.it.phase === "asking" ? "(waiting for you)" : "(running…)") : dc.resText || "(empty)"; color: dc.it.ok === false ? root.warn : root.t.fg }
         Text { visible: dc.folded; text: dc.all ? "Show less" : "Show all (" + dc.lines.length + " lines)"
           font.family: root.t.font; font.pixelSize: root.small; color: root.t.accent
-          MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dc.all = !dc.all } }   // allow-raw: inline link
+          MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dc.all = !dc.all
+            Fb {} } }   // allow-raw: inline link
       }
     }
   }
@@ -782,7 +796,7 @@ Column {
       readonly property var it: parent?.it ?? ({})
       width: parent?.width ?? 0
       height: pcol.implicitHeight + 16
-      radius: 10
+      radius: root.t.radiusMd ?? 10
       color: root.ink(0.035)
       border.color: root.ink(0.06)
       Column {
@@ -838,7 +852,7 @@ Column {
       Rectangle {
         width: parent.width
         height: notes.implicitHeight + 16
-        radius: 10
+        radius: root.t.radiusMd ?? 10
         color: root.ink(0.05)
         Column {
           id: notes
@@ -848,7 +862,8 @@ Column {
           Text { text: "Handover " + (hc.open ? "▾" : "▸"); font.family: root.t.font; font.pixelSize: root.small; color: root.t.fgDim }
           Text { visible: hc.open; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: hc.it.text ?? ""; font.family: root.t.font; font.pixelSize: root.small; color: root.t.fg }
         }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(hc.it.uid) }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(hc.it.uid)
+          Fb {} }
       }
     }
   }
@@ -867,7 +882,8 @@ Column {
         Text { id: head; width: parent.width; elide: Text.ElideRight
           textFormat: Text.PlainText; text: "Compacted · " + cc.k(cc.it.before ?? 0) + " to " + cc.k(cc.it.after ?? 0) + " tokens · " + (cc.open ? "Hide summary" : "Show summary")
           font.family: root.t.font; font.pixelSize: root.small; font.weight: Font.DemiBold; color: root.t.accent }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(cc.it.uid) }   // allow-raw: divider toggle
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(cc.it.uid)
+          Fb {} }   // allow-raw: divider toggle
       }
       Rectangle { width: parent.width; height: 1; color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.25) }
       Text { visible: cc.open; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: cc.it.text ?? ""
@@ -881,7 +897,7 @@ Column {
       readonly property var it: parent?.it ?? ({})
       width: parent?.width ?? 0
       height: qcol.implicitHeight + 16
-      radius: 10
+      radius: root.t.radiusMd ?? 10
       color: root.ink(0.035)
       border.color: root.ink(0.06)
       Column {
@@ -913,7 +929,7 @@ Column {
     visible: root.view === "chat" && !!root.c?.approval
     width: parent.width
     height: ask.implicitHeight + 24
-    radius: 12
+    radius: root.t.radiusLg ?? 12
     color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.08)
     border.color: root.t.accent
     Column {
@@ -976,14 +992,15 @@ Column {
       delegate: Rectangle {
         required property var modelData
         required property int index
-        height: 24; radius: 6
+        height: 24; radius: root.t.radiusSm ?? 6
         width: al.implicitWidth + 30
         color: root.ink(0.06)
         Text { id: al; x: 8; anchors.verticalCenter: parent.verticalCenter; text: "▭ " + parent.modelData.label
           font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg; elide: Text.ElideRight; width: Math.min(implicitWidth, 160) }
         Text { anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; text: "×"
           font.pixelSize: root.t.textSm; color: root.t.fgDim
-          MouseArea { anchors.fill: parent; anchors.margins: -4; onClicked: root.c.detach(parent.parent.index) } }
+          MouseArea { anchors.fill: parent; anchors.margins: -4; onClicked: root.c.detach(parent.parent.index)
+            Fb {} } }
       }
     }
   }
@@ -993,7 +1010,7 @@ Column {
     visible: root.view === "chat" && (root.c?.busy ?? false)
     width: parent.width
     height: Math.max(28, root.small * 2.4)
-    radius: 8
+    radius: root.t.radiusSm ?? 8
     color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.08)
     property int frame: 0
     property int secs: 0
@@ -1018,7 +1035,7 @@ Column {
   }
   Rectangle {   // the folder menu (the chip below toggles it)
     visible: root.view === "chat" && root.folderMenu
-    width: parent.width; height: fm.implicitHeight + 8; radius: 10
+    width: parent.width; height: fm.implicitHeight + 8; radius: root.t.radiusMd ?? 10
     color: root.card; border.color: root.ink(0.1)
     Column {
       id: fm
@@ -1030,17 +1047,18 @@ Column {
           id: fo
           required property string modelData
           readonly property bool cur: modelData === root.c?.folder
-          width: fm.width; height: 28; radius: 7
-          color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : foma.containsMouse ? root.ink(0.05) : "transparent"
+          width: fm.width; height: 28; radius: root.t.radiusSm ?? 7
+          color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : (foma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
           Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle
             textFormat: Text.PlainText; text: (fo.cur ? "✓ " : "") + fo.modelData
             font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: fo.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
           MouseArea { id: foma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: menu row
-            onClicked: { root.c.loadFolder(fo.modelData); root.folderMenu = false; input.forceActiveFocus(); } }
+            onClicked: { root.c.loadFolder(fo.modelData); root.folderMenu = false; input.forceActiveFocus(); }
+              Fb {} }
         }
       }
       Rectangle {
-        width: fm.width; height: 28; radius: 7
+        width: fm.width; height: 28; radius: root.t.radiusSm ?? 7
         color: root.ink(0.04)
         TextInput {   // allow-raw: path field inside a plugin (irori's Field is not exported to plugins)
           id: fq
@@ -1071,12 +1089,13 @@ Column {
     Rectangle {   // the chat's current folder; click to change it (not while a turn runs)
       id: folderChip
       visible: !root.isMain
-      width: Math.min(fct.implicitWidth + 16, parent.width - 140); height: 22; radius: 7
-      color: fma.containsMouse || root.folderMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
+      width: Math.min(fct.implicitWidth + 16, parent.width - 140); height: 22; radius: root.t.radiusSm ?? 7
+      color: (fma.containsMouse && !root.api?.feedback) || root.folderMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
       Text { id: fct; anchors.centerIn: parent; width: Math.min(implicitWidth, folderChip.width - 16); elide: Text.ElideMiddle
         textFormat: Text.PlainText; text: (root.c?.folder ?? "~") + (root.folderMenu ? " ▾" : " ▴"); font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: fma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: chip toggle
-        onClicked: { if (root.c.busy) return; root.folderMenu = !root.folderMenu; root.profMenu = false; if (root.folderMenu) root.c.loadFolder(root.c.folder); } }
+        onClicked: { if (root.c.busy) return; root.folderMenu = !root.folderMenu; root.profMenu = false; if (root.folderMenu) root.c.loadFolder(root.c.folder); }
+          Fb {} }
     }
     Small {
       readonly property int n: root.c?.folderFiles.length ?? 0
@@ -1093,9 +1112,9 @@ Column {
     Rectangle {
       width: parent.width - 3 * 32
       height: Math.max(34, input.contentHeight + 16)
-      radius: 10
+      radius: root.t.radiusMd ?? 10
       color: root.card
-      border.color: input.activeFocus ? root.t.accent : root.ink(0.12)
+      border.color: input.activeFocus ? root.t.accent : root.t.control ?? root.ink(0.12)
       TextEdit {   // allow-raw: multi-line chat input (irori's Field is one line)
         id: input
         x: 12; y: 8; width: parent.width - 24
@@ -1119,7 +1138,7 @@ Column {
   }
   Rectangle {   // model list (the chip below toggles it)
     visible: root.view === "chat" && root.profMenu
-    width: 320; height: pl.implicitHeight + 8; radius: 10
+    width: 320; height: pl.implicitHeight + 8; radius: root.t.radiusMd ?? 10
     color: root.card; border.color: root.ink(0.1)
     Column {
       id: pl
@@ -1127,7 +1146,7 @@ Column {
       Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Models (Ctrl+P: next)"; font.pixelSize: root.t.textXs }
       Rectangle {   // search, once the list is long
         visible: (root.st?.chatModels.length ?? 0) > 5
-        width: pl.width; height: visible ? 28 : 0; radius: 7
+        width: pl.width; height: visible ? 28 : 0; radius: root.t.radiusSm ?? 7
         color: root.ink(0.04)
         TextInput {   // allow-raw: search field inside a plugin (irori's Field is not exported to plugins)
           id: pq
@@ -1148,23 +1167,25 @@ Column {
           id: po
           required property var modelData
           readonly property bool cur: modelData.provider === root.st.providerName && modelData.id === root.st.model
-          width: pl.width; height: 28; radius: 7
-          color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : pma.containsMouse ? root.ink(0.05) : "transparent"
+          width: pl.width; height: 28; radius: root.t.radiusSm ?? 7
+          color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : (pma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
           Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
             text: (po.cur ? "✓ " : "") + po.modelData.id + "  ·  " + po.modelData.provider
             font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: po.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
           MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-            onClicked: { root.st.useModel(po.modelData.provider, po.modelData.id); root.profMenu = false; input.forceActiveFocus(); } }
+            onClicked: { root.st.useModel(po.modelData.provider, po.modelData.id); root.profMenu = false; input.forceActiveFocus(); }
+              Fb {} }
         }
       }
       Small { visible: pl.shown.length === 0; leftPadding: 8; topPadding: 4; bottomPadding: 4; font.pixelSize: root.t.textXs
         text: (root.st?.chatModels.length ?? 0) ? "No match" : "No models switched on yet" }
       Rectangle {
-        width: pl.width; height: 28; radius: 7
-        color: sma.containsMouse ? root.ink(0.05) : "transparent"
+        width: pl.width; height: 28; radius: root.t.radiusSm ?? 7
+        color: (sma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
         Small { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; text: "Open settings…" }
         MouseArea { id: sma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-          onClicked: { root.profMenu = false; root.api.openSettings(); } }
+          onClicked: { root.profMenu = false; root.api.openSettings(); }
+            Fb {} }
       }
     }
   }
@@ -1177,37 +1198,40 @@ Column {
     readonly property real btns: (effBtn.visible ? effBtn.width + 8 : 0) + autoBtn.width + 8 + (scrBtn.visible ? scrBtn.width + 8 : 0)
     Rectangle {   // the chosen model; click for the list
       id: chip
-      width: Math.min(ct.implicitWidth + 16, foot.width - foot.btns); height: 22; radius: 7
-      color: cma.containsMouse || root.profMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
+      width: Math.min(ct.implicitWidth + 16, foot.width - foot.btns); height: 22; radius: root.t.radiusSm ?? 7
+      color: (cma.containsMouse && !root.api?.feedback) || root.profMenu ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12)
       Text { id: ct; anchors.centerIn: parent; width: Math.min(implicitWidth, chip.width - 16); elide: Text.ElideMiddle; textFormat: Text.PlainText; text: "● " + (root.st?.model || "no model") + " · " + (root.st?.providerName ?? "") + (root.profMenu ? " ▾" : " ▴")
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-        onClicked: { root.profMenu = !root.profMenu; if (root.profMenu && (root.st?.chatModels.length ?? 0) > 5) pq.forceActiveFocus(); } }
+        onClicked: { root.profMenu = !root.profMenu; if (root.profMenu && (root.st?.chatModels.length ?? 0) > 5) pq.forceActiveFocus(); }
+          Fb {} }
     }
     Rectangle {   // the active model's reasoning effort; click for the next one it supports
       id: effBtn
       visible: !!root.st?.model && (root.st?.activeSteps.length ?? 0) > 0
-      width: visible ? et.implicitWidth + 16 : 0; height: 22; radius: 7
-      color: ema.containsMouse ? root.ink(0.12) : root.ink(0.06)
+      width: visible ? et.implicitWidth + 16 : 0; height: 22; radius: root.t.radiusSm ?? 7
+      color: (ema.containsMouse && !root.api?.feedback) ? root.ink(0.12) : root.ink(0.06)
       Text { id: et; anchors.centerIn: parent; text: (root.st?.effort || "effort off") + ((root.st?.activeSteps.length ?? 0) > 1 ? " ↻" : "")
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
-      MouseArea { id: ema; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.st.nextEffort() }
+      MouseArea { id: ema; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.st.nextEffort()
+        Fb {} }
     }
     Rectangle {   // auto-approval by the judge model (Ctrl+A); lit = on
       id: autoBtn
-      width: at.implicitWidth + 16; height: 22; radius: 7
+      width: at.implicitWidth + 16; height: 22; radius: root.t.radiusSm ?? 7
       readonly property bool on: root.st?.autoApprove ?? false
-      color: on ? root.t.accent : ama.containsMouse ? root.ink(0.12) : root.ink(0.06)
+      color: on ? root.t.accent : (ama.containsMouse && !root.api?.feedback) ? root.ink(0.12) : root.ink(0.06)
       Text { id: at; anchors.centerIn: parent; text: "Auto"
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: autoBtn.on ? (root.t.onAccent ?? "white") : root.t.fg }
       MouseArea { id: ama; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: chip toggle
-        onClicked: root.st.setAutoApprove(!autoBtn.on) }
+        onClicked: root.st.setAutoApprove(!autoBtn.on)
+          Fb {} }
     }
     Rectangle {   // how full the shell's /tmp is (only when something is in it); warn colour past 80 %
       id: scrBtn
       visible: (root.st?.scratchUsed ?? 0) > 0
       readonly property real used: (root.st?.scratchUsed ?? 0) / 1048576
-      width: visible ? sct.implicitWidth + 16 : 0; height: 22; radius: 7
+      width: visible ? sct.implicitWidth + 16 : 0; height: 22; radius: root.t.radiusSm ?? 7
       color: root.ink(0.06)
       Text { id: sct; anchors.centerIn: parent
         text: "Scratch " + (scrBtn.used < 10 ? scrBtn.used.toFixed(1) : Math.round(scrBtn.used)) + " / " + (root.st?.scratchMb ?? 256) + " MB"

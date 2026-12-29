@@ -18,8 +18,14 @@ Flickable {
   boundsBehavior: Flickable.StopAtBounds
 
   readonly property var waiting: (st?.chats ?? []).filter(c => c.approvals.length)
-  function threadsOf(id) { return (st?.threads ?? []).filter(t => (t.project ?? "") === id); }
+  function threadsOf(id) { return (st?.threads ?? []).filter(t => (t.project ?? "") === id && !st.trashed.includes(t.id)); }
 
+  // irori's hover / press layer (and tooltip) on the MouseArea this sits in, where this irori has it.
+  component Fb: Item {
+    property var tip
+    property var accent
+    Component.onCompleted: if (root.api?.feedback) root.api.feedback(parent, { tip, accent })
+  }
   component Head: Text {
     font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.fgDim
     leftPadding: 10; topPadding: 8; bottomPadding: 2
@@ -34,9 +40,10 @@ Flickable {
     property int indent: 0
     signal clicked()
     signal removed()
-    width: tree.width; height: 40; radius: 8
-    color: selected ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : lm.containsMouse ? root.ink(0.06) : "transparent"
-    MouseArea { id: lm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ln.clicked() }   // allow-raw: tree row
+    width: tree.width; height: 40; radius: root.t.radiusSm ?? 8
+    color: selected ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : (lm.containsMouse && !root.api?.feedback) ? root.ink(0.06) : "transparent"
+    MouseArea { id: lm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ln.clicked()
+      Fb {} }   // allow-raw: tree row
     Text { x: 10 + ln.indent; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 10 - ln.indent - stt.width - (ln.deletable ? 44 : 12); elide: Text.ElideRight
       textFormat: Text.PlainText; text: ln.label; font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: ln.strong ? Font.DemiBold : Font.Normal; color: root.t.fg }
     Text { id: stt; anchors.right: parent.right; anchors.rightMargin: ln.deletable ? 38 : 10; anchors.verticalCenter: parent.verticalCenter
@@ -45,10 +52,11 @@ Flickable {
     Rectangle {   // delete
       visible: ln.deletable
       anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-      width: 26; height: 26; radius: 8
-      color: dm.containsMouse ? root.ink(0.09) : root.ink(0.05)
+      width: 26; height: 26; radius: root.t.radiusSm ?? 8
+      color: (dm.containsMouse && !root.api?.feedback) ? root.ink(0.09) : root.ink(0.05)
       Text { anchors.centerIn: parent; text: String.fromCodePoint(0xF01B4); font.family: root.t.mono; font.pixelSize: root.t.iconSm; color: root.t.fg }
-      MouseArea { id: dm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ln.removed() }   // allow-raw: row action
+      MouseArea { id: dm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ln.removed()
+        Fb { tip: "Delete thread" } }   // allow-raw: row action
     }
   }
 
@@ -60,7 +68,7 @@ Flickable {
     selected: root.st.current?.conversation === modelData.id
     deletable: true
     onClicked: { root.st.openThread(modelData.id); root.picked(); }
-    onRemoved: root.st.remove(modelData.id)
+    onRemoved: root.st.trash(modelData.id)
   }
 
   Column {
@@ -103,7 +111,8 @@ Flickable {
       Head { id: ph; text: "PROJECTS" }
       Text { anchors.right: parent.right; anchors.rightMargin: 10; anchors.bottom: parent.bottom; anchors.bottomMargin: 2
         text: "+ New"; font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent
-        MouseArea { anchors.fill: parent; anchors.margins: -6; cursorShape: Qt.PointingHandCursor; onClicked: { root.st.openMain(); root.st.draftProject = true; root.newProject(); } } }   // allow-raw: inline link
+        MouseArea { anchors.fill: parent; anchors.margins: -6; cursorShape: Qt.PointingHandCursor; onClicked: { root.st.openMain(); root.st.draftProject = true; root.newProject(); }
+          Fb {} } }   // allow-raw: inline link
     }
     Repeater {
       model: root.st?.projects ?? []

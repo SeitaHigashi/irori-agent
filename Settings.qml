@@ -20,17 +20,24 @@ Column {
   property bool sitePage: false     // Safety's "Sites opened without asking" page
   onTabChanged: { help = ""; allowPage = false; sitePage = false; }
 
+  // irori's hover / press layer (and tooltip) on the MouseArea this sits in, where this irori has it.
+  component Fb: Item {
+    property var tip
+    property var accent
+    Component.onCompleted: if (root.api?.feedback) root.api.feedback(parent, { tip, accent })
+  }
   component Btn: Rectangle {
     id: bt
     property string text
     property bool primary: false
     signal clicked()
-    width: 70; height: 26; radius: 7
+    width: 70; height: 26; radius: root.t.radiusSm ?? 7
     opacity: enabled ? 1 : 0.45
-    color: primary && enabled ? root.t.accent : bma.containsMouse && enabled ? root.ink(0.1) : root.ink(0.06)
+    color: primary && enabled ? root.t.accent : (bma.containsMouse && !root.api?.feedback) && enabled ? root.ink(0.1) : root.ink(0.06)
     Text { anchors.centerIn: parent; width: Math.min(implicitWidth, bt.width - 8); elide: Text.ElideRight; text: bt.text; font.family: root.t.font; font.pixelSize: root.t.textXs
       color: bt.primary && bt.enabled ? (root.t.onAccent ?? "white") : root.t.fg }
-    MouseArea { id: bma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (bt.enabled) bt.clicked() }
+    MouseArea { id: bma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (bt.enabled) bt.clicked()
+      Fb {} }
   }
   component Seg: Row {
     id: sg
@@ -42,11 +49,12 @@ Column {
       model: root.t ? sg.options : []   // options that depend on st change before t is there
       delegate: Rectangle {
         required property var modelData
-        width: sl.implicitWidth + 20; height: 26; radius: 7
+        width: sl.implicitWidth + 20; height: 26; radius: root.t.radiusSm ?? 7
         color: modelData.v === sg.value ? (root.t.card ?? "white") : root.ink(0.05)
         Text { id: sl; anchors.centerIn: parent; text: parent.modelData.l; font.family: root.t.font; font.pixelSize: root.t.textXs
           font.weight: parent.modelData.v === sg.value ? Font.DemiBold : Font.Normal; color: root.t.fg }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: sg.picked(parent.modelData.v) }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: sg.picked(parent.modelData.v)
+          Fb {} }
       }
     }
   }
@@ -56,7 +64,8 @@ Column {
     width: 40; height: 24; radius: 12
     color: on ? root.t.accent : root.ink(0.18)
     Rectangle { y: 3; x: parent.on ? 19 : 3; width: 18; height: 18; radius: 9; color: "white" }
-    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.toggled() }
+    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.toggled()
+      Fb {} }
   }
   component Input: Rectangle {
     id: inp
@@ -68,9 +77,9 @@ Column {
     signal saved(string v)
     signal entered(string v)
     function clear() { ti.text = ""; }
-    height: 28; radius: 8
+    height: 28; radius: root.t.radiusSm ?? 8
     color: root.t.card ?? "white"
-    border.color: ti.activeFocus ? root.t.accent : root.ink(0.12)
+    border.color: ti.activeFocus ? root.t.accent : root.t.control ?? root.ink(0.12)
     TextInput {   // allow-raw: settings field inside a plugin (irori's Field is not exported to plugins)
       id: ti
       x: 10; width: parent.width - 20; anchors.verticalCenter: parent.verticalCenter
@@ -112,12 +121,13 @@ Column {
     property string sub
     property bool chosen
     signal picked()
-    width: parent?.width ?? 0; height: 26; radius: 6
-    color: chosen ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12) : jia.containsMouse ? root.ink(0.05) : "transparent"
+    width: parent?.width ?? 0; height: 26; radius: root.t.radiusSm ?? 6
+    color: chosen ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.12) : (jia.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
     Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
       text: (ji.chosen ? "✓ " : "") + ji.label + (ji.sub ? "  · " + ji.sub : "")
       font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
-    MouseArea { id: jia; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ji.picked() }
+    MouseArea { id: jia; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ji.picked()
+      Fb {} }
   }
   // A model's tags: "Listed" from the fetched list (one), "Yours" typed (any number, offered on every model of the provider)
   component TagChip: Rectangle {
@@ -128,18 +138,20 @@ Column {
     property bool can: true   // false: picking it would give an id that is on already
     signal picked()
     signal removed()
-    width: Math.min(tcRow.width + 16, 300); height: 24; radius: 7; clip: true
+    width: Math.min(tcRow.width + 16, 300); height: 24; radius: root.t.radiusSm ?? 7; clip: true
     opacity: can ? 1 : 0.45
-    color: on ? root.t.accent : tca.containsMouse ? root.ink(0.08) : (root.t.card ?? "white")
+    color: on ? root.t.accent : (tca.containsMouse && !root.api?.feedback) ? root.ink(0.08) : (root.t.card ?? "white")
     border.color: on ? "transparent" : root.ink(0.1)
     readonly property color fg: on ? (root.t.onAccent ?? "white") : root.t.fg
-    MouseArea { id: tca; anchors.fill: parent; enabled: tc.can; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: tc.picked() }
+    MouseArea { id: tca; anchors.fill: parent; enabled: tc.can; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: tc.picked()
+      Fb {} }
     Row {
       id: tcRow
       x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6
       Value { text: tc.text; color: tc.fg }
       Text { visible: tc.removable; anchors.verticalCenter: parent.verticalCenter; text: "×"; font.family: root.t.font; font.pixelSize: root.t.textSm; color: tc.fg
-        MouseArea { anchors.fill: parent; anchors.margins: -5; cursorShape: Qt.PointingHandCursor; onClicked: tc.removed() } }
+        MouseArea { anchors.fill: parent; anchors.margins: -5; cursorShape: Qt.PointingHandCursor; onClicked: tc.removed()
+          Fb {} } }
     }
   }
   component TagLabel: Text {
@@ -152,7 +164,7 @@ Column {
     property var tp   // Tags.parts(modelId)
     function free(listed, yours) { const n = Tags.join(tp.base, listed, yours); return n === modelId || !root.st.isOn(n); }   // else that id is on already
     function toggled(tag) { return tp.yours.includes(tag) ? tp.yours.filter(y => y !== tag) : tp.yours.concat([tag]); }
-    width: parent?.width ?? 0; height: tbCol.height + 16; radius: 8
+    width: parent?.width ?? 0; height: tbCol.height + 16; radius: root.t.radiusSm ?? 8
     color: root.ink(0.04)
     Column {
       id: tbCol
@@ -231,7 +243,7 @@ Column {
     id: ch
     property string text
     signal removed()
-    width: chRow.width + 14; height: 24; radius: 7
+    width: chRow.width + 14; height: 24; radius: root.t.radiusSm ?? 7
     color: root.t.card ?? "white"
     border.color: root.ink(0.1)
     Row {
@@ -239,13 +251,14 @@ Column {
       x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6
       Value { text: ch.text }
       Text { anchors.verticalCenter: parent.verticalCenter; text: "×"; font.family: root.t.font; font.pixelSize: root.t.textSm; color: xa.containsMouse ? root.t.fg : root.t.fgDim
-        MouseArea { id: xa; anchors.fill: parent; anchors.margins: -5; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ch.removed() } }
+        MouseArea { id: xa; anchors.fill: parent; anchors.margins: -5; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ch.removed()
+          Fb {} } }
     }
   }
 
   // ---- tabs ----
   Rectangle {
-    width: root.width; height: 32; radius: 9
+    width: root.width; height: 32; radius: root.t.radiusSm ?? 9
     color: root.ink(0.05)
     Row {
       x: 3; y: 3
@@ -254,11 +267,12 @@ Column {
         Rectangle {
           required property var modelData
           readonly property bool sel: root.tab === modelData.v
-          width: (root.width - 6) / 4; height: 26; radius: 7
-          color: sel ? (root.t.card ?? "white") : tba.containsMouse ? root.ink(0.05) : "transparent"
+          width: (root.width - 6) / 4; height: 26; radius: root.t.radiusSm ?? 7
+          color: sel ? (root.t.card ?? "white") : (tba.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
           Text { anchors.centerIn: parent; text: parent.modelData.l; font.family: root.t.font; font.pixelSize: root.t.textSm
             font.weight: parent.sel ? Font.DemiBold : Font.Normal; color: root.t.fg }
-          MouseArea { id: tba; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (root.st) root.st.settingsTab = parent.modelData.v }
+          MouseArea { id: tba; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (root.st) root.st.settingsTab = parent.modelData.v
+            Fb {} }
         }
       }
     }
@@ -289,13 +303,14 @@ Column {
           id: pv
           required property var modelData
           readonly property bool sel: modelData.name === root.st.editing.name
-          width: pvt.implicitWidth + 24; height: 28; radius: 8
-          color: sel ? (root.t.card ?? "white") : pva.containsMouse ? root.ink(0.06) : root.ink(0.03)
+          width: pvt.implicitWidth + 24; height: 28; radius: root.t.radiusSm ?? 8
+          color: sel ? (root.t.card ?? "white") : (pva.containsMouse && !root.api?.feedback) ? root.ink(0.06) : root.ink(0.03)
           border.color: sel ? root.ink(0.14) : "transparent"
           Text { id: pvt; anchors.centerIn: parent; text: pv.modelData.name
             font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: pv.sel ? Font.DemiBold : Font.Normal; color: root.t.fg }
           MouseArea { id: pva; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-            onClicked: { root.st.editName = pv.modelData.name; root.st.status = ""; } }
+            onClicked: { root.st.editName = pv.modelData.name; root.st.status = ""; }
+              Fb {} }
         }
       }
       Btn { width: 40; text: "+"; onClicked: { root.st.addProvider(); root.more = true; } }
@@ -308,7 +323,8 @@ Column {
       width: parent.width; height: 28
       Text { anchors.verticalCenter: parent.verticalCenter; text: (root.more ? "▾" : "▸") + " More: name, vision model, decision models, delete"
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
-      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.more = !root.more }
+      MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.more = !root.more
+        Fb {} }
     }
     Column {
       visible: root.more
@@ -507,7 +523,8 @@ Column {
         anchors.verticalCenter: parent.verticalCenter
         text: "‹ Sites opened without asking"
         font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: Font.DemiBold; color: root.t.fg
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.sitePage = false }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.sitePage = false
+          Fb {} }
       }
     }
     Input {
@@ -568,7 +585,8 @@ Column {
         anchors.verticalCenter: parent.verticalCenter
         text: "‹ Run without asking"
         font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: Font.DemiBold; color: root.t.fg
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.allowPage = false }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.allowPage = false
+          Fb {} }
       }
       Btn { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: "Reset to default"; width: 120; onClicked: root.api.set("shellAllow", null) }
     }

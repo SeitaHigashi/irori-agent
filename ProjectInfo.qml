@@ -39,6 +39,12 @@ Flickable {
     done();
   }
 
+  // irori's hover / press layer (and tooltip) on the MouseArea this sits in, where this irori has it.
+  component Fb: Item {
+    property var tip
+    property var accent
+    Component.onCompleted: if (root.api?.feedback) root.api.feedback(parent, { tip, accent })
+  }
   component Label: Text {
     font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.fgDim
   }
@@ -51,10 +57,10 @@ Flickable {
     property alias text: edit.text
     property bool tall: false
     function grab() { edit.forceActiveFocus(); }
-    width: col.width; radius: 8
+    width: col.width; radius: root.t.radiusSm ?? 8
     height: Math.max(tall ? 96 : 32, edit.contentHeight + 14)
     color: root.t.card ?? "white"
-    border.color: edit.activeFocus ? root.t.accent : root.ink(0.12)
+    border.color: edit.activeFocus ? root.t.accent : root.t.control ?? root.ink(0.12)
     TextEdit {   // allow-raw: form field (plugins can't use irori's Field)
       id: edit
       x: 10; y: 7; width: parent.width - 20; height: parent.height - 14
@@ -69,11 +75,12 @@ Flickable {
     property string label
     property bool primary: false
     signal clicked()
-    width: bl.implicitWidth + 24; height: 30; radius: 9
-    color: primary ? root.t.accent : bm.containsMouse ? root.ink(0.09) : root.ink(0.06)
+    width: bl.implicitWidth + 24; height: 30; radius: root.t.radiusSm ?? 9
+    color: primary ? root.t.accent : (bm.containsMouse && !root.api?.feedback) ? root.ink(0.09) : root.ink(0.06)
     Text { id: bl; anchors.centerIn: parent; text: b.label; font.family: root.t.font; font.pixelSize: root.t.textSm
       color: b.primary ? root.t.onAccent : root.t.fg }
-    MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked() }   // allow-raw: button
+    MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked()
+      Fb {} }   // allow-raw: button
   }
 
   Column {

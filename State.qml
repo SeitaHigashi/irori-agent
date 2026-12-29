@@ -501,6 +501,21 @@ QtObject {
     }
     onExited: if (again) { again = false; Qt.callLater(s.loadThreads); }
   }
+  // The tree's delete: the thread leaves the list at once and irori's Undo bar gets 5 s before it is really
+  // deleted. A running turn stops at the click; Undo restores the conversation, not the turn.
+  property var trashed: []
+  function trash(id) {
+    if (!api.undo) { remove(id); return; }
+    const x = chatFor(id);
+    if (x) {
+      x.stop();
+      dequeue(x);
+      if (current === x) current = null;
+    }
+    trashed = trashed.concat([id]);
+    const forget = () => trashed = trashed.filter(t => t !== id);
+    api.undo("Thread deleted", () => { remove(id); forget(); }, forget);
+  }
   function remove(id) {
     const x = chatFor(id);
     if (x) {
