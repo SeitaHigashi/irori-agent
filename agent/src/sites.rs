@@ -107,9 +107,11 @@ impl Tool<Turn> for Fetch {
         if self.raw {
             let f = &mut s["function"];
             f["parameters"]["properties"]["raw"] = json!({"type": "boolean"});
+            // The first sentence is all that run_code's function list shows.
             f["description"] = format!(
-                "{} In run_code, raw: true returns the body as sent (HTML untouched, nothing cut, up to 1 MB) to pass to \
-                 run_shell's stdin or parse in the code; return only what you need of it.",
+                "Fetch a page as a string, the whole body with raw: true (to pass to run_shell's stdin). {} \
+                 In run_code the result is the string itself; raw: true returns the body as sent (HTML untouched, nothing cut, \
+                 up to 1 MB), so return only what you need of it.",
                 f["description"].as_str().unwrap_or_default()
             )
             .into();

@@ -705,9 +705,9 @@ Column {
         try { return JSON.stringify(JSON.parse(s), null, 2); } catch (x) { return String(s); }
       }
       readonly property var argv: { try { return JSON.parse(it.args ?? "{}"); } catch (x) { return null; } }
-      // run_code shows its code, run_shell its command line, the rest formatted JSON
+      // run_code shows its code, run_shell its command line and input, the rest formatted JSON
       readonly property string argText: it.name === "run_code" && typeof argv?.code === "string" ? argv.code
-        : it.name === "run_shell" && typeof argv?.command === "string" ? "$ " + argv.command + (argv.cwd ? "\n(in " + argv.cwd + ")" : "")
+        : it.name === "run_shell" && typeof argv?.command === "string" ? "$ " + argv.command + (argv.cwd ? "\n(in " + argv.cwd + ")" : "") + (typeof argv.stdin === "string" && argv.stdin ? "\n\nInput:\n" + argv.stdin : "")
         : pretty(it.args)
       // run_code's console output is one escaped string in the JSON: show it as the lines it printed
       function resultText(s) {
@@ -915,7 +915,11 @@ Column {
       id: inp
       readonly property string text: root.c?.approval?.stdin ?? ""
       // long lines are cut into pieces so the list only lays out what it shows
-      readonly property var lines: text.replace(/\n$/, "").split("\n").flatMap(l => l.match(/.{1,500}/g) ?? [""])
+      readonly property var lines: {   // no flatMap in QML's JS
+        const out = [];
+        for (const l of text.replace(/\n$/, "").split("\n")) out.push(...(l.match(/.{1,500}/g) ?? [""]));
+        return out;
+      }
       property bool all: false
       onTextChanged: all = false   // the next card starts folded
       spacing: 4
