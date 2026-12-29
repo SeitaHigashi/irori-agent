@@ -56,6 +56,29 @@ pub const TIMEOUT: Duration = Duration::from_secs(600);
 /// Bytes of a stream kept in memory while a command runs.
 const KEPT: usize = 64 << 10;
 pub const MAX_OUTPUT: usize = 4000;
+/// Bytes of `stdin` one command takes.
+const STDIN_MAX: usize = 1 << 20;
+/// Chars of `stdin` kept where a call is only shown (rows, history, the judge).
+const STDIN_SHOWN: usize = 2000;
+
+/// The arguments as they are shown and remembered: a long `stdin` is cut to its size and first chars.
+pub fn shown_args(args: &Value) -> Value {
+    let mut a = args.clone();
+    if let Some(s) = args["stdin"].as_str().filter(|s| s.chars().count() > STDIN_SHOWN) {
+        a["stdin"] = format!("{}… ({} KB of input)", s.chars().take(STDIN_SHOWN).collect::<String>(), s.len().div_ceil(1024)).into();
+    }
+    a
+}
+
+/// The call's `stdin`, if it has one that a command can take.
+fn input(args: &Value) -> Result<Option<&str>> {
+    match &args["stdin"] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.len() <= STDIN_MAX => Ok(Some(s)),
+        Value::String(_) => bail!("stdin is over {} MB", STDIN_MAX >> 20),
+        _ => bail!("stdin must be text (use JSON.stringify for an object)"),
+    }
+}
 
 /// Programs that change files or the system whatever their arguments.
 const WRITERS: &[&str] = &[
@@ -309,6 +332,10 @@ fn installed(c: &Cmd) -> bool {
 
 /// True when the allow list entry covers the command.
 pub fn allows(entry: &str, c: &Cmd) -> bool {
+    // curl can send what the AI has read anywhere: it always asks, whatever the list says
+    if program(c) == "curl" {
+        return false;
+    }
     let mut words = entry.split_whitespace();
     if words.next() != Some(program(c)) || !installed(c) {
         return false;
@@ -321,7 +348,7 @@ pub fn allows(entry: &str, c: &Cmd) -> bool {
 /// What "Always allow" would add for this command: the program, or for programs whose subcommands differ
 /// in safety the program with its subcommand(s). None when the command has no such form.
 fn remember(c: &Cmd) -> Option<String> {
-    if !installed(c) {
+    if !installed(c) || program(c) == "curl" {
         return None;
     }
     let p = program(c);
@@ -446,7 +473,7 @@ const OPEN: &[&str] = &[
 const NIX_FLAGS: &[&str] = &["-S", "-s", "-r", "-h", "--size", "--closure-size", "--recursive", "--human-readable", "--all", "--json"];
 
 /// Runs a rendered line; `sandbox` = read-only `/`, with `/tmp` = the conversation's scratch folder (read-only) if there is one, else an empty tmpfs.
-pub async fn exec(script: &str, cwd: &str, sandbox: Option<&Judge>, scratch: Option<&Path>) -> Result<Value> {
+pub async fn exec(script: &str, cwd: &str, sandbox: Option<&Judge>, scratch: Option<&Path>, stdin: Option<&str>) -> Result<Value> {
     let cmd = if let Some(judge) = sandbox {
         let mut c = tokio::process::Command::new(bwrap());
         c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
@@ -467,7 +494,7 @@ pub async fn exec(script: &str, cwd: &str, sandbox: Option<&Judge>, scratch: Opt
         c.args(["-c", script]).current_dir(cwd);
         c
     };
-    finish(cmd, sandbox.is_some()).await
+    finish(cmd, sandbox.is_some(), stdin).await
 }
 
 /// Kills a command and everything it started, unless it ended by itself.
@@ -501,19 +528,28 @@ async fn drain(mut r: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<(Vec
 }
 
 /// Runs `cmd` with the shared limits and shapes its output.
-async fn finish(mut cmd: tokio::process::Command, sandbox: bool) -> Result<Value> {
+async fn finish(mut cmd: tokio::process::Command, sandbox: bool, stdin: Option<&str>) -> Result<Value> {
     use std::process::Stdio;
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
+    use tokio::io::AsyncWriteExt;
+    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
     let mut child = match cmd.spawn() {
         Err(e) if sandbox && e.kind() == std::io::ErrorKind::NotFound => bail!("bubblewrap (bwrap) is not installed, so the sandbox can't run"),
         r => r?,
     };
     let mut group = Group(child.id().map(|p| p as i32));
     let (o, e) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
-    let Ok(r) = tokio::time::timeout(TIMEOUT, async { tokio::try_join!(drain(o), drain(e), child.wait()) }).await else {
+    let pipe = child.stdin.take();
+    // written beside the reads, so neither side waits on a full pipe; a command that stops reading early is fine
+    let feed = async {
+        if let (Some(mut w), Some(s)) = (pipe, stdin) {
+            let _ = w.write_all(s.as_bytes()).await;
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    let Ok(r) = tokio::time::timeout(TIMEOUT, async { tokio::try_join!(drain(o), drain(e), child.wait(), feed) }).await else {
         bail!("timed out after {} min", TIMEOUT.as_secs() / 60);
     };
-    let (o, e, status) = r?;
+    let (o, e, status, ()) = r?;
     group.0 = None;
     let show = |(b, more): (Vec<u8>, bool), max: usize| {
         let mut s = clip(&String::from_utf8_lossy(&b), max);
@@ -748,7 +784,7 @@ impl Overlay {
         a
     }
 
-    pub async fn run(&self, script: &str, cwd: &str) -> Result<Value> {
+    pub async fn run(&self, script: &str, cwd: &str, stdin: Option<&str>) -> Result<Value> {
         let mut c = tokio::process::Command::new(bwrap());
         c.args(self.args(cwd, script));
         // it may write for minutes: end it once it passes what could be applied anyway
@@ -762,7 +798,7 @@ impl Overlay {
             }
         };
         tokio::select! {
-            r = finish(c, true) => r,
+            r = finish(c, true, stdin) => r,
             _ = full => bail!("stopped: the command wrote more than the {} MB limit; nothing was applied", max >> 20),
         }
     }
@@ -948,7 +984,10 @@ impl RunShell {
     /// For the panel's card: what the command writes, what "Don't ask again" would add, .
     pub fn card(&self, args: &Value) -> Value {
         match self.verdict(args) {
-            Some(Verdict::Ask { writes, remember }) => json!({"writes": writes, "remember": remember}),
+            Some(Verdict::Ask { writes, remember }) => {
+                let curl = args["command"].as_str().and_then(|c| parse(c).ok()).is_some_and(|l| l.cmds.iter().any(|c| program(c) == "curl"));
+                json!({"writes": writes, "remember": remember, "curl": curl})
+            }
             _ => json!({}),
         }
     }
@@ -972,7 +1011,8 @@ impl RunShell {
         let io = self.io.as_ref().expect("isolated() checked io");
         crate::work::set_why(io, json!({"by": "isolated"}));
         let ov = Overlay::new(cwd, self.scratch.clone())?;
-        let mut res = ov.run(script, cwd).await?;
+        let stdin = input(args)?;
+        let mut res = ov.run(script, cwd, stdin).await?;
         let changes = ov.changes()?;
         // the sandbox itself failed (e.g. a mount under $HOME that overlayfs can't stack on), or the command writes
         // outside the overlays (nothing was written): ask first, run as before
@@ -983,7 +1023,7 @@ impl RunShell {
             if !crate::work::ask(io, ev).await.is_ok_and(|a| a["ok"].as_bool().unwrap_or(false)) {
                 bail!(NOT_ALLOWED);
             }
-            let mut res = exec(script, cwd, None, None).await?;
+            let mut res = exec(script, cwd, None, None, stdin).await?;
             res["asked"] = json!(true);
             return Ok(res);
         }
@@ -1021,17 +1061,22 @@ impl Tool<Turn> for RunShell {
             &format!(
                 "Run a command on the user's PC and get its output (exit, stdout, stderr). Commands may be joined with |, ||, \
                  &&, ; and newlines; & $( ) and backquotes are not supported, and there is no variable, glob or ~ expansion (use absolute paths). These run \
-                 without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. {} min limit, {} chars of output.",
-                self.judge.list().join(", "),
+                 without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. `stdin` is text given to the \
+                 first command (up to 1 MB), e.g. a page from web_fetch with raw in run_code. To read a public page use web_fetch: \
+                 curl always asks the user and is for what web_fetch can't do. {} min limit, {} chars of output.",
+                self.judge.list().into_iter().filter(|e| e.split_whitespace().next() != Some("curl")).collect::<Vec<_>>().join(", "),
                 TIMEOUT.as_secs() / 60,
                 MAX_OUTPUT
             ),
-            json!({"command": {"type": "string"}, "cwd": {"type": "string", "description": "working folder, default the current folder"}}),
+            json!({"command": {"type": "string"}, "cwd": {"type": "string", "description": "working folder, default the current folder"}, "stdin": {"type": "string"}}),
             &["command"],
         )
     }
     fn needs_approval(&self, args: &Value) -> bool {
-        // a line that doesn't parse is refused in call() without asking
+        // a line that doesn't parse (or input it can't take) is refused in call() without asking
+        if input(args).is_err() {
+            return false;
+        }
         match args["command"].as_str().and_then(|c| parse(c).ok()) {
             Some(line) => !matches!(self.judge.judge(&line), Verdict::Auto) && !self.isolated(args, &line),
             None => false,
@@ -1043,10 +1088,11 @@ impl Tool<Turn> for RunShell {
         let base = self.folder.get();
         let cwd = args["cwd"].as_str().filter(|s| !s.is_empty()).map_or_else(|| base.clone(), |c| crate::folder::resolve(&base, c));
         let cwd = cwd.to_string_lossy().into_owned();
+        let stdin = input(&args)?;
         if self.isolated(&args, &line) {
             return Ok(self.run_isolated(&render(&line), &cwd, &args).await?.into());
         }
-        Ok(exec(&render(&line), &cwd, sandbox, self.scratch.as_ref().map(|s| s.dir.as_path())).await?.into())
+        Ok(exec(&render(&line), &cwd, sandbox, self.scratch.as_ref().map(|s| s.dir.as_path()), stdin).await?.into())
     }
 }
 
@@ -1137,7 +1183,7 @@ mod tests {
 
     #[tokio::test]
     async fn runs_and_clips() {
-        let r = exec(&render(&parse("echo hi && false || echo fallback").unwrap()), "/", None, None).await.unwrap();
+        let r = exec(&render(&parse("echo hi && false || echo fallback").unwrap()), "/", None, None, None).await.unwrap();
         assert_eq!(r["stdout"], "hi\nfallback\n");
         assert_eq!(r["exit"], 0);
         assert!(clip(&"x".repeat(10), 4).starts_with("xxxx\n… (6"));
@@ -1147,7 +1193,7 @@ mod tests {
     async fn stopping_a_command_kills_what_it_started() {
         let f = tmp("group").join("late");
         let script = format!("(sleep 0.5; touch {0}) & wait; touch {0}", f.display());
-        let run = tokio::spawn(async move { exec(&script, "/", None, None).await });
+        let run = tokio::spawn(async move { exec(&script, "/", None, None, None).await });
         tokio::time::sleep(Duration::from_millis(200)).await;
         run.abort();
         tokio::time::sleep(Duration::from_millis(700)).await;
@@ -1156,7 +1202,7 @@ mod tests {
 
     #[tokio::test]
     async fn endless_output_is_not_kept() {
-        let r = exec("head -c 1000000 /dev/zero | tr '\\0' x", "/", None, None).await.unwrap();
+        let r = exec("head -c 1000000 /dev/zero | tr '\\0' x", "/", None, None, None).await.unwrap();
         assert!(r["stdout"].as_str().unwrap().ends_with("the rest was dropped)"));
     }
 
@@ -1200,11 +1246,33 @@ mod tests {
     fn an_added_program_runs_alone_and_unsealed_at_once() {
         let j = Judge::new(None);
         let turn = j.clone();
-        let line = parse("curl -s https://a.example | head -n 1").unwrap();
+        let line = parse("ssh host ls | head -n 1").unwrap();
         assert!(matches!(turn.judge(&line), Verdict::Ask { .. }) && turn.must_seal(&line));
-        j.add(["curl".to_string(), "git".to_string()]);
+        j.add(["ssh".to_string(), "git".to_string(), "curl".to_string()]);
         assert_eq!(turn.judge(&line), Verdict::Auto);
         assert!(!turn.must_seal(&line) && turn.must_seal(&parse("git log").unwrap()));
+    }
+
+    #[test]
+    fn curl_always_asks_and_long_input_is_shown_short() {
+        let j = Judge::new(None);
+        j.add(["curl".to_string()]);
+        let line = parse("curl -s https://a.example").unwrap();
+        assert_eq!(j.judge(&line), Verdict::Ask { writes: vec![], remember: vec![] });
+        let card = RunShell { judge: j, io: None, scratch: None, folder: Default::default() }.card(&json!({"command": "curl a | jq ."}));
+        assert_eq!(card["curl"], true);
+        let long = json!({"command": "wc -c", "stdin": "x".repeat(5000)});
+        assert!(shown_args(&long)["stdin"].as_str().unwrap().ends_with("(5 KB of input)"));
+        assert!(input(&json!({"stdin": "x".repeat(STDIN_MAX + 1)})).is_err() && input(&json!({"stdin": {"a": 1}})).is_err());
+    }
+
+    #[tokio::test]
+    async fn stdin_reaches_the_first_command() {
+        let big = "a\n".repeat(100_000);
+        let r = exec("wc -l", "/", None, None, Some(&big)).await.unwrap();
+        assert_eq!(r["stdout"].as_str().unwrap().trim(), "100000");
+        // a command that doesn't read it all is fine
+        assert_eq!(exec("head -n 1", "/", None, None, Some(&big)).await.unwrap()["stdout"], "a\n");
     }
 
     /// Runs real bubblewrap; skipped where it can't start (no user namespaces).
@@ -1326,7 +1394,7 @@ mod tests {
             return;
         }
         let dir = std::env::temp_dir();
-        let r = exec(&render(&parse("git -c alias.x='!ls /run' x").unwrap()), dir.to_str().unwrap(), Some(&Judge::new(None)), None).await.unwrap();
+        let r = exec(&render(&parse("git -c alias.x='!ls /run' x").unwrap()), dir.to_str().unwrap(), Some(&Judge::new(None)), None, None).await.unwrap();
         let out = r["stdout"].as_str().unwrap();
         assert!(!out.contains("systemd") && !out.contains("dbus"), "{r}");
     }

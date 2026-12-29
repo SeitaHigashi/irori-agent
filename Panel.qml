@@ -908,6 +908,30 @@ Column {
     }
   }
 
+  // the text piped into a command, on its card: size and first lines, all of it on request
+  Component {
+    id: inputC
+    Column {
+      id: inp
+      readonly property string text: root.c?.approval?.stdin ?? ""
+      // long lines are cut into pieces so the list only lays out what it shows
+      readonly property var lines: text.replace(/\n$/, "").split("\n").flatMap(l => l.match(/.{1,500}/g) ?? [""])
+      property bool all: false
+      onTextChanged: all = false   // the next card starts folded
+      spacing: 4
+      Small { color: root.t.fgDim; font.weight: Font.DemiBold; text: "INPUT · " + (unescape(encodeURIComponent(inp.text)).length / 1024).toFixed(1) + " KB" }
+      Small { visible: !inp.all; width: inp.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; font.family: root.t.mono; color: root.t.fg
+        text: inp.lines.slice(0, 5).join("\n") }
+      ListView {
+        visible: inp.all; width: inp.width; height: visible ? Math.min(contentHeight, 220) : 0; clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        model: inp.all ? inp.lines : []
+        delegate: Small { required property string modelData; width: inp.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; font.family: root.t.mono; color: root.t.fg; text: modelData }
+      }
+      Btn { visible: inp.lines.length > 5; height: 26; label: inp.all ? "Show less" : "Show all " + inp.lines.length + " lines"; onClicked: inp.all = !inp.all }
+    }
+  }
+
   // approval card
   Rectangle {
     visible: root.view === "chat" && !!root.c?.approval
@@ -932,6 +956,8 @@ Column {
         wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
         text: ask.file ? ask.file.path + "   +" + ask.file.added + (ask.file.removed ? " −" + ask.file.removed : "")
           : ask.sh ? root.c.approval.command : ask.web ? ask.web.url : (root.c?.approval?.name ?? "") + " " + (root.c?.approval?.args ?? "") }
+      Loader { active: !!root.c?.approval?.stdin; visible: active; width: ask.width; sourceComponent: inputC }
+      Small { visible: !!ask.sh?.curl; width: ask.width; wrapMode: Text.Wrap; color: root.t.fgDim; text: "curl can send what this chat has read to any address, so it always asks." }
       Small { visible: !!ask.web; color: root.t.fgDim; text: "This chat has read from your PC. The address can carry what it read to this site." }
       Small { visible: !!ask.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
       Small { visible: !!ask.file?.settings; color: root.warn; text: "irori's own settings: this can change what the AI may do without asking." }

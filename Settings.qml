@@ -542,7 +542,9 @@ Column {
   }
 
   // ---- Run without asking: one word = any arguments, more words = only commands starting with them ----
-  readonly property var allow: st?.shellAllow ?? []
+  // curl always asks (the agent ignores it on the list), so it isn't shown or added
+  function isCurl(e) { return e.trim().split(/\s+/)[0] === "curl"; }
+  readonly property var allow: (st?.shellAllow ?? []).filter(e => !isCurl(e))
   readonly property var whole: allow.filter(e => !e.includes(" "))
   readonly property var subs: {
     const by = {};
@@ -556,7 +558,7 @@ Column {
   }
   function addAllowed(text) {
     const e = text.trim().split(/\s+/).join(" ");
-    if (e && !allow.includes(e)) api.set("shellAllow", allow.concat([e]));
+    if (e && !isCurl(e) && !allow.includes(e)) api.set("shellAllow", allow.concat([e]));
   }
   function removeAllowed(e) { api.set("shellAllow", allow.filter(x => x !== e)); }
   Column {
@@ -575,14 +577,15 @@ Column {
     Input {
       id: addField
       width: parent.width; placeholder: "Add a command, e.g. ls or git log, then Enter"
-      onEntered: v => { root.addAllowed(v); clear(); }
+      onEntered: v => { root.addAllowed(v); if (!root.isCurl(v)) clear(); }
     }
     Text {   // what Enter would allow
       visible: !!addField.text.trim()
       width: parent.width; wrapMode: Text.Wrap
       readonly property string e: addField.text.trim().split(/\s+/).join(" ")
-      text: e.includes(" ") ? "Allows only commands starting with \"" + e + "\"" : "Allows " + e + " with any arguments"
-      font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim
+      text: root.isCurl(e) ? "curl always asks. For public pages, allow the site under \"Sites opened without asking\"."
+        : e.includes(" ") ? "Allows only commands starting with \"" + e + "\"" : "Allows " + e + " with any arguments"
+      font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.isCurl(e) ? root.t.danger ?? "#B03A2E" : root.t.fgDim
     }
     Scroll {
       width: parent.width; height: Math.min(alist.implicitHeight, 430)

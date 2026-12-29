@@ -475,7 +475,7 @@ impl Hooks for Panel {
                 self.io.take_why(&c.id);
                 self.work.begin(&c.id);
                 self.started_args.insert(c.id.clone(), args.clone());
-                self.emit(json!({"ev": "tool", "id": c.id, "name": c.function.name, "args": args}));
+                self.emit(json!({"ev": "tool", "id": c.id, "name": c.function.name, "args": shell::shown_args(args)}));
             }
         }
     }
@@ -778,7 +778,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         let mut v: Vec<Box<dyn Tool<Turn>>> = gotoku::web::tools(Arc::clone(&web))
             .into_iter()
             .map(|tool| match tool.name().as_str() {
-                "web_fetch" => Box::new(sites::Fetch { tool, web: Arc::clone(&web), read: Arc::clone(&read), io: io.clone() }) as Box<dyn Tool<Turn>>,
+                "web_fetch" => Box::new(sites::Fetch { tool, web: Arc::clone(&web), read: Arc::clone(&read), io: io.clone(), raw: code_mode && with_shell }) as Box<dyn Tool<Turn>>,
                 "web_search" => Box::new(sites::Search { tool, io: io.clone() }),
                 _ => tool,
             })
