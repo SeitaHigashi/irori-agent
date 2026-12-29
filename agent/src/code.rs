@@ -103,7 +103,7 @@ impl later::Host for Program {
         }
         self.work.io.take_why(&id);
         // the panel's labels use the API names
-        self.work.io.emit(json!({"ev": "tool", "id": id, "name": crate::tools::api_name(name), "args": args, "in": "run_code", "of": self.call, "phase": "queued"})).await;
+        self.work.io.emit(json!({"ev": "tool", "id": id, "name": crate::tools::api_name(name), "args": crate::shell::shown_args(args), "in": "run_code", "of": self.call, "phase": "queued"})).await;
         let (work, row, name, args) = (self.work.clone(), id.clone(), name.to_string(), args.clone());
         let job: later::Job = Box::new(move |key| {
             let w = work.clone();

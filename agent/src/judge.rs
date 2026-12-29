@@ -94,11 +94,12 @@ impl Judge {
     pub fn hard(&self, name: &str, args: &Value, ev: &Value) -> bool {
         let writes = ev["shell"]["writes"].as_array().is_some_and(|w| !w.is_empty());
         // web_fetch only gets here after the conversation read from this PC: the judge can't vouch for the URL
-        writes || ["web_fetch", "write_file", "edit_file"].iter().any(|n| name.ends_with(n)) || self.def(name, args).is_some_and(|d| d["annotations"]["destructiveHint"] == true)
+        writes || ev["shell"]["curl"] == true || ["web_fetch", "write_file", "edit_file"].iter().any(|n| name.ends_with(n)) || self.def(name, args).is_some_and(|d| d["annotations"]["destructiveHint"] == true)
     }
 
     pub async fn judge(&self, name: &str, args: &Value) -> Result<Verdict> {
         let (shown, a) = target(name, args);
+        let a = crate::shell::shown_args(&a);
         let desc = self.def(name, args).and_then(|d| d["description"].as_str()).unwrap_or_default();
         let user = self.latest();
         let asked = if user.is_empty() { "(nothing)".to_string() } else { user.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n") };

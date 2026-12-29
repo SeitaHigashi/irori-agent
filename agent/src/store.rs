@@ -455,6 +455,11 @@ impl Store {
 }
 
 /// The handover notes of a `change_folder` call that asked for a fresh context.
+/// A call's arguments as the history shows them.
+fn shown(args: &str) -> String {
+    serde_json::from_str::<Value>(args).ok().filter(|a| a["stdin"].is_string()).map_or_else(|| args.into(), |a| crate::shell::shown_args(&a).to_string())
+}
+
 fn handover_of(args: &str) -> Option<String> {
     let v: Value = serde_json::from_str(args).ok()?;
     v["summary"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
@@ -622,7 +627,7 @@ pub fn display(msgs: &[Message]) -> Vec<Value> {
                             let v: Value = serde_json::from_str(&c.function.arguments).unwrap_or(Value::Null);
                             put_plan(&mut out, &v["steps"]);
                         }
-                        _ => out.push(json!({"kind": "tool", "id": c.id, "name": c.function.name, "args": c.function.arguments})),
+                        _ => out.push(json!({"kind": "tool", "id": c.id, "name": c.function.name, "args": shown(&c.function.arguments)})),
                     }
                 }
             }

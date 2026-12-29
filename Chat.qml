@@ -445,6 +445,7 @@ QtObject {
       patch(rowOf(e.call), { judging: false });
       if (!approvals.length) approvalAt = Date.now();
       approvals = approvals.concat([{ id: e.id, name: e.name, args: JSON.stringify(e.args), shell: e.shell ?? null, file: e.file ?? null, web: e.web ?? null, judge: e.judge ?? null,
+                   stdin: e.shell && typeof e.args?.stdin === "string" ? e.args.stdin : "",
                    command: e.shell ? (e.args?.command ?? "") + (e.args?.cwd || folder !== "~" ? "   (in " + (e.args?.cwd || folder) + ")" : "") : "" }]);
       s.needsUser(c);
       break;

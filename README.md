@@ -123,8 +123,11 @@ and backquotes are refused and nothing is expanded. When every command is in the
 inside bubblewrap with `/` read-only. Unless every program on the line only asks the system or filters text (`ps`,
 `systemctl`, `journalctl`, `grep`, `rg` ...; `OPEN` in `agent/src/shell.rs`), it also gets no network, no other
 processes and no daemon sockets, so `git` can't reach them through a program it starts. Programs you added to the list
-yourself (other than `git`) are not cut off, so an allowed `curl` can reach the network without asking, including with
-data the AI has read. An entry of one word (`ls`, `cat`) allows that program with any arguments; more
+yourself (other than `git`) are not cut off, so an allowed `ssh` can reach the network without asking, including with
+data the AI has read. `curl` is the exception: it always asks, the judge only advises, and it can't be allowed (use
+`web_fetch` and its allowed sites to read public pages). `run_shell` takes `stdin` (text, up to 1 MB) for the first
+command; in code mode `web_fetch` with `raw: true` returns a page as sent, so a program can pipe it straight into
+`jq` and the like. The card of a command that asks shows the input's size and first lines. An entry of one word (`ls`, `cat`) allows that program with any arguments; more
 words (`git log`, `systemctl status`) allow only commands starting with them, where only `--user`, `--system`,
 `--no-pager` and `-j` may come between. The default list is `PRESET` in `agent/src/shell.rs`; edit it in
 Settings > Safety > Run without asking.

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 use gotoku::tool::{req_str, Output, Tool};
 use gotoku::web::Web;
@@ -87,6 +87,8 @@ pub struct Fetch {
     pub web: Arc<Web>,
     pub read: ReadPc,
     pub io: Io,
+    /// Offers `raw` (code mode with a shell to pipe into; elsewhere the whole page would fill the context).
+    pub raw: bool,
 }
 
 impl Fetch {
@@ -101,21 +103,43 @@ impl Fetch {
 #[async_trait]
 impl Tool<Turn> for Fetch {
     fn schema(&self) -> Value {
-        self.tool.schema()
+        let mut s = self.tool.schema();
+        if self.raw {
+            let f = &mut s["function"];
+            f["parameters"]["properties"]["raw"] = json!({"type": "boolean"});
+            // The first sentence is all that run_code's function list shows.
+            f["description"] = format!(
+                "Fetch a page as a string, the whole body with raw: true (to pass to run_shell's stdin). {} \
+                 In run_code the result is the string itself; raw: true returns the body as sent (HTML untouched, nothing cut, \
+                 up to 1 MB), so return only what you need of it.",
+                f["description"].as_str().unwrap_or_default()
+            )
+            .into();
+        }
+        s
     }
     fn needs_approval(&self, args: &Value) -> bool {
         self.read.load(Relaxed) && self.allowed(args).is_none() && !self.as_given(args)
     }
     async fn call(&self, t: &mut Turn, args: Value) -> Result<Output> {
+        let raw = args["raw"] == true;
+        if raw && !self.raw {
+            bail!("raw is only for code mode");
+        }
         let Some(entry) = self.allowed(&args).filter(|_| self.read.load(Relaxed)) else {
             if self.read.load(Relaxed) && self.as_given(&args) {
                 crate::work::note_why(&self.io, json!({"by": "allowed", "note": "the address is as you wrote it, or as a search returned it"}));
             }
-            return self.tool.call(t, args).await;
+            return match raw {
+                true => Ok(self.web.fetch_raw_within(req_str(&args, "url")?, |_| true).await?.into()),
+                false => self.tool.call(t, args).await,
+            };
         };
         crate::work::note_why(&self.io, json!({"by": "allowed", "note": format!("{entry} is on your allowed sites")}));
         // an open redirect on an allowed site must not carry the url's data on to another one
-        Ok(self.web.fetch_within(req_str(&args, "url")?, |u| self.io.sites.allows(u).is_some()).await?.into())
+        let (url, follow) = (req_str(&args, "url")?, |u: &Url| self.io.sites.allows(u).is_some());
+        let page = if raw { self.web.fetch_raw_within(url, follow).await } else { self.web.fetch_within(url, follow).await };
+        Ok(page?.into())
     }
 }
 
@@ -179,7 +203,7 @@ mod tests {
     fn asks_after_a_read_unless_allowed() {
         let web = Arc::new(Web::new(None, "t/0").unwrap());
         let io = Io::new(tokio::io::sink());
-        let f = Fetch { tool: Box::new(gotoku::web::Fetch(Arc::clone(&web))), web, read: ReadPc::default(), io: io.clone() };
+        let f = Fetch { tool: Box::new(gotoku::web::Fetch(Arc::clone(&web))), web, read: ReadPc::default(), io: io.clone(), raw: false };
         let docs = json!({"url": "https://docs.rs/x"});
         assert!(!f.needs_approval(&docs));
         f.read.store(true, Relaxed);
