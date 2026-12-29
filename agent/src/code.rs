@@ -102,6 +102,7 @@ impl later::Host for Program {
             self.read.store(true, Ordering::Relaxed);
         }
         self.work.io.take_why(&id);
+        self.work.io.log.started(&id, Some(&self.call));
         // the panel's labels use the API names
         self.work.io.emit(json!({"ev": "tool", "id": id, "name": crate::tools::api_name(name), "args": crate::shell::shown_args(args), "in": "run_code", "of": self.call, "phase": "queued"})).await;
         let (work, row, name, args) = (self.work.clone(), id.clone(), name.to_string(), args.clone());

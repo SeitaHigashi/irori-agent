@@ -47,6 +47,8 @@ pub struct Io {
     /// Follow-ups not yet handed to the model, oldest first.
     follows: Arc<Mutex<Vec<Follow>>>,
     followed: Arc<Notify>,
+    /// The tuning log; off unless the turn opens it.
+    pub log: crate::log::Log,
 }
 
 /// A question nobody waits for any more: the panel takes its card back.
@@ -67,7 +69,7 @@ impl Drop for Asked {
 
 impl Io {
     pub fn new(out: impl AsyncWrite + Send + Unpin + 'static) -> Self {
-        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default(), sites: Default::default(), allow: crate::shell::Judge::new(None), follows: Default::default(), followed: Default::default() }
+        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default(), sites: Default::default(), allow: crate::shell::Judge::new(None), follows: Default::default(), followed: Default::default(), log: Default::default() }
     }
 
     /// Writes one event line. A closed stdout (the panel went away) is ignored: the turn still finishes and is saved.

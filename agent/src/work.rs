@@ -45,6 +45,7 @@ struct Rows {
 impl Rows {
     async fn close(&self, call: &str, tool: &str, args: &Value, v: &Value, images: usize) {
         let why = crate::why::of(self.io.take_why(call), tool, args, v, &self.defs);
+        self.io.log.call(call, tool, args, v, &why);
         self.state.lock().unwrap().whys.insert(call.into(), why.clone());
         self.io
             .emit(json!({"ev": "result", "id": call, "name": crate::tools::api_name(tool), "ok": v.get("error").is_none(),
@@ -56,6 +57,9 @@ impl Rows {
 #[async_trait]
 impl Observer for Rows {
     async fn phase(&self, call: &str, phase: Phase) {
+        if matches!(phase, Phase::Running) {
+            self.io.log.running(call);
+        }
         self.io.emit(json!({"ev": "phase", "call": call, "phase": phase.name()})).await;
     }
     async fn finished(&self, u: Finished<'_>) {
@@ -101,7 +105,55 @@ tokio::task_local! {
 }
 
 /// `io.ask` for a card: while it is up, the call it belongs to counts as waiting for the user.
-pub async fn ask(io: &Io, mut ev: Value) -> Result<Value> {
+pub async fn ask(io: &Io, ev: Value) -> Result<Value> {
+    ask_noted(io, ev, json!({})).await
+}
+
+/// The log's `approval` line of a card; written as unanswered if the turn is stopped first.
+struct Card {
+    log: crate::log::Log,
+    v: Value,
+    since: Instant,
+}
+
+impl Drop for Card {
+    fn drop(&mut self) {
+        if !self.v.is_null() {
+            self.v["answer_ms"] = (self.since.elapsed().as_millis() as u64).into();
+            self.log.write("approval", self.v.take());
+        }
+    }
+}
+
+/// [`ask`], with `note` added to what the log says of the card.
+pub async fn ask_noted(io: &Io, ev: Value, note: Value) -> Result<Value> {
+    let mut card = Card { log: io.log.clone(), v: Value::Null, since: Instant::now() };
+    if io.log.on() {
+        card.v = note;
+        for k in ["call", "name", "args", "judge", "shell", "file"] {
+            if !ev[k].is_null() {
+                card.v[k] = ev[k].clone();
+            }
+        }
+        card.v["answer"] = "unanswered".into();
+        let now = call_id();
+        if !now.is_empty() {
+            card.v["call"] = now.into();
+        }
+    }
+    let r = ask_card(io, ev).await;
+    if !card.v.is_null() {
+        card.v["answer"] = match &r {
+            Ok(a) if a["ok"] == true => "allowed",
+            Ok(_) => "declined",
+            Err(_) => "unanswered",
+        }
+        .into();
+    }
+    r
+}
+
+async fn ask_card(io: &Io, mut ev: Value) -> Result<Value> {
     let Ok(now) = NOW.try_with(Clone::clone) else { return io.ask(ev).await };
     if let Some(call) = now.work.get(now.key, |u| u.call.clone()) {
         ev["call"] = call.into();

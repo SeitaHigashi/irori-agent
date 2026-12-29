@@ -3,7 +3,7 @@
 //! `irori-agent turn` reads the request (one JSON line) on stdin, runs gotoku's tool loop
 //! against an OpenAI-compatible server and writes JSON Lines events on stdout; approvals and
 //! screenshots are asked of the panel over the same pipes (see `proto`). Other subcommands
-//! serve the history: `list`, `threads`, `seen <id>`, `show <id>`, `delete <id>`, `prune <days>`, the folder menu `folder [path]`, and `models`.
+//! serve the history: `list`, `threads`, `seen <id>`, `show <id>`, `delete <id>`, `prune <days>`, `logs`, `logs-clear`, the folder menu `folder [path]`, and `models`.
 
 mod code;
 mod desktop;
@@ -11,6 +11,7 @@ mod files;
 mod folder;
 mod highlight;
 mod judge;
+mod log;
 mod proto;
 mod shell;
 mod sites;
@@ -86,6 +87,9 @@ struct Config {
     web_allow: Vec<String>,
     /// Auto-approval by a judge model (off unless set).
     judge: judge::JudgeConfig,
+    /// Log each turn for tuning (see log.rs), and for how many days it is kept.
+    log: bool,
+    log_days: u64,
 }
 
 impl Default for Config {
@@ -112,6 +116,8 @@ impl Default for Config {
             shell_allow: None,
             web_allow: Vec::new(),
             judge: Default::default(),
+            log: false,
+            log_days: 30,
         }
     }
 }
@@ -224,6 +230,7 @@ struct Models {
     /// The system prompt up to the folder's block, and that block once `change_folder` rewrote it.
     base: String,
     folder: Arc<Mutex<Option<String>>>,
+    log: log::Log,
 }
 
 /// Whether a failed round looks like the server refusing `tool_choice: "required"`.
@@ -261,13 +268,16 @@ impl Llm for Models {
             (false, false) => &self.text_auto,
         };
         if tools.is_empty() || self.auto.load(Relaxed) {
-            return pick(false).chat(messages, tools, on_delta).await;
+            let m = pick(false);
+            return self.log.chat("reply", &m.model, m, messages, tools, on_delta).await;
         }
-        match pick(true).chat(messages, tools, on_delta).await {
+        let m = pick(true);
+        match self.log.chat("reply", &m.model, m, messages, tools, on_delta).await {
             Err(e) if refuses_tool_choice(&e) => {
                 tracing::warn!(error = %e, "tool_choice required refused; sending without it");
                 self.auto.store(true, Relaxed);
-                pick(false).chat(messages, tools, on_delta).await
+                let m = pick(false);
+                self.log.chat("reply", &m.model, m, messages, tools, on_delta).await
             }
             r => r,
         }
@@ -474,6 +484,7 @@ impl Hooks for Panel {
             "plan" => self.emit(json!({"ev": "plan", "steps": args["steps"]})),
             _ => {
                 self.io.take_why(&c.id);
+                self.io.log.started(&c.id, None);
                 self.work.begin(&c.id);
                 self.started_args.insert(c.id.clone(), args.clone());
                 self.emit(json!({"ev": "tool", "id": c.id, "name": c.function.name, "args": shell::shown_args(args)}));
@@ -487,6 +498,7 @@ impl Hooks for Panel {
             if let Some(w) = &why {
                 self.whys.insert(c.id.clone(), w.clone());
             }
+            self.io.log.call(&c.id, &c.function.name, &serde_json::from_str(&c.function.arguments).unwrap_or_default(), v, why.as_ref().unwrap_or(&Value::Null));
             self.emit(json!({"ev": "result", "id": c.id, "name": c.function.name, "ok": v.get("error").is_none(),
                              "result": gotoku::text::truncate(&v.to_string(), SHOWN_RESULT), "images": images, "why": why}));
         }
@@ -572,6 +584,7 @@ fn now_ms() -> i64 {
 
 async fn turn() -> Result<()> {
     let io = Io::new(tokio::io::stdout());
+    let _ = tracing::subscriber::set_global_default(log::Warnings(io.log.clone()));
     let mut stdin = BufReader::new(tokio::io::stdin());
     let mut first = String::new();
     stdin.read_line(&mut first).await?;
@@ -586,6 +599,7 @@ async fn turn() -> Result<()> {
                 tracing::warn!(error = %e, "could not record the failure");
             }
         }
+        io.log.end("failed", json!({"error": format!("{e:#}")}));
         io.error(&format!("{e:#}")).await;
         return Err(e);
     }
@@ -643,7 +657,7 @@ async fn compact_conversation(io: &Io, llm: &dyn Llm, store: &Store, conv: &str,
     let keep = keep_of(&msgs, conv == threads::MAIN || store.owner(conv)?.as_deref() == Some(conv));
     let tokens = |summary: &str, msgs: &[Message]| summary.len() / 3 + approx_tokens(msgs);
     io.emit(json!({"ev": "compacting"})).await;
-    let Some(c) = compact(llm, &msgs, keep, &previous, focus).await? else { return Ok(false) };
+    let Some(c) = compact(&log::Logged { inner: llm, log: &io.log, purpose: "summary" }, &msgs, keep, &previous, focus).await? else { return Ok(false) };
     let (before, after) = (tokens(&previous, &msgs), tokens(&c.summary, &msgs[c.upto..]));
     store.add_summary(conv, keep, &c.summary, (before, after))?;
     io.emit(json!({"ev": "compacted", "summary": c.summary, "before": before, "after": after})).await;
@@ -660,11 +674,21 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let main = conv == threads::MAIN;
     let db = db_path(cfg)?;
     let store = Store::open(&db)?;
+    if cfg.log {
+        let secrets = [&cfg.api_key, &cfg.judge.api_key, &cfg.search.as_ref().and_then(|s| s.key.clone())].into_iter().flatten().cloned().collect();
+        match io.log.open(&state_dir(cfg)?, &conv, cfg.log_days, cfg.tz_offset_h, secrets) {
+            Ok(()) => io.log.write("turn", json!({"conversation": conv, "text": req.text, "attachments": req.attachments.len(), "model": cfg.model, "vision_model": cfg.vision_model,
+                "base_url": cfg.base_url, "effort": cfg.reasoning_effort, "tool_mode": cfg.tool_mode, "tool_budget": cfg.tool_budget,
+                "judge": {"enabled": cfg.judge.enabled, "model": cfg.judge.model, "threshold": cfg.judge.threshold}, "version": env!("CARGO_PKG_VERSION")})),
+            Err(e) => tracing::warn!(error = %e, "could not open the log"),
+        }
+    }
     if let Some(focus) = compact_command(&req.text) {
         io.emit(json!({"ev": "start", "conversation": conv})).await;
         if !compact_conversation(io, &client(cfg, &cfg.model, false)?, &store, &conv, focus).await? {
             io.emit(json!({"ev": "compacted"})).await;
         }
+        io.log.end("done", json!({}));
         return Ok(());
     }
     let mem = Arc::new(Mutex::new(MemoryStore::open(&db)?));
@@ -922,6 +946,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         auto: false.into(),
         base,
         folder: prompt,
+        log: io.log.clone(),
     };
 
     let mut panel = Panel::new(io.clone(), work.clone());
@@ -1014,6 +1039,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             store.mark_read(&conv)?;
         }
         saver.write(&msgs, &panel.whys, now_ms())?;
+        io.log.end("stopped", json!({"steps": panel.steps}));
         if !main {
             store.finish(&conv, "stopped", &report_of(&msgs[first_new..]))?;
         }
@@ -1028,6 +1054,14 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         store.finish(&conv, if result.is_ok() { "done" } else { "failed" }, &report_of(&msgs[first_new..]))?;
     }
     let out = result?;
+    let end = match out.end {
+        EndReason::Done => "done",
+        EndReason::NoToolCall => "no_tool_call",
+        EndReason::MaxSteps => "max_steps",
+        EndReason::Stalled => "stalled",
+    };
+    io.log.end(end, json!({"steps": out.steps, "repairs": out.repairs, "blocked": out.blocked, "masked": out.masked,
+        "usage": {"prompt": out.usage.prompt_tokens, "completion": out.usage.completion_tokens, "total": out.usage.total_tokens, "cached": out.usage.cached_tokens()}}));
     // after the reply, so the next question does not wait for it
     if compact_due(approx_tokens(&store.context(&conv, usize::MAX)?), overhead, ctx_tokens, manager) {
         tokio::select! {
@@ -1037,12 +1071,6 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             _ = stopped.recv() => {}
         }
     }
-    let end = match out.end {
-        EndReason::Done => "done",
-        EndReason::NoToolCall => "no_tool_call",
-        EndReason::MaxSteps => "max_steps",
-        EndReason::Stalled => "stalled",
-    };
     if cfg.shell {
         let sc = shell::Scratch::new(&conv, cfg.scratch_mb);
         if sc.used() > 0 {
@@ -1206,6 +1234,14 @@ async fn main_inner() -> Result<()> {
             Store::open(&db_path(&cli_config(&args)?)?)?.seen(id)?;
             Ok(())
         }
+        "logs" => {
+            print(&log::info(&state_dir(&cli_config(&args)?)?));
+            Ok(())
+        }
+        "logs-clear" => {
+            log::clear(&state_dir(&cli_config(&args)?)?);
+            Ok(())
+        }
         "artifacts" => {
             vault::ensure();
             print(&vault::list());
@@ -1223,14 +1259,20 @@ async fn main_inner() -> Result<()> {
         }
         "delete" => {
             let id = args.get(1).ok_or_else(|| anyhow!("usage: irori-agent delete <id>"))?;
-            let store = Store::open(&db_path(&cli_config(&args)?)?)?;
+            let cfg = cli_config(&args)?;
+            let store = Store::open(&db_path(&cfg)?)?;
+            log::forget(&state_dir(&cfg)?, id);
             print(&json!({"deleted": store.delete(id)?}));
             Ok(())
         }
         "prune" => {
             let days: i64 = args.get(1).and_then(|d| d.parse().ok()).ok_or_else(|| anyhow!("usage: irori-agent prune <days>"))?;
-            let store = Store::open(&db_path(&cli_config(&args)?)?)?;
-            print(&json!({"pruned": store.prune(now_ms() - days * 86_400_000)?}));
+            let cfg = cli_config(&args)?;
+            let store = Store::open(&db_path(&cfg)?)?;
+            let gone = store.prune(now_ms() - days * 86_400_000)?;
+            let state = state_dir(&cfg)?;
+            gone.iter().for_each(|id| log::forget(&state, id));
+            print(&json!({"pruned": gone.len()}));
             Ok(())
         }
         "models" => {
@@ -1274,7 +1316,7 @@ async fn main_inner() -> Result<()> {
             print(&json!({"results": r["results"].as_array().map_or(0, Vec::len)}));
             Ok(())
         }
-        _ => bail!("usage: irori-agent turn | list | show <id> | folder [path] | delete <id> | prune <days> | models | judge-test | search-test | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
+        _ => bail!("usage: irori-agent turn | list | show <id> | folder [path] | delete <id> | prune <days> | logs | logs-clear | models | judge-test | search-test | highlight <lang> <kw> <str> <num> <com>   [--config JSON]"),
     }
 }
 

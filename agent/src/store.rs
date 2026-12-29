@@ -447,10 +447,13 @@ impl Store {
         Ok(self.conn.execute("DELETE FROM conversations WHERE id = ?1", params![id])? > 0)
     }
 
-    /// Deletes conversations not touched since `before_ms`; returns how many.
-    pub fn prune(&self, before_ms: i64) -> Result<usize> {
-        self.conn.execute("DELETE FROM messages WHERE conversation IN (SELECT id FROM conversations WHERE updated_at < ?1 AND id != ?2 AND id NOT IN (SELECT id FROM projects))", params![before_ms, MAIN])?;
-        Ok(self.conn.execute("DELETE FROM conversations WHERE updated_at < ?1 AND id != ?2 AND id NOT IN (SELECT id FROM projects)", params![before_ms, MAIN])?)
+    /// Deletes conversations not touched since `before_ms`; returns their ids.
+    pub fn prune(&self, before_ms: i64) -> Result<Vec<String>> {
+        const OLD: &str = "SELECT id FROM conversations WHERE updated_at < ?1 AND id != ?2 AND id NOT IN (SELECT id FROM projects)";
+        let ids = self.conn.prepare(OLD)?.query_map(params![before_ms, MAIN], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        self.conn.execute(&format!("DELETE FROM messages WHERE conversation IN ({OLD})"), params![before_ms, MAIN])?;
+        self.conn.execute(&format!("DELETE FROM conversations WHERE id IN ({OLD})"), params![before_ms, MAIN])?;
+        Ok(ids)
     }
 }
 
@@ -800,8 +803,8 @@ mod tests {
         assert_eq!(d[4]["text"], "Field に multiline がない");
         assert_eq!(d.len(), 5);
 
-        assert_eq!(s.prune(2).unwrap(), 0);
-        assert_eq!(s.prune(3).unwrap(), 1);
+        assert_eq!(s.prune(2).unwrap().len(), 0);
+        assert_eq!(s.prune(3).unwrap().len(), 1);
         assert!(s.list().unwrap().is_empty());
         assert!(!s.delete("c1").unwrap());
     }
@@ -859,7 +862,7 @@ mod tests {
         assert_eq!((s.owner("p-1").unwrap(), s.owner("t1").unwrap(), s.owner("t2").unwrap()), (Some("p-1".into()), Some("p-1".into()), None));
         s.add_consult("p-1", "Main", "can you?", "yes").unwrap();
         assert_eq!(s.show("p-1").unwrap()[0]["kind"], "asked");
-        assert_eq!(s.prune(10).unwrap(), 2);
+        assert_eq!(s.prune(10).unwrap().len(), 2);
         assert_eq!(s.projects().unwrap().len(), 1);
         s.archive_project("p-1").unwrap();
         assert!(s.projects().unwrap().is_empty());
