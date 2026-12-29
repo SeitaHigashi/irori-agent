@@ -390,7 +390,7 @@ QtObject {
       break;
     case "tool": {
       const row = { kind: "tool", id: e.id, name: e.name, args: JSON.stringify(e.args), sub: e.in === "run_code", of: e.of,
-                    phase: e.phase ?? "running", since: Date.now() };
+                    phase: e.phase ?? "running", since: Date.now(), step: items[rowOf(e.of)]?.step ?? stepN };
       if (row.sub) { pushSub(row); break; }
       endOfReply();
       streamAt = -1; thinkAt = -1;

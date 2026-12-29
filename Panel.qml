@@ -143,22 +143,29 @@ Column {
     MouseArea { id: bm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked()
       Fb { accent: b.primary } }
   }
-  // Consecutive tool rows become one {kind: "tools", rows} block (design doc: grouped tool calls);
-  // run_code's own calls (sub) stay in it, drawn under run_code
+  // Consecutive tool rows, and the thinking between them, become one {kind: "tools", rows} block (design doc:
+  // grouped tool calls); run_code's own calls (sub) stay in it, drawn under run_code
   function parsed(s) { try { return JSON.parse(s) ?? {}; } catch (x) { return {}; } }
   function threadOf(it) { return it.kind === "tool" && (it.name === "start_thread" || it.name === "assign_project") ? parsed(it.result).id ?? "" : ""; }
   function grouped(items) {
     const out = [];
+    let run = [];   // the tool and thinking rows since anything else; a lone call stays as it is, without a header
+    function end() {
+      const calls = run.filter(r => r.kind === "tool");
+      if (calls.length > 1) out.push({ kind: "tools", uid: "g" + calls[0].uid, rows: run });
+      else for (const r of run) out.push(r.kind === "tool" ? { kind: "tools", uid: "g" + r.uid, rows: [r] } : r);
+      run = [];
+    }
     for (const it of items) {
-      const last = out[out.length - 1];
       const thread = threadOf(it);
       const asked = it.kind === "tool" && it.name === "ask_project" ? parsed(it.result) : null;
+      if (it.kind === "reasoning" || (it.kind === "tool" && !thread && asked?.answer === undefined)) { run.push(it); continue; }
+      end();
       if (thread) out.push({ kind: "thread", uid: it.uid, id: thread, title: parsed(it.args).title ?? parsed(it.result).name ?? "" });
       else if (asked?.answer !== undefined) out.push({ kind: "asked", uid: it.uid, from: "", to: asked.project, id: asked.id, question: asked.question, answer: asked.answer });
-      else if (it.kind !== "tool") out.push(it);
-      else if (last?.kind === "tools") last.rows.push(it);
-      else out.push({ kind: "tools", uid: "g" + it.uid, rows: [it] });
+      else out.push(it);
     }
+    end();
     return out;
   }
   readonly property var blocks: grouped(c?.items ?? [])
@@ -542,14 +549,17 @@ Column {
     id: thinkC
     Column {
       readonly property var it: parent?.it ?? ({})
-      property bool open: false
+      readonly property bool open: !!root.openTools[it.uid]   // kept by uid: it may move into a group
+      readonly property real place: parent?.place ?? 0
+      property real lastPlace: 0
+      onPlaceChanged: { if (flick.anchor === it.uid) flick.shift(lastPlace, place, height); lastPlace = place; }
       width: parent?.width ?? 0
       spacing: 4
       id: th
       Text {
         text: (th.open ? "▾ " : "▸ ") + "Thinking" + (th.it.text ? "" : "…")
         font.family: root.t.font; font.pixelSize: root.small; color: root.t.fgDim
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: th.open = !th.open
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.toggleTool(th.it.uid)
           Fb {} }
       }
       Small { visible: th.open; text: th.it.text; font.pixelSize: root.small }
@@ -561,19 +571,21 @@ Column {
       id: grp
       readonly property var it: parent?.it ?? ({})
       readonly property var rows: it.rows ?? []
-      readonly property bool open: rows.length < 2 || !!root.openGroups[it.uid]
+      readonly property var calls: rows.filter(r => r.kind === "tool")
+      readonly property bool open: calls.length < 2 || !!root.openGroups[it.uid]
       property var held: []   // what was shown when a card opened: it stays, so nothing moves above the card
       readonly property bool hasCard: rows.some(r => root.openTools[r.uid])
       onHasCardChanged: held = hasCard ? [...shownRows.values] : []
       readonly property real rowY: parent?.parent?.y ?? 0
-      readonly property int inner: rows.filter(r => r.sub).length
-      readonly property int failed: rows.filter(r => r.ok === false || r.why?.by === "declined").length
+      readonly property int counted: calls.filter(r => r.name !== "run_code").length   // the program itself isn't counted
+      readonly property int steps: new Set(calls.map(r => r.step).filter(n => n)).size   // rounds of the model
+      readonly property int failed: calls.filter(r => r.ok === false || r.why?.by === "declined").length
       // not finished: at a card, queued or running; a program counts only while none of its calls is open
-      readonly property int waiting: rows.filter(r => r.ok === undefined && !rows.some(o => o.of === r.id && o.ok === undefined)).length
-      readonly property bool running: rows.some(r => r.ok === undefined)
+      readonly property int waiting: calls.filter(r => r.ok === undefined && !rows.some(o => o.of === r.id && o.ok === undefined)).length
+      readonly property bool running: calls.some(r => r.ok === undefined)
       width: parent?.width ?? 0
       Item {
-        visible: grp.rows.length > 1
+        visible: grp.calls.length > 1
         width: grp.width
         height: visible ? Math.max(24, root.body * 2) : 0
         Text {
@@ -586,7 +598,8 @@ Column {
         Text {
           x: gm.width + 8; width: grp.width - x; elide: Text.ElideRight
           anchors.verticalCenter: parent.verticalCenter
-          text: grp.rows.length + " tool calls" + (grp.inner ? " · " + grp.inner + " in code" : "") + (grp.waiting ? " · " + grp.waiting + " waiting" : "") + (grp.failed ? " · " + grp.failed + " failed" : "")
+          text: (grp.counted ? grp.counted + (grp.counted > 1 ? " tool calls" : " tool call") : grp.running ? "Running code" : "Ran code")
+            + (grp.steps ? " on " + grp.steps + (grp.steps > 1 ? " steps" : " step") : "") + (grp.waiting ? " · " + grp.waiting + " waiting" : "") + (grp.failed ? " · " + grp.failed + " failed" : "")
             + (grp.open ? "  ▾" : "  ▸")
           font.family: root.t.font; font.pixelSize: root.body; font.weight: Font.Medium; color: root.t.fg
         }
@@ -598,7 +611,7 @@ Column {
         model: ScriptModel {   // closed: unfinished calls and open cards, and the programs of the shown ones
           id: shownRows
           values: {
-            const shown = grp.rows.filter(r => grp.open || r.ok === undefined || root.openTools[r.uid] || grp.held.includes(r.uid));
+            const shown = grp.rows.filter(r => grp.open || (r.kind === "tool" && r.ok === undefined) || root.openTools[r.uid] || grp.held.includes(r.uid));
             return grp.rows.filter(r => shown.includes(r) || shown.some(o => o.of && o.of === r.id)).map(r => r.uid);
           }
         }
@@ -609,7 +622,7 @@ Column {
           onNowChanged: if (now && now !== it) it = now
           readonly property real place: grp.rowY + y
           width: grp.width
-          sourceComponent: it ? toolC : null
+          sourceComponent: !it ? null : it.kind === "reasoning" ? thinkC : toolC
         }
       }
     }
