@@ -15,7 +15,8 @@ Two parts in one repository:
 
 The panel opens on **Main**, one conversation that never ends. It does small things itself and starts a **thread** for
 longer work (`start_thread`; it has no shell or file tools of its own). Each thread is a conversation that runs its own
-`irori-agent turn`; its last reply is the report, shown on the card in Main. At most "Threads at once" (Settings, 2) run
+`irori-agent turn`; its last reply is the report, shown on the card in Main; when a thread Main (or a project) started or wrote to finishes, that
+chat is called once and tells you the result in a line or two (not after your own words to a thread, or after Stop). At most "Threads at once" (Settings, 2) run
 together, one per folder (home aside); the rest wait as Queued. `message_thread` and `read_thread` follow a thread up.
 The list (`irori-agent threads`) has each one's state and report. Text Main writes to a thread starts with `[from Main] `
 and is never taken as the user's words by the judge. Chats from earlier versions appear as finished threads.
