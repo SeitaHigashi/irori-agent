@@ -686,7 +686,8 @@ Column {
   function marked(text) {
     const esc = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const bg = root.t ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : "transparent";
-    return "<span style='white-space:pre-wrap'>" + esc.replace(/⟦([^⟧]*)⟧/g, "<span style='background-color:" + bg + "'>$1</span>") + "</span>";
+    // <br>, not newlines: a placeholder that fills a line would tint the lines after it
+    return "<span style='white-space:pre-wrap'>" + esc.replace(/⟦([^⟧]*)⟧/g, "<span style='background-color:" + bg + "'>$1</span>").replace(/\n/g, "<br>") + "</span>";
   }
   Column {
     visible: root.tab === "chat" && root.promptPage
