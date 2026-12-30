@@ -629,7 +629,7 @@ Column {
       readonly property real rowY: parent?.parent?.y ?? 0
       readonly property int counted: calls.filter(r => r.name !== "run_code").length   // the program itself isn't counted
       readonly property int steps: new Set(calls.map(r => r.step).filter(n => n)).size   // rounds of the model
-      readonly property int failed: calls.filter(r => r.ok === false || r.why?.by === "declined").length
+      readonly property int failed: calls.filter(r => r.ok === false || ["declined", "blocked"].includes(r.why?.by)).length
       // not finished: at a card, queued or running; a program counts only while none of its calls is open
       readonly property int waiting: calls.filter(r => r.ok === undefined && !early(r) && !rows.some(o => o.of === r.id && o.ok === undefined && !early(o))).length
       readonly property bool running: calls.some(r => r.ok === undefined && !early(r))

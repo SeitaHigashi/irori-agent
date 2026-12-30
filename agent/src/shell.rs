@@ -1274,6 +1274,7 @@ impl RunShell {
         match crate::judge::approve(io, &self.review, &call, NAME, &shown, ev).await {
             // looked at again: a file or a folder on the way may have changed since the reviewer read them
             crate::judge::Answer::Yes if seen.is_some() && look() != seen => {
+                res["stale"] = json!(true);
                 res["note"] = json!("The files changed since they were checked: nothing was written to the real files. Run the command again.");
             }
             crate::judge::Answer::Yes => {
