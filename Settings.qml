@@ -322,7 +322,7 @@ Column {
       Input { width: 290; secret: true; placeholder: "Type a key to save it"; onSaved: v => root.st.saveKey(v) } }
     Item {
       width: parent.width; height: 28
-      Text { anchors.verticalCenter: parent.verticalCenter; text: (root.more ? "▾" : "▸") + " More: name, vision model, decision models, delete"
+      Text { anchors.verticalCenter: parent.verticalCenter; text: (root.more ? "▾" : "▸") + " More: name, decision models, delete"
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
       MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.more = !root.more
         Fb {} }
@@ -332,8 +332,6 @@ Column {
       width: parent.width; spacing: 4
       Line { title: "Name"
         Input { width: 290; mono: false; value: root.st?.editing.name ?? ""; onSaved: v => root.st.setProviderField("name", v) } }
-      Line { title: "Vision model"; note: "Used when a turn has images. Empty: the chosen model"
-        Input { width: 290; value: root.st?.editing.visionModel ?? ""; onSaved: v => root.st.setProviderField("visionModel", v.trim()) } }
       Line { title: "Decision models"; note: "Ids for the auto-approval judge, space separated. Fetch list finds them where the server says"
         Input { width: 290; value: (root.st?.editing.decision ?? []).join(" ")
           onSaved: v => root.st.setProviderField("decision", v.split(/[\s,]+/).filter(w => w)) } }
@@ -366,11 +364,17 @@ Column {
             readonly property bool open: on && root.tagOpen === modelData
             readonly property var tp: on ? root.st.tagParts(modelData) : null
             readonly property string eff: (root.st.editing.models ?? []).find(m => m.id === modelData)?.effort ?? "low"
+            readonly property bool sees: root.st.seesImages(modelData) === true
             width: mlist.width
             Item {
               width: parent.width; height: 30
               Switch2 { anchors.verticalCenter: parent.verticalCenter; scale: 0.75; transformOrigin: Item.Left; on: mr.on; onToggled: root.st.setModelOn(mr.modelData, !mr.on) }
-              Text { x: 40; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 40 - (mr.on ? mbtns.width + 6 : 0); elide: Text.ElideMiddle
+              Text {   // eye: the server says it takes images
+                visible: mr.sees
+                anchors.right: mr.on ? mbtns.left : parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+                text: String.fromCodePoint(0xF06D0); font.family: root.t.mono; font.pixelSize: root.t.iconSm; color: root.t.accent
+              }
+              Text { x: 40; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 40 - (mr.on ? mbtns.width + 6 : 0) - (mr.sees ? 22 : 0); elide: Text.ElideMiddle
                 text: mr.tp?.base ?? mr.modelData; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: mr.on ? root.t.fg : root.t.fgDim }
               Row {
                 id: mbtns
@@ -394,6 +398,11 @@ Column {
             }
             Loader { active: mr.open; visible: active; width: parent.width; sourceComponent: TagBox { modelId: mr.modelData; tp: mr.tp } }
           }
+        }
+        Text {
+          visible: root.rows.some(id => root.st.seesImages(id) === true)
+          topPadding: 4; font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fgDim
+          text: String.fromCodePoint(0xF06D0) + "  Sees images, as the server says"
         }
         Text {
           visible: root.rows.length > root.shownMax || root.rows.length === 0

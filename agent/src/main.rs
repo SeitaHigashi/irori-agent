@@ -50,8 +50,6 @@ pub struct Turn {}
 struct Config {
     base_url: String,
     model: String,
-    /// Model for turns with an image; empty means `model`.
-    vision_model: String,
     api_key: Option<String>,
     /// Extra instructions appended to the built-in system prompt.
     system: String,
@@ -95,7 +93,6 @@ impl Default for Config {
         Self {
             base_url: "https://llm.tail5426c0.ts.net/v1".into(),
             model: "vision".into(),
-            vision_model: "vision".into(),
             api_key: None,
             system: String::new(),
             reasoning_effort: Some("low".into()),
@@ -212,18 +209,20 @@ fn system_prompt(cfg: &Config, now_ms: i64, memories: usize, code_mode: bool, ma
     s
 }
 
-/// Uses the vision model once an image is in the turn's messages.
+/// The chat's one model. A model that cannot see images gets a note in their place.
 ///
 /// Every round is sent with `tool_choice: "required"`, so the model can only answer with tool calls
 /// (reply / done / ...) and never drifts into plain text. A server that refuses it (some OpenRouter
 /// models) gets the same round again without it, and the rest of the turn goes without it.
 struct Models {
-    text: OpenAiLlm,
-    vision: Option<OpenAiLlm>,
-    /// The same models without `tool_choice`, for servers that refuse "required".
-    text_auto: OpenAiLlm,
-    vision_auto: Option<OpenAiLlm>,
+    llm: OpenAiLlm,
+    /// The same model without `tool_choice`, for servers that refuse "required".
+    llm_auto: OpenAiLlm,
     auto: std::sync::atomic::AtomicBool,
+    /// What the server says about image input; None: it does not say.
+    sees: Option<bool>,
+    /// Send no images: the model cannot see them, or the server just refused one.
+    blind: std::sync::atomic::AtomicBool,
     /// The system prompt up to the folder's block, and that block once `change_folder` rewrote it.
     base: String,
     folder: Arc<Mutex<Option<String>>>,
@@ -238,6 +237,38 @@ fn refuses_tool_choice(e: &anyhow::Error) -> bool {
 
 fn has_image(msgs: &[Message]) -> bool {
     msgs.iter().any(|m| matches!(&m.content, Some(Content::Parts(p)) if p.iter().any(|p| matches!(p, Part::ImageUrl { .. }))))
+}
+
+const HIDDEN_IMAGE: &str = "[picture removed: you cannot see images. If it was needed, tell the user so]";
+
+/// Whether a failed round looks like the server refusing an image (llama.cpp answers 500 without an mmproj).
+fn refuses_images(e: &anyhow::Error) -> bool {
+    let s = format!("{e:#}").to_lowercase();
+    s.contains("llm returned http") && ["image", "multimodal", "mmproj", "vision"].iter().any(|w| s.contains(w))
+}
+
+impl Models {
+    async fn send(&self, messages: &[Message], tools: &[Value], on_delta: &mut (dyn for<'d> FnMut(Delta<'d>) + Send)) -> Result<gotoku::Reply> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let hidden: Vec<Message>;
+        let messages = if self.blind.load(Relaxed) && has_image(messages) {
+            hidden = messages.iter().map(|m| store::replace_images(m, HIDDEN_IMAGE)).collect();
+            &hidden[..]
+        } else {
+            messages
+        };
+        if tools.is_empty() || self.auto.load(Relaxed) {
+            return self.log.chat("reply", &self.llm_auto.model, &self.llm_auto, messages, tools, on_delta).await;
+        }
+        match self.log.chat("reply", &self.llm.model, &self.llm, messages, tools, on_delta).await {
+            Err(e) if refuses_tool_choice(&e) => {
+                tracing::warn!(error = %e, "tool_choice required refused; sending without it");
+                self.auto.store(true, Relaxed);
+                self.log.chat("reply", &self.llm_auto.model, &self.llm_auto, messages, tools, on_delta).await
+            }
+            r => r,
+        }
+    }
 }
 
 #[async_trait]
@@ -257,24 +288,11 @@ impl Llm for Models {
         // after a handover only the request, the notes and what followed are sent; the records keep everything
         let cut = store::fresh(messages);
         let messages = cut.as_deref().unwrap_or(messages);
-        let img = has_image(messages);
-        let pick = |forced: bool| match (forced, img) {
-            (true, true) => self.vision.as_ref().unwrap_or(&self.text),
-            (true, false) => &self.text,
-            (false, true) => self.vision_auto.as_ref().unwrap_or(&self.text_auto),
-            (false, false) => &self.text_auto,
-        };
-        if tools.is_empty() || self.auto.load(Relaxed) {
-            let m = pick(false);
-            return self.log.chat("reply", &m.model, m, messages, tools, on_delta).await;
-        }
-        let m = pick(true);
-        match self.log.chat("reply", &m.model, m, messages, tools, on_delta).await {
-            Err(e) if refuses_tool_choice(&e) => {
-                tracing::warn!(error = %e, "tool_choice required refused; sending without it");
-                self.auto.store(true, Relaxed);
-                let m = pick(false);
-                self.log.chat("reply", &m.model, m, messages, tools, on_delta).await
+        match self.send(messages, tools, on_delta).await {
+            Err(e) if self.sees.is_none() && !self.blind.load(Relaxed) && has_image(messages) && refuses_images(&e) => {
+                tracing::warn!(error = %e, "images refused; sending without them");
+                self.blind.store(true, Relaxed);
+                self.send(messages, tools, on_delta).await
             }
             r => r,
         }
@@ -674,7 +692,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     if cfg.log {
         let secrets = [&cfg.api_key, &cfg.judge.api_key, &cfg.judge.review.as_ref().and_then(|r| r.api_key.clone()), &cfg.search.as_ref().and_then(|s| s.key.clone())].into_iter().flatten().cloned().collect();
         match io.log.open(&state_dir(cfg)?, &conv, cfg.log_days, cfg.tz_offset_h, secrets) {
-            Ok(()) => io.log.write("turn", json!({"conversation": conv, "text": req.text, "attachments": req.attachments.len(), "model": cfg.model, "vision_model": cfg.vision_model,
+            Ok(()) => io.log.write("turn", json!({"conversation": conv, "text": req.text, "attachments": req.attachments.len(), "model": cfg.model,
                 "base_url": cfg.base_url, "effort": cfg.reasoning_effort, "tool_mode": cfg.tool_mode, "tool_budget": cfg.tool_budget,
                 "judge": {"enabled": cfg.judge.enabled, "model": cfg.judge.model, "threshold": cfg.judge.threshold,
                     "rules": cfg.judge.rules, "review": cfg.judge.review.as_ref().map(|r| &r.model)}, "version": env!("CARGO_PKG_VERSION")})),
@@ -733,24 +751,20 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let read = sources::ReadPc::default();
     read.store(store.has_read(&conv)? || !req.attachments.is_empty(), Relaxed);
     let make = |model: &str, forced: bool| client(cfg, model, forced);
-    let has_vision = !cfg.vision_model.is_empty() && cfg.vision_model != cfg.model;
     let text = make(&cfg.model, true)?;
-    let vision = if has_vision { Some(make(&cfg.vision_model, true)?) } else { None };
-    // the smaller window of the models this turn may use
+    let sees = sees_images(&text).await;
+    io.log.write("model", json!({"images": sees}));
     let ctx_tokens = if cfg.context_tokens > 0 {
         Some(cfg.context_tokens)
     } else {
-        let window = async |model: &str| {
-            for id in untagged(model) {
-                if let Some(n) = make(id, true).ok()?.context_window().await {
-                    return Some(n);
-                }
+        let mut n = None;
+        for id in untagged(&cfg.model) {
+            n = make(id, true)?.context_window().await;
+            if n.is_some() {
+                break;
             }
-            None
-        };
-        let t = window(&cfg.model).await;
-        let v = if has_vision { window(&cfg.vision_model).await } else { None };
-        t.into_iter().chain(v).min()
+        }
+        n
     };
     // the chat's folder and its instruction files
     let wanted = if req.folder.is_empty() { store.folder(&conv)?.unwrap_or_else(|| "~".into()) } else { req.folder.clone() };
@@ -820,6 +834,11 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
         v
     };
     let mut sys = system_prompt(cfg, now, memories, code_mode, manager);
+    if sees == Some(false) {
+        sys = sys.lines().filter(|l| !l.starts_with("- When asked about the screen")).collect::<Vec<_>>().join("\n");
+    }
+    sys.push_str("\n\n");
+    sys.push_str(&model_line(&cfg.model, sees));
     sys.push_str("\n\n");
     match &project {
         _ if main => {
@@ -859,7 +878,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let mut tools = Toolbox::<Turn>::new();
     tools.add(ReplyTool { plan: code_mode, work: work.clone(), alone: Arc::clone(&alone) });
     tools.add(folder::ChangeFolder { folder: cwd.clone(), io: io.clone(), work: work.clone(), read: Arc::clone(&read), max: max_instructions, prompt: Arc::clone(&prompt) });
-    let look = desktop::tools(io.clone(), cfg.look);
+    let look = desktop::tools(io.clone(), cfg.look && sees != Some(false));
     if manager {
         for t in threads::ThreadTool::all(io, &db, owner.as_deref(), &read) {
             tools.add(t);
@@ -929,11 +948,11 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     msgs.push(user);
 
     let llm = Models {
-        text,
-        vision,
-        text_auto: make(&cfg.model, false)?,
-        vision_auto: if has_vision { Some(make(&cfg.vision_model, false)?) } else { None },
+        llm: text,
+        llm_auto: make(&cfg.model, false)?,
         auto: false.into(),
+        sees,
+        blind: (sees == Some(false)).into(),
         base,
         folder: prompt,
         log: io.log.clone(),
@@ -1055,7 +1074,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     // after the reply, so the next question does not wait for it
     if compact_due(approx_tokens(&store.context(&conv, usize::MAX)?), overhead, ctx_tokens, manager) {
         tokio::select! {
-            r = compact_conversation(io, &llm.text_auto, &store, &conv, "") => if let Err(e) = r {
+            r = compact_conversation(io, &llm.llm_auto, &store, &conv, "") => if let Err(e) = r {
                 tracing::warn!(error = %e, "could not compact");
             },
             _ = stopped.recv() => {}
@@ -1273,7 +1292,7 @@ async fn main_inner() -> Result<()> {
             let mut decision = decision_ids(&info);
             decision.extend(decision_ids(&more).into_iter().filter(|id| !decision.contains(id)).collect::<Vec<_>>());
             print(&json!({"models": info.iter().filter_map(|m| m["id"].as_str()).collect::<Vec<_>>(), "reasoning": reasoning_info(&info),
-                          "decision": decision}));
+                          "decision": decision, "images": image_info(&info)}));
             Ok(())
         }
         "highlight" => {
@@ -1303,6 +1322,57 @@ async fn main_inner() -> Result<()> {
 /// The id, then the id with its last `:tag`s dropped: servers list `m:free` but not `m:free:nitro`.
 fn untagged(id: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(id), |m| m.rsplit_once(':').map(|(base, _)| base))
+}
+
+/// What the model is told about itself, so it can judge what it can do.
+fn model_line(model: &str, sees: Option<bool>) -> String {
+    let can = match sees {
+        Some(true) => "In this chat you can take in text and images.",
+        Some(false) => "In this chat you can take in text only: you cannot see images or the screen. When a request needs that, say so, and use what your tools give as text, or suggest a model that sees images.",
+        None => "The server does not say whether you can see images.",
+    };
+    format!("You are the model \"{model}\". {can}")
+}
+
+/// Per model id (and llama-swap alias), whether a `/models` list says it takes images. A model the list
+/// says nothing about is absent.
+fn image_info(models: &[Value]) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    for m in models {
+        let sees = match m["architecture"]["input_modalities"].as_array() {
+            Some(a) => a.iter().any(|x| x == "image"),
+            None if m["capabilities"]["vision"] == true => true,
+            None => continue,
+        };
+        let aliases = m["meta"]["llamaswap"]["aliases"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        for id in m["id"].as_str().into_iter().chain(aliases) {
+            map.insert(id.into(), sees.into());
+        }
+    }
+    map
+}
+
+/// Whether the server says the model takes images: llama.cpp / llama-swap `props`, else `/models`.
+/// Like the context window question, asking llama-swap may load the model, as the chat would.
+async fn sees_images(llm: &OpenAiLlm) -> Option<bool> {
+    let client = reqwest::Client::new();
+    let get = async |url: String| -> Option<Value> {
+        let mut req = client.get(url).timeout(std::time::Duration::from_secs(120));
+        if let Some(k) = &llm.api_key {
+            req = req.bearer_auth(k);
+        }
+        req.send().await.ok()?.error_for_status().ok()?.json().await.ok()
+    };
+    let base = llm.base_url();
+    let root = base.strip_suffix("/v1").unwrap_or(base);
+    for url in [format!("{root}/upstream/{}/props", llm.model), format!("{root}/props")] {
+        if let Some(sees) = get(url).await.and_then(|v| v["modalities"]["vision"].as_bool()) {
+            return Some(sees);
+        }
+    }
+    let list = get(format!("{base}/models")).await?;
+    let info = image_info(list["data"].as_array()?);
+    untagged(&llm.model).find_map(|id| info.get(id)?.as_bool())
 }
 
 /// Decision models (typed answers on /systemone, no chat): OpenRouter and llama-swap (v262+) list
@@ -1449,7 +1519,6 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"model": "m", "look": false}"#).unwrap();
         assert_eq!(c.model, "m");
         assert!(!c.look);
-        assert_eq!(c.vision_model, "vision");
         assert_eq!(c.report_every, 10);
         let r: Request = serde_json::from_str(r#"{"text": "hi"}"#).unwrap();
         assert!(r.conversation.is_empty() && r.attachments.is_empty());
@@ -1465,9 +1534,28 @@ mod tests {
     }
 
     #[test]
-    fn vision_only_with_an_image() {
+    fn finds_an_image() {
         assert!(!has_image(&[Message::new("user", "hi")]));
         assert!(has_image(&[Message::with_parts("user", vec![Part::image("image/jpeg", b"x")])]));
+    }
+
+    #[test]
+    fn image_support_as_the_list_says() {
+        let m = vec![
+            json!({"id": "a", "architecture": {"input_modalities": ["text", "image"]}}),
+            json!({"id": "b", "architecture": {"input_modalities": ["text"]}, "meta": {"llamaswap": {"aliases": ["chat"]}}}),
+            json!({"id": "c", "architecture": null, "capabilities": {"vision": true}}),
+            json!({"id": "d", "architecture": null}),
+        ];
+        assert_eq!(Value::from(image_info(&m)), json!({"a": true, "b": false, "chat": false, "c": true}));
+    }
+
+    #[test]
+    fn image_refusals_only() {
+        assert!(refuses_images(&anyhow!("LLM returned HTTP 500 Internal Server Error: image input is not supported - hint: provide the mmproj")));
+        assert!(!refuses_images(&anyhow!("LLM returned HTTP 429 Too Many Requests: slow down")));
+        let m = store::replace_images(&Message::with_parts("user", vec![Part::image("image/jpeg", b"x")]), HIDDEN_IMAGE);
+        assert!(!has_image(std::slice::from_ref(&m)) && m.text() == HIDDEN_IMAGE);
     }
 
     #[test]

@@ -1204,8 +1204,8 @@ Column {
     visible: root.view === "chat"
     width: parent.width
     spacing: 6
-    IconBtn { code: 0xF0379; tip: "Attach the screen (Ctrl+1)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.c.attach("screen") }   // monitor
-    IconBtn { code: 0xF05B6; tip: "Attach the window (Ctrl+2)"; anchors.verticalCenter: parent.verticalCenter; onClicked: root.c.attach("window") }     // window-maximize
+    IconBtn { code: 0xF0379; tip: root.st?.blind ? "This model can't see images" : "Attach the screen (Ctrl+1)"; opacity: root.st?.blind ? 0.35 : 1; anchors.verticalCenter: parent.verticalCenter; onClicked: root.c.attach("screen") }   // monitor
+    IconBtn { code: 0xF05B6; tip: root.st?.blind ? "This model can't see images" : "Attach the window (Ctrl+2)"; opacity: root.st?.blind ? 0.35 : 1; anchors.verticalCenter: parent.verticalCenter; onClicked: root.c.attach("window") }     // window-maximize
     Rectangle {
       width: parent.width - 3 * 32
       height: Math.max(34, input.contentHeight + 16)
@@ -1264,9 +1264,11 @@ Column {
           id: po
           required property var modelData
           readonly property bool cur: modelData.provider === root.st.providerName && modelData.id === root.st.model
+          readonly property bool sees: root.st.seesImages(modelData.id, modelData.provider) === true
           width: pl.width; height: 28; radius: root.t.radiusSm ?? 7
           color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : (pma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
-          Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
+          Icon { visible: po.sees; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; code: 0xF06D0; color: root.t.accent }   // eye
+          Text { x: 8; width: parent.width - 16 - (po.sees ? 22 : 0); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
             text: (po.cur ? "✓ " : "") + po.modelData.id + "  ·  " + po.modelData.provider
             font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: po.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
           MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
