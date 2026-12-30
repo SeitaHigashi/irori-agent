@@ -374,7 +374,15 @@ mod tests {
         // whether or not the program returns the call
         let o = call("await irori.set({n: 1}); const s = await agent.look_screen({}); return s.ok").await;
         assert_eq!((&o.value["result"], o.images.len()), (&json!(true), 1));
-        assert!(e.seen.lock().unwrap().iter().any(|x| x["ev"] == "result" && x["name"] == "agent__look_screen" && x["images"] == 1));
+        // events reach `seen` through another task, so one may still be on its way
+        let shown = || e.seen.lock().unwrap().iter().any(|x| x["ev"] == "result" && x["name"] == "agent__look_screen" && x["images"] == 1);
+        for _ in 0..100 {
+            if shown() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(shown());
         // behind a card it comes with the late result
         let o = call("await irori.volume_set({level: 1}); return agent.look_screen({})").await;
         assert_eq!((o.value["status"].as_str(), o.images.len()), (Some("waiting"), 0));
