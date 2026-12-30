@@ -147,13 +147,21 @@ pub struct Judge {
     pub defs: Vec<Value>,
     /// Descriptions of irori-agent's own tools, by name (see [`Judge::describe`]).
     own: Arc<Mutex<HashMap<String, String>>>,
+    /// Main's latest words in `user`, which the judge reads however many messages came after (see [`Judge::keeping`]).
+    keep: Option<usize>,
     client: reqwest::Client,
     blocks: Arc<Mutex<Blocks>>,
 }
 
 impl Judge {
     pub fn new(cfg: JudgeConfig, user: Vec<String>, defs: Vec<Value>) -> Self {
-        Self { cfg, user: Arc::new(Mutex::new(user)), defs, own: Arc::default(), client: reqwest::Client::new(), blocks: Arc::default() }
+        Self { cfg, user: Arc::new(Mutex::new(user)), defs, own: Arc::default(), keep: None, client: reqwest::Client::new(), blocks: Arc::default() }
+    }
+
+    /// The first `n` messages are what the user asked in Main: the latest of them stays in the judge's view.
+    pub fn keeping(mut self, n: usize) -> Self {
+        self.keep = n.checked_sub(1);
+        self
     }
 
     /// Takes the schemas of irori-agent's own tools, so the judge reads what they do too.
@@ -170,7 +178,9 @@ impl Judge {
     fn latest(&self) -> Vec<String> {
         let u = self.user.lock().unwrap();
         if self.cfg.review.is_none() {
-            return u[u.len().saturating_sub(USER_MESSAGES)..].to_vec();
+            let from = u.len().saturating_sub(USER_MESSAGES);
+            let kept = self.keep.filter(|&i| i < from).map(|i| u[i].clone());
+            return kept.into_iter().chain(u[from..].iter().cloned()).collect();
         }
         let mut left = USER_CHARS;
         let mut out: Vec<String> = Vec::new();
@@ -471,6 +481,14 @@ mod tests {
         for n in ["web_fetch", "agent.web_fetch", "agent__web_fetch"] {
             assert!(j.state(n, &json!({})).contains("What it does: Fetch a page\n"), "{n}");
         }
+    }
+
+    #[test]
+    fn mains_request_is_not_pushed_out_by_the_threads_own_messages() {
+        let said = ["old", "find the bug", "resume", "resume", "go on"].map(String::from).to_vec();
+        let j = Judge::new(JudgeConfig::default(), said.clone(), vec![]).keeping(2);
+        assert_eq!(j.latest(), ["find the bug", "resume", "resume", "go on"]);
+        assert_eq!(Judge::new(JudgeConfig::default(), said, vec![]).keeping(0).latest(), ["resume", "resume", "go on"]);
     }
 
     #[test]
