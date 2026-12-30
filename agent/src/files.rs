@@ -35,6 +35,8 @@ const MAX_WRITE: usize = 1 << 20;
 /// Diff lines sent to the card, and chars of the diff the judge reads.
 const MAX_DIFF: usize = 2000;
 const JUDGE_DIFF: usize = 2000;
+/// Longest diff the reviewer decides on: it must see all of it.
+const REVIEW_DIFF: usize = 20_000;
 
 /// What the three tools share in one turn.
 pub struct Files {
@@ -111,6 +113,29 @@ fn in_settings(conf: &Path, given: &Path, real: &Path) -> bool {
         || real.starts_with(conf)
         || conf.canonicalize().is_ok_and(|c| real.starts_with(c))
         || conf.join("settings.json").canonicalize().is_ok_and(|s| s == real)
+}
+
+/// Whether the reviewer may decide on a write to `file` (links resolved) in the chat's folder: not when the folder is
+/// all of home or holds settings or keys, and not for git's own files, secrets and what the AI reads as instructions.
+fn reviewable(home: &Path, folder: &Path, file: &Path) -> bool {
+    let (Ok(home), Ok(folder)) = (home.canonicalize(), folder.canonicalize()) else { return false };
+    let Ok(rel) = file.strip_prefix(&folder) else { return false };
+    let private = [".config", ".local", ".cache", ".ssh", ".gnupg"].iter().any(|d| file.starts_with(home.join(d)));
+    if home.starts_with(&folder) || private {
+        return false;
+    }
+    // the folder itself may be inside a .git
+    let git = file.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
+    let hidden = rel.components().any(|c| [".ssh", ".gnupg"].iter().any(|d| c.as_os_str().eq_ignore_ascii_case(d)));
+    let name = file.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let secret = name.starts_with(".env")
+        || name.starts_with("id_")
+        || [".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "credentials.json"].contains(&name.as_str())
+        || [".pem", ".key", ".p12", ".pfx", ".age", ".gpg", ".kdbx"].iter().any(|e| name.ends_with(e));
+    // also when the instruction file is a link to this one
+    let instructions = ["AGENTS.md", "CLAUDE.md"];
+    let linked = file.ancestors().skip(1).any(|d| instructions.iter().any(|n| d.join(n).canonicalize().is_ok_and(|p| p == file)));
+    !(git || hidden || secret || linked || instructions.iter().any(|n| name == n.to_lowercase()))
 }
 
 fn read_all(p: &Path) -> Result<Vec<u8>> {
@@ -333,16 +358,33 @@ impl Files {
         card["removed"] = json!(removed);
         card["more"] = json!(lines.len().saturating_sub(MAX_DIFF));
         // irori's allow list and judge settings live there
-        card["settings"] = json!(in_settings(&Path::new(&shell::home()).join(".config/irori"), &absolute(&self.folder.get(), path)?, real));
-        let seen = gotoku::text::truncate(&lines.join("\n"), JUDGE_DIFF);
+        let home = PathBuf::from(shell::home());
+        let folder = self.folder.get();
+        let settings = in_settings(&home.join(".config/irori"), &absolute(&folder, path)?, real);
+        card["settings"] = json!(settings);
+        let all = lines.join("\n");
+        let review = self.judge.as_ref().is_some_and(|j| j.cfg.review.is_some())
+            && !settings
+            && all.chars().count() <= REVIEW_DIFF
+            && reviewable(&home, &folder, real);
+        let seen = if review { all } else { gotoku::text::truncate(&all, JUDGE_DIFF) };
         card["diff"] = json!(lines.into_iter().take(MAX_DIFF).collect::<Vec<_>>());
-        let args = json!({"path": real, "diff": seen});
+        let mut args = json!({"path": real, "diff": seen});
         let call = crate::work::call_id();
-        let ev = json!({"ev": "approve", "call": call, "name": name, "args": {"path": real}, "file": card});
-        if judge::approve(&self.io, &self.judge, &call, name, &args, ev).await != judge::Answer::Yes {
-            res["applied"] = json!(false);
-            res["note"] = json!("The user discarded the change: nothing was written.");
-            return Ok(res);
+        let mut ev = json!({"ev": "approve", "call": call, "name": name, "args": {"path": real}, "file": card});
+        if review {
+            args["current_folder"] = json!(folder);
+            args["new_file"] = json!(created);
+            ev["folder"] = json!(folder);
+        }
+        match judge::approve(&self.io, &self.judge, &call, name, &args, ev).await {
+            judge::Answer::Yes => {}
+            judge::Answer::Declined => {
+                res["applied"] = json!(false);
+                res["note"] = json!("The user discarded the change: nothing was written.");
+                return Ok(res);
+            }
+            judge::Answer::Blocked(e) => bail!(e),
         }
         // resolved again: a folder on the way may have become a link to somewhere else
         if self::real(real).ok().as_ref() != Some(&place) || shell::state(real, false).map(|s| s.0) != base {
@@ -607,6 +649,28 @@ mod tests {
         assert!(call(&f, 1, json!({"path": a.join("n"), "content": "x"})).await.unwrap_err().to_string().contains("changed since"));
         assert!(!b.join("n").exists());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_reviewer_gets_only_ordinary_files_of_the_folder() {
+        let home = dir("review");
+        let repo = home.join("src/x");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(home.join(".config/app")).unwrap();
+        std::fs::write(repo.join("RULES.md"), "").unwrap();
+        std::os::unix::fs::symlink("RULES.md", repo.join("AGENTS.md")).unwrap();
+        let ok = |folder: &Path, f: &str| reviewable(&home, folder, &folder.join(f));
+        for f in ["a.rs", "sub/new/b.md", ".github/x.yml", "environment.nix"] {
+            assert!(ok(&repo, f), "{f}");
+        }
+        for f in [".git/hooks/pre-commit", ".env", "sub/.env.local", "tls.PEM", "id_ed25519", "sub/claude.md", "AGENTS.md", "RULES.md"] {
+            assert!(!ok(&repo, f), "{f}");
+        }
+        assert!(!reviewable(&home, &repo, &home.join("src/other")), "outside");
+        assert!(!reviewable(&home, &repo, &home.join("src/xy")), "a longer name is not inside");
+        assert!(!ok(&home, "a.rs") && !ok(home.parent().unwrap(), "a.rs"), "home and above");
+        assert!(!ok(&home.join(".config/app"), "a.conf"));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
