@@ -21,6 +21,10 @@ together, one per folder (home aside); the rest wait as Queued. `message_thread`
 The list (`irori-agent threads`) has each one's state and report. Text Main writes to a thread starts with `[from Main] `
 and is never taken as the user's words by the judge. Chats from earlier versions appear as finished threads.
 
+**From the launcher.** `ai <request>` + Enter, or Ctrl+Enter with anything typed (plain Enter when no app or window matches), sends the request to Main without
+opening the chat (irori with `launcher.ask`; older irori ignores it). The answer's first lines come as a toast; its
+Open button shows Main. No toast while the chat is open.
+
 **/compact.** `/compact [what to keep]` in the input, and by itself after a reply once the conversation passes 70% of the
 model's window (Main and project chats also once the talk itself passes about 8K tokens): everything but the last 4 exchanges
 (fewer in Main and project chats when those are long) is summarized (gotoku's `compact`). The messages stay on screen under a

@@ -4,6 +4,7 @@
   "api": 1,
   "state": "State.qml",
   "settingsPage": "Settings.qml",
+  "launcher": { "keyword": "ai", "ask": "Main", "icon": 984692 },
   "items": [
     { "kind": "island", "island": "right", "name": "Ai", "source": "Widget.qml", "panel": "Chat" },
     { "kind": "panel", "island": "right", "name": "Chat", "source": "Panel.qml", "keys": true, "sheet": "Stage" },
