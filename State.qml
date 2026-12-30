@@ -771,7 +771,7 @@ QtObject {
       try { j = JSON.parse(judgeOut.text); } catch (x) {}
       if (!j) { s.judgeStatus = "Failed · " + judgeErr.text.trim().replace(/^irori-agent: /, "").split("\n")[0].slice(0, 140); return; }
       const say = (name, r, ok) => !r ? "" : name + " " + (r.error ? "failed: " + r.error.slice(0, 100) : ok + " · " + (r.ms / 1000).toFixed(1) + " s");
-      s.judgeStatus = [say("judge", j.judge, (j.judge?.safe ? "safe" : "unsafe") + (j.judge?.p != null ? " " + Math.round(j.judge.p * 100) + "%" : "")),
+      s.judgeStatus = [say("judge", j.judge, j.judge?.p != null ? "match " + Math.round(j.judge.p * 100) + "%" : j.judge?.safe ? "matches" : "no match"),
                        say("reviewer", j.review, j.review?.safe ? "allows" : "blocks")].filter(x => x).join(", ");
     }
   }

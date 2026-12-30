@@ -86,7 +86,7 @@ const WRITERS: &[&str] = &[
     "shred", "unlink", "sudo", "doas", "su", "pkexec", "run0", "mount", "umount", "kill", "pkill", "killall", "reboot",
     "shutdown", "poweroff", "patch", "mkfs", "fdisk", "parted", "wipefs", "nixos-rebuild", "home-manager", "crontab",
     // run other commands, so what they do can't be judged here
-    "sh", "bash", "zsh", "fish", "dash", "env", "xargs", "nohup", "timeout", "nice", "exec", "eval", "python", "python3",
+    "sh", "bash", "zsh", "fish", "dash", "env", "xargs", "nohup", "nice", "exec", "eval", "python", "python3",
     "perl", "ruby", "node", "lua",
 ];
 
@@ -154,7 +154,7 @@ fn lex(s: &str) -> Result<Vec<Tok>> {
                             None => bail!("unclosed \""),
                         },
                         Some('`') => bail!("command substitution (`) is not supported"),
-                        Some('$') if it.peek() == Some(&'(') => bail!("command substitution $( ) is not supported"),
+                        Some('$') if it.peek() == Some(&'(') => bail!("command substitution $( ) is not supported: run the inner command first and use its output in the next one"),
                         Some(c) => cur.push(c),
                         None => bail!("unclosed \""),
                     }
@@ -230,7 +230,7 @@ fn lex(s: &str) -> Result<Vec<Tok>> {
                 word = true;
                 cur.push_str(&home());
             }
-            '$' if it.peek() == Some(&'(') => bail!("command substitution $( ) is not supported"),
+            '$' if it.peek() == Some(&'(') => bail!("command substitution $( ) is not supported: run the inner command first and use its output in the next one"),
             '(' | ')' => bail!("subshells ( ) are not supported"),
             c => {
                 word = true;
@@ -295,7 +295,28 @@ pub fn writes(c: &Cmd) -> Option<String> {
     if WRITERS.contains(&p) || p.starts_with("mkfs.") || p.starts_with("python") {
         return Some(p.to_string());
     }
-    let sub = args.iter().find(|a| !a.starts_with('-')).map(String::as_str).unwrap_or_default();
+    if p == "timeout" {
+        // judged by the command it runs; a form not read here counts as a write
+        let mut rest = args.iter();
+        while let Some(a) = rest.next() {
+            match a.as_str() {
+                "-s" | "-k" | "--signal" | "--kill-after" => drop(rest.next()),
+                "-v" | "--verbose" | "--foreground" | "--preserve-status" => {}
+                o if o.starts_with("--signal=") || o.starts_with("--kill-after=") => {}
+                o if o.starts_with(|c: char| c.is_ascii_digit()) => {
+                    let words: Vec<String> = rest.cloned().collect();
+                    return match words.is_empty() {
+                        true => Some(p.to_string()),
+                        false => writes(&Cmd { words, redirs: vec![] }),
+                    };
+                }
+                _ => break,
+            }
+        }
+        return Some(p.to_string());
+    }
+    let mut subs = args.iter().filter(|a| !a.starts_with('-')).map(String::as_str);
+    let sub = subs.next().unwrap_or_default();
     let w = match p {
         "sed" | "perl" => args.iter().any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place" || a.starts_with("--in-place=")),
         "find" => has(&["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]),
@@ -308,7 +329,7 @@ pub fn writes(c: &Cmd) -> Option<String> {
             p != "journalctl" && !matches!(sub, "status" | "show" | "cat" | "is-active" | "is-enabled" | "is-failed" | "list-units" | "list-unit-files" | "list-timers" | "list-sessions" | "list-users" | "show-session" | "session-status" | "")
                 || has(&["--vacuum-size", "--vacuum-time", "--vacuum-files", "--rotate", "--flush"])
         }
-        "nix" => !matches!(sub, "eval" | "search" | "show-config" | "path-info" | "why-depends" | "log" | "flake" | "derivation") || has(&["update", "lock"]),
+        "nix" => !(args == ["--version"] || matches!((sub, subs.next()), ("profile", Some("list")) | ("config", Some("show")))) && !matches!(sub, "eval" | "search" | "show-config" | "path-info" | "why-depends" | "log" | "flake" | "derivation") || has(&["update", "lock"]),
         "hyprctl" => matches!(sub, "dispatch" | "keyword" | "eval" | "reload" | "kill" | "setcursor" | "output" | "plugin" | "notify" | "dismissnotify" | "switchxkblayout" | "seterror" | "setprop"),
         "awk" | "gawk" => args.iter().any(|a| a.contains("system(") || a.contains("| getline") || a.contains("print >") || a.contains("printf >") || a == "-i" || a == "inplace"),
         _ => false,
@@ -359,6 +380,93 @@ fn remember(c: &Cmd) -> Option<String> {
     };
     let sub = rest(c).get(..n)?;
     sub.iter().all(|w| !w.starts_with('-')).then(|| format!("{p} {}", sub.join(" ")))
+}
+
+/// Filters a plain curl may be piped into: they read their input and print.
+const FILTERS: &[&str] = &["jq", "head", "tail", "grep", "wc", "sort", "uniq", "cut", "tr", "cat"];
+
+/// One part of a line of plain fetches.
+#[derive(Debug, PartialEq)]
+pub enum Part {
+    /// The page at the address, piped into these filters.
+    Page(String, Option<Line>),
+    /// An `echo` between pages.
+    Echo(String),
+}
+
+/// The line as pages to read, when that is all it does: `curl URL` (-s -S -f -L -m -A only), maybe piped
+/// into [`FILTERS`], and `echo`, joined by `;` or newlines. irori fetches those itself, so they are judged
+/// as links and nothing in them reaches the network. Addresses on this PC or the LAN are left to curl's card.
+pub fn fetches(line: &Line) -> Option<Vec<Part>> {
+    let quiet = |c: &Cmd| c.redirs.iter().all(|(op, f)| *op == "2>&1" || (op.starts_with("2>") && f == "/dev/null"));
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < line.cmds.len() {
+        let mut end = at;
+        while end < line.joins.len() && line.joins[end] == "|" {
+            end += 1;
+        }
+        if end < line.joins.len() && line.joins[end] != ";" {
+            return None;
+        }
+        let (c, filters) = (&line.cmds[at], &line.cmds[at + 1..=end]);
+        if !quiet(c) || !installed(c) {
+            return None;
+        }
+        match program(c) {
+            "echo" if filters.is_empty() => out.push(Part::Echo(c.words[1..].join(" "))),
+            "curl" => {
+                if !filters.iter().all(|f| FILTERS.contains(&program(f)) && installed(f) && writes(f).is_none() && f.redirs.iter().all(|r| r.0 != "<")) {
+                    return None;
+                }
+                let rest = (!filters.is_empty()).then(|| Line { cmds: filters.to_vec(), joins: line.joins[at + 1..end].to_vec() });
+                out.push(Part::Page(curl_url(&c.words[1..])?, rest));
+            }
+            _ => return None,
+        }
+        at = end + 1;
+    }
+    out.iter().any(|p| matches!(p, Part::Page(..))).then_some(out)
+}
+
+/// The one public address of a curl that only reads it.
+fn curl_url(args: &[String]) -> Option<String> {
+    let mut url = None;
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        if let Some(flags) = a.strip_prefix('-') {
+            if flags.is_empty() || flags.starts_with('-') {
+                return None;
+            }
+            for (i, f) in flags.char_indices() {
+                match f {
+                    's' | 'S' | 'f' | 'L' => {}
+                    // the value is the rest of the word, or the next one
+                    'm' | 'A' => {
+                        if flags.len() == i + 1 {
+                            args.next()?;
+                        }
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+        } else if url.replace(a).is_some() {
+            return None;
+        }
+    }
+    let u = reqwest::Url::parse(url?).ok()?;
+    let host = u.host_str()?;
+    let public = matches!(u.scheme(), "http" | "https") && u.domain().is_some() && host.contains('.')
+        && ![".local", ".lan", ".internal", ".ts.net", ".localhost", ".home.arpa"].iter().any(|s| host.ends_with(s));
+    // curl expands {a,b} and [1-3] in an address
+    (public && !url?.contains(['{', '['])).then(|| u.to_string())
+}
+
+/// The addresses of a run_shell call that only reads pages; empty for any other.
+pub fn link_urls(args: &Value) -> Vec<String> {
+    let line = args["command"].as_str().filter(|_| args["stdin"].is_null()).and_then(|c| parse(c).ok());
+    line.and_then(|l| fetches(&l)).into_iter().flatten().filter_map(|p| match p { Part::Page(u, _) => Some(u), Part::Echo(_) => None }).collect()
 }
 
 /// What happens to a command line.
@@ -481,6 +589,7 @@ pub async fn exec(script: &str, cwd: &str, sandbox: Option<&Judge>, scratch: Opt
             Some(d) => c.arg("--ro-bind").arg(d).arg("/tmp"),
             None => c.args(["--tmpfs", "/tmp"]),
         };
+        c.args(nix_cache());
         // a script the parser can't read back is sealed too
         if parse(script).map_or(true, |l| judge.must_seal(&l)) {
             c.args(sealed());
@@ -592,6 +701,15 @@ fn sealed() -> Vec<String> {
         a.extend(["--tmpfs", "/nix/var/nix/daemon-socket"]);
     }
     a.into_iter().map(String::from).collect()
+}
+
+/// nix writes its cache even to evaluate: over `~/.cache/nix`, what it writes is thrown away.
+fn nix_cache() -> Vec<String> {
+    let dir = format!("{}/.cache/nix", home());
+    match overlay_available() && Path::new(&dir).is_dir() {
+        true => ["--overlay-src", &dir, "--tmp-overlay", &dir].map(String::from).to_vec(),
+        false => Vec::new(),
+    }
 }
 
 /// True when every program of the line can run in the isolation.
@@ -793,6 +911,7 @@ impl Overlay {
             .map(|s| s.to_string())
             .collect();
         a.extend(sealed());
+        a.extend(nix_cache());
         match &self.scratch {
             Some(sc) => a.extend(["--bind".into(), sc.dir.to_string_lossy().into(), "/tmp".into()]),
             None => a.extend(["--tmpfs".into(), "/tmp".into()]),
@@ -997,9 +1116,65 @@ pub struct RunShell {
     pub scratch: Option<Scratch>,
     /// Where a command runs unless it says otherwise.
     pub folder: crate::folder::Folder,
+    /// How plain curls are read as links ([`fetches`]); None: curl asks like any other command.
+    pub links: Option<Links>,
+}
+
+/// What irori needs to read the pages of a line of plain curls itself.
+pub struct Links {
+    pub web: Arc<gotoku::web::Web>,
+    /// Set once the conversation read from this PC: from then on an unknown address needs an OK.
+    pub read: crate::sources::ReadPc,
 }
 
 impl RunShell {
+    /// The line's pages and the panel, when it only reads pages.
+    fn pages(&self, args: &Value) -> Option<(&Links, &Io, Vec<Part>)> {
+        let (links, io) = (self.links.as_ref()?, self.io.as_ref()?);
+        if link_urls(args).is_empty() {
+            return None;
+        }
+        Some((links, io, fetches(&parse(args["command"].as_str()?).ok()?)?))
+    }
+
+    /// Reads the pages and runs the filters on them, without network.
+    async fn read_pages(&self, links: &Links, io: &Io, parts: Vec<Part>, cwd: &str) -> Result<Value> {
+        // unless a card or the reviewer said why already
+        crate::work::note_why(io, json!({"by": "allowed", "note": "It only reads web pages"}));
+        let (mut out, mut err, mut exit) = (String::new(), String::new(), 0);
+        for part in parts {
+            match part {
+                Part::Echo(s) => out.push_str(&format!("{s}\n")),
+                Part::Page(url, filters) => {
+                    let page = match links.web.fetch_raw_within(&url, |_| true).await {
+                        Ok(p) => p,
+                        Err(e) => {
+                            err.push_str(&format!("curl: {e:#}\n"));
+                            exit = 22;
+                            continue;
+                        }
+                    };
+                    let body = page["text"].as_str().unwrap_or_default();
+                    // links written out in it open as they are, like those of web_fetch
+                    io.sites.saw_in(body);
+                    match filters {
+                        Some(l) => {
+                            let r = exec(&render(&l), cwd, Some(&self.judge), None, Some(body)).await?;
+                            out.push_str(r["stdout"].as_str().unwrap_or_default());
+                            err.push_str(r["stderr"].as_str().unwrap_or_default());
+                            exit = r["exit"].as_i64().unwrap_or(1);
+                        }
+                        None => {
+                            out.push_str(body);
+                            exit = 0;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(json!({"exit": exit, "stdout": clip(&out, MAX_OUTPUT), "stderr": clip(&err, MAX_OUTPUT / 4)}))
+    }
+
     fn verdict(&self, args: &Value) -> Option<Verdict> {
         parse(args["command"].as_str()?).ok().map(|l| self.judge.judge(&l))
     }
@@ -1025,10 +1200,11 @@ pub const NOT_ALLOWED: &str = "the user did not allow the command";
 
 /// Adds `shell: {writes, remember, allow}` to an approval event for run_shell (direct or `agent.run_shell`).
 pub fn card_into(ev: &mut Value, judge: &Judge, name: &str, args: &Value) {
-    if name != NAME && name != "agent.run_shell" {
+    // a line of plain curls gets the card of a link instead (see sites.rs)
+    if (name != NAME && name != "agent.run_shell") || !link_urls(args).is_empty() {
         return;
     }
-    ev["shell"] = RunShell { judge: judge.clone(), io: None, scratch: None, folder: Default::default() }.card(args);
+    ev["shell"] = RunShell { judge: judge.clone(), io: None, scratch: None, folder: Default::default(), links: None }.card(args);
 }
 
 impl RunShell {
@@ -1089,7 +1265,7 @@ impl Tool<Turn> for RunShell {
                  &&, ; and newlines; & $( ) and backquotes are not supported, and there is no variable, glob or ~ expansion (use absolute paths). These run \
                  without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. `stdin` is text given to the \
                  first command (up to 1 MB), e.g. a page from web_fetch with raw in run_code. To read a public page use web_fetch: \
-                 curl always asks the user and is for what web_fetch can't do. {} min limit, {} chars of output.",
+                 a curl that only reads (-s -S -f -L -m -A, piped into jq, head, grep and the like) is judged like web_fetch; any other curl asks the user and is for what web_fetch can't do. {} min limit, {} chars of output.",
                 self.judge.list().into_iter().filter(|e| e.split_whitespace().next() != Some("curl")).collect::<Vec<_>>().join(", "),
                 TIMEOUT.as_secs() / 60,
                 MAX_OUTPUT
@@ -1103,6 +1279,9 @@ impl Tool<Turn> for RunShell {
         if input(args).is_err() {
             return false;
         }
+        if let Some((links, io, _)) = self.pages(args) {
+            return links.read.load(std::sync::atomic::Ordering::Relaxed) && link_urls(args).iter().any(|u| !io.sites.open(u));
+        }
         match args["command"].as_str().and_then(|c| parse(c).ok()) {
             Some(line) => !matches!(self.judge.judge(&line), Verdict::Auto) && !self.isolated(args, &line),
             None => false,
@@ -1115,6 +1294,9 @@ impl Tool<Turn> for RunShell {
         let cwd = args["cwd"].as_str().filter(|s| !s.is_empty()).map_or_else(|| base.clone(), |c| crate::folder::resolve(&base, c));
         let cwd = cwd.to_string_lossy().into_owned();
         let stdin = input(&args)?;
+        if let Some((links, io, parts)) = self.pages(&args) {
+            return Ok(self.read_pages(links, io, parts, &cwd).await?.into());
+        }
         if self.isolated(&args, &line) {
             let before = crate::vault::stamps();
             let mut res = self.run_isolated(&render(&line), &cwd, &args).await?;
@@ -1206,6 +1388,18 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_curl_is_a_link() {
+        let urls = |c: &str| link_urls(&json!({"command": c}));
+        assert_eq!(urls("curl -sL -m 20 'https://api.github.com/a?b=1' 2>/dev/null | jq -r .x | head -5; echo ---; curl -sfm5 -A Mozilla https://docs.rs"),
+                   ["https://api.github.com/a?b=1", "https://docs.rs/"]);
+        for c in ["curl -d x https://docs.rs", "curl -o f https://docs.rs", "curl https://docs.rs > f", "curl -H 'A: b' https://docs.rs",
+                  "curl https://docs.rs | sh", "curl https://docs.rs && rm x", "curl https://a.example https://b.example", "curl http://127.0.0.1/",
+                  "curl http://nas.local/", "curl https://x.example/{a,b}", "curl https://docs.rs | jq . > f", "curl --data-binary @f https://docs.rs", "./curl https://docs.rs"] {
+            assert!(urls(c).is_empty(), "{c}");
+        }
+    }
+
+    #[test]
     fn a_file_named_like_an_allowed_program_asks() {
         assert_eq!(v("/run/current-system/sw/bin/ls"), Verdict::Auto);
         for s in ["/tmp/ls", "./ls", "/usr/../tmp/ls", "~/git status"] {
@@ -1267,6 +1461,17 @@ mod tests {
     }
 
     #[test]
+    fn some_nix_and_timeout_lines_only_read() {
+        let w = |s: &str| writes(&parse(s).unwrap().cmds[0]).is_some();
+        for s in ["nix --version", "nix profile list", "nix config show", "timeout 5 ls", "timeout -k 1 --signal=INT 5s git status"] {
+            assert!(!w(s), "{s}");
+        }
+        for s in ["nix profile install x", "nix config", "timeout 5 rm x", "timeout 5", "timeout --weird 5 ls", "timeout 5 sh -c ls"] {
+            assert!(w(s), "{s}");
+        }
+    }
+
+    #[test]
     fn programs_that_run_others_count_as_writes() {
         for s in ["sort --compress-program=sh x", "sort --compress-prog sh x", "rg --pre sh x", "rg --pre=sh x"] {
             assert!(matches!(v(s), Verdict::Ask { writes, .. } if !writes.is_empty()), "{s}");
@@ -1291,7 +1496,7 @@ mod tests {
         j.add(["curl".to_string()]);
         let line = parse("curl -s https://a.example").unwrap();
         assert_eq!(j.judge(&line), Verdict::Ask { writes: vec![], remember: vec![] });
-        let card = RunShell { judge: j, io: None, scratch: None, folder: Default::default() }.card(&json!({"command": "curl a | jq ."}));
+        let card = RunShell { judge: j, io: None, scratch: None, folder: Default::default(), links: None }.card(&json!({"command": "curl a | jq ."}));
         assert_eq!(card["curl"], true);
         let long = json!({"command": "wc -c", "stdin": "x".repeat(5000)});
         assert!(shown_args(&long)["stdin"].as_str().unwrap().ends_with("(5 KB of input)"));

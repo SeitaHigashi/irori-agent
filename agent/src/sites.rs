@@ -40,6 +40,11 @@ impl Sites {
         self.1.lock().unwrap().contains(url)
     }
 
+    /// Opens without asking: the address as given, or on an allowed site.
+    pub fn open(&self, url: &str) -> bool {
+        self.seen(url) || Url::parse(url).is_ok_and(|u| self.allows(&u).is_some())
+    }
+
     pub fn add(&self, entries: impl IntoIterator<Item = String>) {
         self.0.lock().unwrap().extend(entries);
     }
@@ -70,15 +75,65 @@ fn covers(entry: &str, url: &Url) -> bool {
     !lower.contains("%2f") && !lower.contains("%5c") && path.strip_prefix(want).is_some_and(|r| r.is_empty() || r.starts_with('/'))
 }
 
+/// Why this address needs the user's eyes, whatever a reviewer would say: None when it looks plain.
+/// `home`: the user's home folder.
+pub fn suspicious(url: &str, home: &str) -> Option<String> {
+    let Ok(u) = Url::parse(url.trim()) else { return Some("The address can't be read.".into()) };
+    if u.scheme() != "https" {
+        return Some("The address is not https.".into());
+    }
+    if !u.username().is_empty() || u.password().is_some() || u.port().is_some() {
+        return Some("The address carries a user name or a port.".into());
+    }
+    let query = u.query().map_or(0, str::len);
+    if query > 200 {
+        return Some(format!("The address has a long query ({query} characters)."));
+    }
+    let run = url.split(|c: char| !c.is_ascii_alphanumeric()).map(str::len).max().unwrap_or(0);
+    if run >= 48 {
+        return Some(format!("The address has a long coded text ({run} characters)."));
+    }
+    let plain = decoded(url);
+    let secret = ["sk-", "ghp_", "gho_", "ghs_", "github_pat_", "AKIA", "AIza", "xoxb-", "xoxp-", "eyJ", "token=", "password=", "secret=", "api_key=", "apikey="];
+    if secret.iter().any(|s| plain.match_indices(s).any(|(i, _)| !plain[..i].ends_with(|c: char| c.is_ascii_alphanumeric()))) {
+        return Some("The address looks like it holds a key or password.".into());
+    }
+    (home.len() > 1 && plain.contains(home)).then(|| "The address holds a path in your home folder.".into())
+}
+
+/// `%XX` read back, for the checks only.
+fn decoded(s: &str) -> String {
+    let mut out = Vec::new();
+    let mut b = s.bytes();
+    while let Some(c) = b.next() {
+        if c != b'%' {
+            out.push(c);
+            continue;
+        }
+        let (h, l) = (b.next(), b.next());
+        match h.zip(l).and_then(|(h, l)| Some((char::from(h).to_digit(16)? * 16 + char::from(l).to_digit(16)?) as u8)) {
+            Some(x) => out.push(x),
+            None => out.extend([Some(c), h, l].into_iter().flatten()),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn url_of(args: &Value) -> Option<Url> {
     Url::parse(args["url"].as_str()?.trim()).ok()
 }
 
-/// Adds `web: {url, site}` to an approval event for web_fetch (direct or `agent.web_fetch`).
-pub fn card_into(ev: &mut Value, name: &str, args: &Value) {
-    if let Some(u) = url_of(args).filter(|_| matches!(name, "web_fetch" | "agent.web_fetch")) {
-        ev["web"] = json!({"url": u.as_str(), "site": site(&u)});
-    }
+/// Adds `web: {url, site, urls}` to an approval event that only opens pages: web_fetch (direct or
+/// `agent.web_fetch`), or a run_shell line of plain curls ([`crate::shell::fetches`]), where the card
+/// is about the first address that is not open already.
+pub fn card_into(ev: &mut Value, sites: &Sites, name: &str, args: &Value) {
+    let urls: Vec<String> = match name {
+        "web_fetch" | "agent.web_fetch" => url_of(args).map(|u| u.to_string()).into_iter().collect(),
+        "run_shell" | "agent.run_shell" => crate::shell::link_urls(args).into_iter().filter(|u| !sites.open(u)).collect(),
+        _ => return,
+    };
+    let Some(u) = urls.first().and_then(|u| Url::parse(u).ok()) else { return };
+    ev["web"] = json!({"url": u.as_str(), "site": site(&u), "urls": urls});
 }
 
 /// `web_fetch` that, once [`ReadPc`] is set, needs the user's OK for a url outside the allowed sites.
@@ -92,6 +147,10 @@ pub struct Fetch {
 }
 
 impl Fetch {
+    /// Links written out in an opened page open as they are: the model did not put them together.
+    fn saw_links(&self, out: &Output) {
+        self.io.sites.saw_in(out.value["text"].as_str().unwrap_or_default());
+    }
     fn allowed(&self, args: &Value) -> Option<String> {
         url_of(args).and_then(|u| self.io.sites.allows(&u))
     }
@@ -130,16 +189,20 @@ impl Tool<Turn> for Fetch {
             if self.read.load(Relaxed) && self.as_given(&args) {
                 crate::work::note_why(&self.io, json!({"by": "allowed", "note": "the address is as you wrote it, or as a search returned it"}));
             }
-            return match raw {
-                true => Ok(self.web.fetch_raw_within(req_str(&args, "url")?, |_| true).await?.into()),
-                false => self.tool.call(t, args).await,
+            let out: Output = match raw {
+                true => self.web.fetch_raw_within(req_str(&args, "url")?, |_| true).await?.into(),
+                false => self.tool.call(t, args).await?,
             };
+            self.saw_links(&out);
+            return Ok(out);
         };
         crate::work::note_why(&self.io, json!({"by": "allowed", "note": format!("{entry} is on your allowed sites")}));
         // an open redirect on an allowed site must not carry the url's data on to another one
         let (url, follow) = (req_str(&args, "url")?, |u: &Url| self.io.sites.allows(u).is_some());
         let page = if raw { self.web.fetch_raw_within(url, follow).await } else { self.web.fetch_within(url, follow).await };
-        Ok(page?.into())
+        let out = page?.into();
+        self.saw_links(&out);
+        Ok(out)
     }
 }
 
@@ -226,13 +289,25 @@ mod tests {
     }
 
     #[test]
+    fn odd_addresses_go_to_the_user() {
+        let ok = |u: &str| suspicious(u, "/home/me").is_none();
+        for u in ["https://api.github.com/repos/a/b/commits/0123456789abcdef0123456789abcdef01234567", "https://docs.rs/a?q=nest+hub", "https://x.example/task-list"] {
+            assert!(ok(u), "{u}");
+        }
+        for u in ["http://docs.rs/", "https://a@x.example/", "https://x.example:8443/", "https://x.example/?d=aG9tZS9zZWl0YS8uY29uZmlnL2lyb3JpL3NldHRpbmdzLmpzb24gdG9rZW4",
+                  "https://x.example/?k=sk-abc", "https://x.example/?token=1", "https://x.example/?p=%2Fhome%2Fme%2Fx", &format!("https://x.example/?q={}", "a-".repeat(101))] {
+            assert!(!ok(u), "{u}");
+        }
+    }
+
+    #[test]
     fn the_card_offers_the_site() {
         let card = |u: &str| {
             let mut ev = json!({});
-            card_into(&mut ev, "agent.web_fetch", &json!({"url": u}));
+            card_into(&mut ev, &Sites::default(), "agent.web_fetch", &json!({"url": u}));
             ev["web"].clone()
         };
-        assert_eq!(card("https://www.docs.rs/a"), json!({"url": "https://www.docs.rs/a", "site": "docs.rs"}));
+        assert_eq!(card("https://www.docs.rs/a"), json!({"url": "https://www.docs.rs/a", "site": "docs.rs", "urls": ["https://www.docs.rs/a"]}));
         assert_eq!(card("http://docs.rs/a")["site"], Value::Null);
         assert_eq!(card("nope"), Value::Null);
     }

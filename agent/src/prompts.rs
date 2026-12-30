@@ -48,7 +48,7 @@ fn chat(cfg: &Config, main: bool, manager: bool, code_mode: bool) -> String {
         crate::irori_prompt(Some("⟦number of the rest, if they don't all fit⟧"))
     });
     s.push_str(&format!("\n\n{}\n⟦summary of the earlier talk, if any⟧", crate::SUMMARY_HEADER));
-    s.push_str(&format!("\n\n{}\n\n{}\n\n⟦AGENTS.md / CLAUDE.md of the current folder⟧", folder::header("⟦current folder⟧"), folder::PREAMBLE));
+    s.push_str(&format!("\n\n{}\n\n{}\n\n⟦AGENTS.md / CLAUDE.md of the current folder⟧", crate::folder_block(&folder::header("⟦current folder⟧"), cfg.shell && !manager), folder::PREAMBLE));
     s
 }
 
@@ -101,7 +101,7 @@ fn own_tools(cfg: &Config) -> Result<String> {
     let mut v: Vec<Box<dyn Tool<Turn>>> = gotoku::web::tools(Arc::new(Web::with_search(cfg.search(), crate::USER_AGENT)?));
     v.extend(gotoku::memory::tools(MemoryScope { store: Arc::clone(&mem), visible: vec!["desktop".into()], save_to: "desktop".into(), by: "user".into(), tz_offset_h: cfg.tz_offset_h, now_ms: 0 }));
     if cfg.shell {
-        v.push(Box::new(shell::RunShell { judge: io.allow.clone(), io: None, scratch: None, folder: cwd.clone() }));
+        v.push(Box::new(shell::RunShell { judge: io.allow.clone(), io: None, scratch: None, folder: cwd.clone(), links: None }));
     }
     if cfg.files.unwrap_or(cfg.shell) {
         v.extend(files::Files::new(io.clone(), io.allow.clone(), None, None, cwd.clone(), files::READ_DIRECT).tools());
@@ -126,10 +126,11 @@ fn own_tools(cfg: &Config) -> Result<String> {
 }
 
 fn notes() -> String {
-    let list: [(&str, String); 13] = [
+    let list: [(&str, String); 14] = [
         ("Plain text instead of a tool call", NUDGE.into()),
         ("Empty answer", EMPTY_REPLY.into()),
         ("Progress report, every N steps", REPORT.into()),
+        ("Three tools used and no plan shown", crate::PLAN_NUDGE.into()),
         ("done before any reply", crate::NOT_ANSWERED.into()),
         ("done before any answer (result of done)", SILENT_DONE.into()),
         ("done while results have just arrived (result of done)", LATE_DONE.into()),
@@ -160,6 +161,7 @@ pub async fn all(cfg: &Config) -> Result<Value> {
     let question = serde_json::to_string_pretty(&judge::question())?;
     items.push(item("APPROVAL", "Judge", "Decision model, asked first", &[("", format!("[question]\n{question}\n\n[state]\n{}", call_state(cfg, false)))]));
     items.push(item("APPROVAL", "Reviewer", "Decides what the judge did not allow", &[("", format!("[system]\n{}\n\n[user]\n{}", judge::REVIEWER, call_state(cfg, true)))]));
+    items.push(item("APPROVAL", "Reviewer (links)", "Asked before opening a new address", &[("", format!("[system]\n{}\n\n[user]\n{}", judge::LINK_REVIEWER, call_state(cfg, true)))]));
 
     let summary = Capture::default();
     // the capture's refusal is the expected end
@@ -183,7 +185,7 @@ mod tests {
     async fn every_prompt_has_its_text() {
         let v = all(&Config::default()).await.unwrap();
         let items = v["prompts"].as_array().unwrap();
-        assert_eq!(items.len(), 9);
+        assert_eq!(items.len(), 10);
         let text = |title: &str, i: usize| items.iter().find(|x| x["title"] == title).unwrap()["variants"][i]["text"].as_str().unwrap().to_string();
         assert!(text("Main", 0).contains(threads::MAIN_PROMPT) && text("Thread", 1).contains("run_code's JavaScript"));
         assert!(text("Sub Project", 0).contains("⟦project name⟧"));

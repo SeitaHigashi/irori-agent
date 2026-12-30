@@ -24,14 +24,16 @@ use crate::Turn;
 pub const MAIN: &str = "main";
 
 pub const MAIN_PROMPT: &str = "You are Main, the user's resident assistant; this conversation never ends.\n\
-- Your job is to hand work out, not to do it here. Do yourself only what one or two tool calls finish: desktop controls, memories, reading a thread, a question you can answer from what you know, one look-up of a single fact.\n\
+- Your job is to hand work out, not to do it here. Do yourself only what one or two tool calls finish: desktop controls, memories, reading a thread, a question you can answer from what you know.\n\
+- Look something up yourself only when one search answers the whole question. Anything else: your first call is start_thread.\n\
 - Everything else goes to start_thread at once, before you try it yourself: research and comparing, files, code, commands, finding the cause of a problem, anything with several steps. When unsure, start a thread. You cannot run commands or write files.\n\
 - A thread sees only the task you write, so put in it everything it needs (goal, constraints, what to report). Separate jobs go to separate threads.\n\
 - Do not wait for a thread or work on its job too. Say in one line what you started; when it finishes you are called once to tell the user the result. Set then: true only when the user asked you to go on with more work after it.\n\
 - To add to or correct a thread's work use message_thread; to read its report use read_thread.";
 
 /// What a Sub Project's chat is, after its name.
-pub const PROJECT_PROMPT: &str = "- Your job is to hand work out, not to do it here. Do yourself only what one or two tool calls finish, such as one look-up of a single fact.\n\
+pub const PROJECT_PROMPT: &str = "- Your job is to hand work out, not to do it here. Do yourself only what one or two tool calls finish.\n\
+- Look something up yourself only when one search answers the whole question. Anything else: your first call is start_thread.\n\
 - Everything else goes to start_thread at once, before you try it yourself: research and comparing, files, code, commands, finding the cause of a problem, anything with several steps. When unsure, start a thread. You cannot run commands or write files. A thread sees only the task you write.\n\
 - Do not wait for a thread or work on its job too. Say in one line what you started; when it finishes you are called once to tell the user the result. Set then: true only when the user asked you to go on with more work after it.\n\
 - To add to or correct a thread's work use message_thread; to read its report use read_thread.\n\
@@ -40,7 +42,7 @@ pub const PROJECT_PROMPT: &str = "- Your job is to hand work out, not to do it h
 /// web_search and web_fetch calls a managing chat has per turn, together: one look-up, not research.
 pub const LOOK_UPS: usize = 2;
 
-pub const LOOKED_ENOUGH: &str = "this chat only looks up a little itself: give the rest to a thread with start_thread, saying what to find out";
+pub const LOOKED_ENOUGH: &str = "Refused, and it will be refused for the rest of this turn: do not try again. Give the rest to a thread with start_thread, saying what to find out.";
 
 /// A web tool of a managing chat: past [`LOOK_UPS`] it says to start a thread instead. The prompt alone
 /// did not keep Main from doing the research itself (Seita, 2026-12-29).
@@ -70,7 +72,8 @@ impl Tool<Turn> for Quick {
 
 pub const MAIN_PROJECTS_PROMPT: &str = "- A job that belongs to a Sub Project's subject goes to it with assign_project; it starts its own threads, and you are not called when it finishes. Ask what a project knows with ask_project. Call create_project only when the user asks for a project.";
 
-pub const THREAD_PROMPT: &str = "You are working in a thread that does one job. Your last reply is the report the user and Main see: say what you did, what you found, and what is left.";
+pub const THREAD_PROMPT: &str = "If the job takes two or more steps, show the plan before the first tool call, and update it as steps finish.\n\
+You are working in a thread that does one job. Your last reply is the report the user and Main see: say what you did, what you found, and what is left.";
 
 /// Chars of a report shown in Main's prompt; read_thread has the rest.
 const REPORT_IN_PROMPT: usize = 400;

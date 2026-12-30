@@ -141,8 +141,9 @@ inside bubblewrap with `/` read-only. Unless every program on the line only asks
 `systemctl`, `journalctl`, `grep`, `rg` ...; `OPEN` in `agent/src/shell.rs`), it also gets no network, no other
 processes and no daemon sockets, so `git` can't reach them through a program it starts. Programs you added to the list
 yourself (other than `git`) are not cut off, so an allowed `ssh` can reach the network without asking, including with
-data the AI has read. `curl` is the exception: it always asks, the judge only advises, and it can't be allowed (use
-`web_fetch` and its allowed sites to read public pages). `run_shell` takes `stdin` (text, up to 1 MB) for the first
+data the AI has read. `curl` is the exception: it always asks, the judge only advises, and it can't be allowed. A plain
+read-only `curl` (only `-s -S -f -L -m -A`, piped into filters such as `jq` or `head`) is treated as opening a link
+instead: irori fetches the page itself and pipes it without network. `run_shell` takes `stdin` (text, up to 1 MB) for the first
 command; in code mode `web_fetch` with `raw: true` returns a page as sent, so a program can pipe it straight into
 `jq` and the like. The card of a command that asks shows the input's size and first lines. An entry of one word (`ls`, `cat`) allows that program with any arguments; more
 words (`git log`, `systemctl status`) allow only commands starting with them, where only `--user`, `--system`,
@@ -219,7 +220,7 @@ confirm card first goes to a judge model (`judgeModel`): a decision model only, 
 models such as `d1-2b`), or listed by hand in the provider's `decision` ids. It sees only the user's messages and the
 call, is asked one typed question on `<base URL>/systemone` (OpenRouter: also `/api/alpha/decisions`), and the call runs
 when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Once a conversation has read something from this PC (a shell command, the screen, an
-attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first, unless its site is allowed (settings `webAllow`, Settings > Safety, or "Always allow" on the card): an entry is a host (`docs.rs`, not its subdomains) or a host and a path (`github.com/me`), https only, and a redirect to a site that is not allowed is not followed. An address also opens as it is, without a card, when you typed it in the chat or `web_search` returned it as a result; one the model put together or changed still asks. Destructive tools always ask, and so do file writes (but see *Reviewer*) and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
+attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first, unless its site is allowed (settings `webAllow`, Settings > Safety, or "Always allow" on the card): an entry is a host (`docs.rs`, not its subdomains) or a host and a path (`github.com/me`), https only, and a redirect to a site that is not allowed is not followed. An address also opens as it is, without a card, when you typed it in the chat, `web_search` returned it as a result or an opened page holds it verbatim. For any other address, code first looks for what a link should not carry (not https, a user or port, a long query or letter run, key-like text, your home path) and shows the card with that reason; else the *Reviewer* is asked whether it fits your request and carries nothing from this PC. Doubt, no answer, no reviewer or auto approval off show the card. Destructive tools always ask, and so do file writes (but see *Reviewer*) and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
 
 **Reviewer** (Settings > Safety > *Reviewer model*, none by default): an ordinary chat model for what the judge did not
 let through (`reviewModel`; with *Judge model* set to None it is the only check). It reads all you wrote in the chat

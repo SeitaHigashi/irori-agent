@@ -752,7 +752,7 @@ Column {
           border.width: by === "allowed" ? 1 : 0; border.color: root.ink(0.18)
           Text { id: jl; anchors.centerIn: parent; font.family: root.t.font; font.pixelSize: root.t.textXs
             color: jt.by === "blocked" ? root.warn : jt.by === "judge" ? (root.t.onAccent ?? "white") : jt.by === "you" || jt.by === "judging" ? jt.a : root.t.fgDim
-            text: jt.by === "judging" ? "judging…" : jt.by === "blocked" ? "Blocked" : jt.by === "judge" ? (jt.reviewed ? "Reviewer" : "Judge" + (jt.p != null ? " " + Math.round(jt.p * 100) + "%" : ""))
+            text: jt.by === "judging" ? "judging…" : jt.by === "blocked" ? "Blocked" : jt.by === "judge" ? (jt.reviewed ? "Reviewer" : "Judge")
               : jt.by === "you" ? "You" : jt.by === "isolated" ? "Isolated" : jt.by === "artifact" ? "Artifact" : "Allowed" }
         }
         Text { id: sr; visible: tc.state_ !== ""; anchors.verticalCenter: parent.verticalCenter; text: tc.state_
@@ -833,14 +833,14 @@ Column {
         Head {   // why it ran
           readonly property var w: dc.it.why ?? (dc.it.judge ? { by: "judge", judge: dc.it.judge } : null)
           readonly property var j: w?.judge ?? null
-          readonly property string said: !j || j.error || j.stage === "review" ? "" : j.p != null ? Math.round(j.p * 100) + "% safe" : j.safe ? "said safe" : "said unsafe"
+          readonly property string said: !j || j.error || j.stage ? "" : (j.p != null ? j.p * 100 >= root.st.judgeThreshold : j.safe) ? "Matches your request" : "Not sure you asked for this"
           visible: !!w; width: dcol.width; wrapMode: Text.Wrap
-          text: !w ? "" : w.by === "judge" ? (j?.stage === "review" ? "Allowed by the reviewer · " + j.model + " · " + j.reason : "Allowed by the judge · " + (j?.model ?? "") + " (" + said + ")")
+          text: !w ? "" : w.by === "judge" ? (j?.stage === "review" ? "Allowed by the reviewer · " + j.model + " · " + j.reason : "Allowed by the judge · " + (j?.model ?? "") + (said ? " · " + said : ""))
             : w.by === "blocked" ? "Blocked by the reviewer · " + (j?.model ?? "") + " · " + (j?.reason ?? "")
             : w.by === "allowed" ? "Allowed without asking · " + (w.note ?? "")
             : w.by === "artifact" ? (w.note ?? "")
             : w.by === "isolated" ? (w.note ?? "Ran in an isolated copy, changed nothing")
-            : (w.note ?? (w.by === "you" ? "You approved it" : "You declined it")) + (said ? " · judge: " + said : j?.reason ? " · reviewer: " + j.reason : "")
+            : (w.note ?? (w.by === "you" ? "You approved it" : "You declined it")) + (said ? " · judge: " + said : j?.reason ? (j.stage === "check" ? " · " : " · reviewer: ") + j.reason : "")
         }
         Loader { active: !!dc.change; visible: active; width: dcol.width; sourceComponent: DiffView { lines: dc.change } }
         Mono { visible: !dc.change   // run_code's code is JS: colored once, the card exists only while open
@@ -1063,11 +1063,12 @@ Column {
       Small { visible: (ask.apply?.length ?? 0) > 20; color: root.t.fgDim; text: "…and " + ((ask.apply?.length ?? 0) - 20) + " more" }
       Small {   // why the judge didn't let it through
         readonly property var j: root.c?.approval?.judge ?? null
-        readonly property bool fine: j?.p != null && j.p * 100 >= root.st.judgeThreshold
-        visible: !!j; color: fine ? root.t.fgDim : root.warn; textFormat: Text.PlainText; wrapMode: Text.Wrap; width: parent.width
-        text: !j ? "" : j.stage === "review" ? "Reviewer: " + (j.error ?? j.reason)
+        readonly property bool fine: j?.p != null ? j.p * 100 >= root.st.judgeThreshold : j?.safe === true
+        visible: !!j; color: root.warn; textFormat: Text.PlainText; wrapMode: Text.Wrap; width: parent.width
+        text: !j ? "" : j.stage === "check" ? j.reason
+          : j.stage === "review" ? "Reviewer: " + (j.error ?? j.reason)
           : j.error ? "Judge: " + j.error
-          : "Judge: " + (j.p != null ? Math.round(j.p * 100) + "% safe" + (fine ? ". This kind of call always asks" : ", below " + root.st.judgeThreshold + "%") : j.safe ? "safe" : "unsafe") }
+          : "Judge: " + (fine ? "Matches your request." : "Not sure you asked for this.") }
       Small { visible: (ask.sh?.writes ?? []).length > 0; color: root.t.fg
         text: "Changes files or the system: " + (ask.sh?.writes ?? []).join(", ") }
       Flow {   // a long site name wraps

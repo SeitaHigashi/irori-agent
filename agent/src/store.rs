@@ -344,9 +344,14 @@ impl Store {
         Ok(words.filter(|t| !t.starts_with(FROM_MAIN)).map(String::from).collect())
     }
 
+    /// The latest thing Main wrote in the conversation.
+    pub fn main_task(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.numbered(id)?.iter().rev().filter(|(_, m)| m.role == "user").filter_map(|(_, m)| user_words(m)).find(|t| t.starts_with(FROM_MAIN)).map(String::from))
+    }
+
     /// Whether Main has written in the conversation: a thread it started, or added to.
     pub fn has_main_words(&self, id: &str) -> Result<bool> {
-        Ok(self.numbered(id)?.iter().filter(|(_, m)| m.role == "user").filter_map(|(_, m)| user_words(m)).any(|t| t.starts_with(FROM_MAIN)))
+        Ok(self.main_task(id)?.is_some())
     }
 
     /// All messages with their place, oldest first; image parts are already placeholders.
