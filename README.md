@@ -215,7 +215,7 @@ confirm card first goes to a judge model (`judgeModel`): a decision model only, 
 models such as `d1-2b`), or listed by hand in the provider's `decision` ids. It sees only the user's messages and the
 call, is asked one typed question on `<base URL>/systemone` (OpenRouter: also `/api/alpha/decisions`), and the call runs
 when P(safe) ≥ `judgeThreshold` (default 70%). Unsafe, errors and waits over 10 s show the card. Once a conversation has read something from this PC (a shell command, the screen, an
-attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first, unless its site is allowed (settings `webAllow`, Settings > Safety, or "Always allow" on the card): an entry is a host (`docs.rs`, not its subdomains) or a host and a path (`github.com/me`), https only, and a redirect to a site that is not allowed is not followed. An address also opens as it is, without a card, when you typed it in the chat or `web_search` returned it as a result; one the model put together or changed still asks. Destructive tools always ask, and so do file writes and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
+attachment, any irori or plugin tool), `web_fetch` shows its URL on a confirm card first, unless its site is allowed (settings `webAllow`, Settings > Safety, or "Always allow" on the card): an entry is a host (`docs.rs`, not its subdomains) or a host and a path (`github.com/me`), https only, and a redirect to a site that is not allowed is not followed. An address also opens as it is, without a card, when you typed it in the chat or `web_search` returned it as a result; one the model put together or changed still asks. Destructive tools always ask, and so do file writes (but see *Reviewer*) and applying what an isolated shell command wrote; the judge still looks at them and its say shows on the card.
 
 **Reviewer** (Settings > Safety > *Reviewer model*, none by default): an ordinary chat model for what the judge did not
 let through (`reviewModel`; with *Judge model* set to None it is the only check). It reads all you wrote in the chat
@@ -223,7 +223,10 @@ let through (`reviewModel`; with *Judge model* set to None it is the only check)
 them too) and the call, never the AI's text or tool results, and answers ALLOW or BLOCK with a reason. A blocked call
 does not run and shows no card: the AI gets the reason and can try another way. "Don't push" holds until you lift it.
 After 3 blocks in a row, or 20 in one turn, the card is back. An error, an unreadable answer or 30 s without one shows
-the card. What always asks (above) still always asks. Its effort (`low` unless you pick another) and `model:tag`
+the card. What always asks (above) still always asks, except creating or changing a file in the chat's current folder: the reviewer
+reads the diff and decides alone, without the judge. The card stays for files outside the folder (links followed), `.git`,
+`.env` and key files, `AGENTS.md` / `CLAUDE.md`, diffs over 20,000 characters, what a shell command wrote, and when the
+folder is your whole home or in `~/.config`, `~/.local`, `~/.cache`, `~/.ssh` or `~/.gnupg`. Its effort (`low` unless you pick another) and `model:tag`
 tags are set under it, apart from the chat's.
 
 Each tool row says why the call ran: `Judge NN%` (the judge let it), `Reviewer` (the reviewer did; `Blocked` when it stopped it), `Allowed` (no permission needed: the allowed

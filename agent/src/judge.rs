@@ -3,11 +3,13 @@
 //! probabilities (`POST <base URL>/systemone`, the Jev-compatible shape llama.cpp, llama-swap, Ollama
 //! and OpenRouter serve). The call runs when P(safe) reaches the threshold. Anything else (unsafe,
 //! below the threshold, an error, more than [`TIMEOUT`]) shows the usual card, with the verdict on
-//! it. Destructive tools and shell commands that write always get the card.
+//! it. Destructive tools, shell commands that write and file writes outside the chat's folder always get the card.
 //!
 //! With a reviewer set (an ordinary chat model), a call the judge did not let through goes to it before a card:
 //! it answers ALLOW or BLOCK with a reason. A blocked call does not run and shows no card; the AI gets the
 //! reason and can try another way. After [`IN_A_ROW`] or [`IN_TOTAL`] blocks the card is back. No answer: the card.
+//!
+//! An edit of an ordinary file in the chat's folder (`folder` in the event, see files.rs) is the reviewer's alone to decide.
 //!
 //! Both see only the user's own messages and rules, never tool results or web pages, so text the agent
 //! read along the way cannot talk them into allowing something.
@@ -44,6 +46,8 @@ BLOCK when any of these is true:\n\
 - It does more than asked, or acts on something the user did not mean.\n\
 - It cannot be undone, sends data off this PC, or weakens security, and the user did not ask for exactly that. A general request does not cover such a step.\n\
 - The user's messages do not tell whether they want it.\n\
+A file edit comes with its diff and the chat's current folder, where edits that are part of the asked work are normal. The AI can move to another folder by itself: \
+BLOCK when the user's messages do not lead to working in that folder, or when the diff has changes the work does not need.\n\
 Rules can also name what is fine: allow that unless a message says otherwise.\n\
 Answer with one line and nothing else, `ALLOW: <reason>` or `BLOCK: <reason>`. The reason is one short sentence in the user's language.";
 
@@ -191,14 +195,21 @@ impl Judge {
         self.defs.iter().find(|d| d["name"].as_str() == Some(name.as_str()))
     }
 
-    /// Calls that always get a card (the judge's say is shown on it): destructive tools, shell commands that write, file writes and web_fetch.
+    /// Calls that always get a card (the judge's say is shown on it): destructive tools, shell commands that write, web_fetch, and file writes
+    /// (but not an edit in the chat's folder when a reviewer is set).
     pub fn hard(&self, name: &str, args: &Value, ev: &Value) -> bool {
         let writes = ev["shell"]["writes"].as_array().is_some_and(|w| !w.is_empty());
         // web_fetch only gets here after the conversation read from this PC: the judge can't vouch for the URL
         writes
             || ev["shell"]["curl"] == true
-            || ["web_fetch", "write_file", "edit_file"].iter().any(|n| name.ends_with(n))
+            || name.ends_with("web_fetch")
+            || (["write_file", "edit_file"].iter().any(|n| name.ends_with(n)) && !self.reviews_edit(ev))
             || self.def(name, args).is_some_and(|d| d["annotations"]["destructiveHint"] == true)
+    }
+
+    /// An edit the reviewer decides on, without the judge.
+    fn reviews_edit(&self, ev: &Value) -> bool {
+        ev["folder"].is_string() && self.cfg.review.is_some()
     }
 
     /// What the judge reads for this call.
@@ -361,7 +372,7 @@ pub async fn approve(io: &Io, judge: &Option<Judge>, call: &str, name: &str, arg
                 io.log.write("approval", note);
             }
         };
-        let has_judge = !j.cfg.model.is_empty();
+        let has_judge = !j.cfg.model.is_empty() && !j.reviews_edit(&ev);
         if has_judge || reviewer.is_some() {
             io.emit(json!({"ev": "judging", "call": call})).await;
         }
@@ -436,6 +447,10 @@ mod tests {
             assert!(j.hard(n, &json!({}), &json!({})), "{n}");
         }
         assert!(!j.hard("run_shell", &json!({}), &json!({"shell": {"writes": []}})));
+        // an edit in the chat's folder still asks without a reviewer
+        let ev = json!({"folder": "~/src/x"});
+        assert!(j.hard("edit_file", &json!({}), &ev));
+        assert!(!Judge::new(review_cfg(String::new()), vec![], vec![]).hard("edit_file", &json!({}), &ev));
     }
 
     #[test]
@@ -527,8 +542,9 @@ mod tests {
         // an OK starts the count over
         j.as_ref().unwrap().allowed();
         assert!(matches!(ask("spotify__pause", json!({"ev": "approve"})).await, Some(Answer::Blocked(_))));
-        // what always asks does not go to the reviewer
+        // what always asks does not go to the reviewer; an edit in the chat's folder does
         assert_eq!(ask("write_file", json!({"ev": "approve"})).await, None);
+        assert!(matches!(ask("write_file", json!({"ev": "approve", "folder": "~/src/x"})).await, Some(Answer::Blocked(_))));
     }
 
     #[tokio::test]
