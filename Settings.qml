@@ -163,7 +163,10 @@ Column {
     id: tb
     property string modelId
     property var tp   // Tags.parts(modelId)
-    function free(listed, yours) { const n = Tags.join(tp.base, listed, yours); return n === modelId || !root.st.isOn(n); }   // else that id is on already
+    property string prov: root.st.editing.name
+    property bool unique: true   // the chat list can't hold an id twice
+    signal chosen(string listed, var yours, var saved)   // saved: the provider's new typed tags, else undefined
+    function free(listed, yours) { const n = Tags.join(tp.base, listed, yours); return !unique || n === modelId || !root.st.isOn(n); }
     function toggled(tag) { return tp.yours.includes(tag) ? tp.yours.filter(y => y !== tag) : tp.yours.concat([tag]); }
     width: parent?.width ?? 0; height: tbCol.height + 16; radius: root.t.radiusSm ?? 8
     color: root.ink(0.04)
@@ -182,7 +185,7 @@ Column {
               required property string modelData
               text: modelData ? ":" + modelData : "none"; on: tb.tp.listed === modelData
               can: tb.free(modelData, tb.tp.yours)
-              onPicked: root.setTags(tb.modelId, modelData, tb.tp.yours)
+              onPicked: tb.chosen(modelData, tb.tp.yours, undefined)
             }
           }
         }
@@ -193,26 +196,26 @@ Column {
         Flow {
           width: parent.width - 48; spacing: 5
           Repeater {
-            model: root.st.tagChoices(tb.modelId)
+            model: root.st.tagChoices(tb.modelId, tb.prov)
             TagChip {
               required property string modelData
               text: ":" + modelData; on: tb.tp.yours.includes(modelData); removable: can || !on
               can: tb.free(tb.tp.listed, tb.toggled(modelData))
-              onPicked: root.setTags(tb.modelId, tb.tp.listed, tb.toggled(modelData))
+              onPicked: tb.chosen(tb.tp.listed, tb.toggled(modelData), undefined)
               onRemoved: {   // no longer offered, and off this model; other models keep it
                 const tag = modelData;
-                root.setTags(tb.modelId, tb.tp.listed, tb.tp.yours.filter(y => y !== tag), (root.st.editing.tags ?? []).filter(x => x !== tag));
+                tb.chosen(tb.tp.listed, tb.tp.yours.filter(y => y !== tag), root.st.savedTags(tb.prov).filter(x => x !== tag));
               }
             }
           }
           Input {
             width: 170; height: 24; placeholder: "Add a tag, then Enter"
             onEntered: v => {   // a typed tag that is in the list picks it there
-              const tp = tb.tp, saved = root.st.editing.tags ?? [], words = Tags.typed(v);
+              const tp = tb.tp, saved = root.st.savedTags(tb.prov), words = Tags.typed(v);
               if (!words.length) return;
               const add = words.filter((x, i) => words.indexOf(x) === i && !tp.options.includes(x));
               clear();
-              root.setTags(tb.modelId, words.find(x => tp.options.includes(x)) ?? tp.listed, tp.yours.concat(add.filter(x => !tp.yours.includes(x))),
+              tb.chosen(words.find(x => tp.options.includes(x)) ?? tp.listed, tp.yours.concat(add.filter(x => !tp.yours.includes(x))),
                 saved.concat(add.filter(x => !saved.includes(x))));
             }
           }
@@ -392,7 +395,8 @@ Column {
                 }
               }
             }
-            Loader { active: mr.open; visible: active; width: parent.width; sourceComponent: TagBox { modelId: mr.modelData; tp: mr.tp } }
+            Loader { active: mr.open; visible: active; width: parent.width; sourceComponent: TagBox { modelId: mr.modelData; tp: mr.tp
+              onChosen: (listed, yours, saved) => root.setTags(mr.modelData, listed, yours, saved) } }
           }
         }
         Text {
@@ -512,12 +516,29 @@ Column {
               required property var modelData
               label: modelData.id
               sub: modelData.provider
-              chosen: root.st?.reviewModel?.provider === modelData.provider && root.st?.reviewModel?.id === modelData.id
+              chosen: root.st?.reviewModel?.provider === modelData.provider && root.st?.reviewModel?.chatId === modelData.id
               onPicked: { root.api.set("reviewModel", { provider: modelData.provider, id: modelData.id }); safety.reviewOpen = false; }
             }
           }
         }
       }
+    }
+    Column {
+      id: rv
+      readonly property var m: root.st?.reviewModel ?? null
+      readonly property var steps: m ? root.st.effortSteps(m.id, m.provider) : []
+      property bool tagging: false
+      visible: !!m && !safety.reviewOpen
+      width: parent.width
+      Line { title: "Reviewer effort"; note: "For the reviewer only, not the chat"
+        visible: rv.steps.length > 0
+        Btn { width: 110; text: (rv.m?.effort || "effort off") + (rv.steps.length > 1 ? " ↻" : "")
+          onClicked: root.st.setReview({ effort: rv.steps[(rv.steps.indexOf(rv.m.effort) + 1) % rv.steps.length] }) } }
+      Line { title: "Reviewer tags"; note: "model:tag sent for the reviewer only, not the chat"
+        Btn { width: 90; text: "Tag " + (rv.tagging ? "▴" : "▾"); onClicked: rv.tagging = !rv.tagging } }
+      Loader { active: rv.tagging && !!rv.m; visible: active; width: parent.width
+        sourceComponent: TagBox { modelId: rv.m.id; prov: rv.m.provider; unique: false; tp: root.st.tagParts(rv.m.id, rv.m.provider)
+          onChosen: (listed, yours, saved) => root.st.setReviewTag(Tags.join(tp.base, listed, yours), saved) } }
     }
     Line { title: "Rules"; note: "In your words: places you trust, things to stop. Read by the judge and the reviewer"
       Input { width: 260; mono: false; placeholder: "Never push to main."; value: root.st?.reviewRules ?? ""; onSaved: v => root.api.set("reviewRules", v) } }

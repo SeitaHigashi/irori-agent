@@ -112,21 +112,24 @@ QtObject {
     patchProvider(prov ?? editing.name, p => ({ models: (p.models ?? []).map(m => m.id === id ? { id: m.id, effort: effort } : m) }));
   }
   // Tags ("model:tag") of the edited provider's models: see Tags.js
-  function tagParts(id) { return Tags.parts(id, catalogs[editing.name] ?? []); }
+  function tagParts(id, prov) { return Tags.parts(id, catalogs[prov ?? editing.name] ?? []); }
   // the tags offered for a model: the provider's typed ones, plus those its id already carries
-  function tagChoices(id) {
-    const saved = editing.tags ?? [];
-    return saved.concat(tagParts(id).yours.filter(t => t && !saved.includes(t)));
+  function savedTags(prov) { return providers.find(p => p.name === prov)?.tags ?? []; }
+  function tagChoices(id, prov) {
+    const saved = savedTags(prov);
+    return saved.concat(tagParts(id, prov).yours.filter(t => t && !saved.includes(t)));
   }
   // the switched-on model `id` becomes `next` (other tags), in place; the chat stays on it. `tags` (optional): the
   // provider's new typed tags, in the same save: of three saves in a row, irori loses the second.
   function retag(id, next, tags) {
     if (id === next && !tags) return;
-    const inChat = active.provider === editing.name && active.id === id;
+    const prov = editing.name;   // `editing` follows the chat's model, which the save below changes
+    const inChat = active.provider === prov && active.id === id;
     const steps = effortSteps(next);
-    patchProvider(editing.name, p => ({ tags: tags ?? p.tags ?? [], models: (p.models ?? []).map(m => m.id !== id || id === next ? m
+    patchProvider(prov, p => ({ tags: tags ?? p.tags ?? [], models: (p.models ?? []).map(m => m.id !== id || id === next ? m
       : { id: next, effort: steps.includes(m.effort) ? m.effort : firstEffort(next) }) }));
-    if (inChat && id !== next) useModel(editing.name, next);
+    if (inChat && id !== next) useModel(prov, next);
+    if (reviewRef?.provider === prov && reviewRef.id === id && id !== next) setReview({ id: next });   // the reviewer stays picked
   }
   // Model lists fetched with "Fetch list" (GET /models), per provider name; a cache, not a setting.
   property var catalogs: ({})
@@ -203,8 +206,21 @@ QtObject {
   readonly property var judgeModel: judgeRef?.id === "" ? null
     : (judgeRef && judgeModels.find(m => m.provider === judgeRef.provider && m.id === judgeRef.id)) ?? judgeModels[0] ?? null
   // The reviewer (design doc: a reviewer LLM): a chat model that decides on what the judge did not let through.
-  readonly property var reviewRef: api.settings.reviewModel ?? null        // {provider, id}; null = none
-  readonly property var reviewModel: chatModels.find(m => m.provider === reviewRef?.provider && m.id === reviewRef?.id) ?? null
+  // {provider, id: the chat model, send?: that id with other tags, effort?}; null = none
+  readonly property var reviewRef: api.settings.reviewModel ?? null
+  readonly property var reviewModel: {
+    const m = chatModels.find(m => m.provider === reviewRef?.provider && m.id === reviewRef?.id);
+    if (!m) return null;
+    const id = reviewRef.send || m.id, steps = effortSteps(id, m.provider);
+    // low is enough for one ALLOW / BLOCK line
+    const effort = steps.includes(reviewRef.effort) ? reviewRef.effort : steps.includes("low") ? "low" : m.effort;
+    return Object.assign({}, m, { id: id, chatId: m.id, effort: effort });
+  }
+  function setReview(patch) { api.set("reviewModel", Object.assign({}, reviewRef, patch)); }
+  function setReviewTag(send, tags) {
+    if (tags) patchProvider(reviewModel.provider, () => ({ tags: tags }));
+    setReview({ send: send });
+  }
   readonly property string reviewRules: api.settings.reviewRules ?? ""     // trusted places and what to stop, in prose
   readonly property int judgeThreshold: api.settings.judgeThreshold ?? 70        // % of P(safe), 50..99
   property string judgeStatus: ""
@@ -213,11 +229,9 @@ QtObject {
   // one line per url, empty where the keyring has none
   function keyCmd(urls) { return ["sh", "-c", 'for u; do [ -n "$u" ] && secret-tool lookup service irori-ai url "$u"; echo; done', "sh"].concat(urls); }
   function judgeConfig(key, reviewKey) {
-    // low effort is enough for one ALLOW / BLOCK line
-    const effort = reviewModel && (effortSteps(reviewModel.id, reviewModel.provider).includes("low") ? "low" : reviewModel.effort);
     return { enabled: autoApprove && !!(judgeModel || reviewModel), base_url: judgeModel?.baseUrl ?? "", model: judgeModel?.id ?? "", api_key: key || null,
              threshold: judgeThreshold / 100, rules: reviewRules,
-             review: reviewModel ? { base_url: reviewModel.baseUrl, model: reviewModel.id, api_key: reviewKey || null, effort: effort || null } : null };
+             review: reviewModel ? { base_url: reviewModel.baseUrl, model: reviewModel.id, api_key: reviewKey || null, effort: reviewModel.effort || null } : null };
   }
 
   // the shell isolation's /tmp: one folder per conversation in memory, size limit in MB (Settings > Safety)
