@@ -346,7 +346,7 @@ Column {
         Text { anchors.horizontalCenter: parent.horizontalCenter; text: "What can I help with?"
           font.family: root.t.font; font.pixelSize: root.t.textLg; font.weight: Font.DemiBold; color: root.t.fg }
         Small { horizontalAlignment: Text.AlignHCenter
-          text: (root.manager ? "Longer work runs in threads. " : "") + ((root.st?.look ?? true) ? "For questions about the screen, the AI looks when it needs to." : "The AI does not look at the screen (turn on in Settings).") }
+          text: (root.manager ? "Longer work runs in threads. " : "") + (root.st?.blind ? "This model can't see the screen." : (root.st?.look ?? true) ? "For questions about the screen, the AI looks when it needs to." : "The AI does not look at the screen (turn on in Settings).") }
       }
 
       Repeater {
