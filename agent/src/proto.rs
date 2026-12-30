@@ -37,6 +37,8 @@ pub struct Io {
     out: Arc<tokio::sync::Mutex<Out>>,
     waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
     next: Arc<Mutex<u64>>,
+    /// The input ended: nobody is left to answer a card.
+    closed: Arc<std::sync::atomic::AtomicBool>,
     /// Call id → how its approval went (see [`crate::why`]).
     why: Arc<Mutex<HashMap<String, Value>>>,
     stop: Arc<Mutex<Option<Stop>>>,
@@ -69,7 +71,7 @@ impl Drop for Asked {
 
 impl Io {
     pub fn new(out: impl AsyncWrite + Send + Unpin + 'static) -> Self {
-        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), why: Arc::default(), stop: Arc::default(), sites: Default::default(), allow: crate::shell::Judge::new(None), follows: Default::default(), followed: Default::default(), log: Default::default() }
+        Self { out: Arc::new(tokio::sync::Mutex::new(Box::new(out))), waiting: Arc::default(), next: Arc::default(), closed: Arc::default(), why: Arc::default(), stop: Arc::default(), sites: Default::default(), allow: crate::shell::Judge::new(None), follows: Default::default(), followed: Default::default(), log: Default::default() }
     }
 
     /// Writes one event line. A closed stdout (the panel went away) is ignored: the turn still finishes and is saved.
@@ -102,7 +104,15 @@ impl Io {
             format!("q{n}")
         };
         let (tx, rx) = oneshot::channel();
-        self.waiting.lock().unwrap().insert(id.clone(), tx);
+        {
+            let mut waiting = self.waiting.lock().unwrap();
+            // dropped at once when the panel is gone, so the ask fails instead of waiting for ever
+            if self.closed.load(std::sync::atomic::Ordering::Relaxed) {
+                drop(tx);
+            } else {
+                waiting.insert(id.clone(), tx);
+            }
+        }
         let _asked = Asked { io: self.clone(), id: id.clone() };
         ev["id"] = id.clone().into();
         self.emit(ev).await;
@@ -176,7 +186,9 @@ impl Io {
             let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
             self.answer(v);
         }
-        self.waiting.lock().unwrap().clear();
+        let mut waiting = self.waiting.lock().unwrap();
+        self.closed.store(true, std::sync::atomic::Ordering::Relaxed);
+        waiting.clear();
     }
 
     pub async fn error(&self, message: &str) {
@@ -198,6 +210,13 @@ mod tests {
         let got = io.take_follows();
         assert_eq!(got.iter().map(|f| (f.id.as_str(), f.text.as_str())).collect::<Vec<_>>(), [("f2", "b")]);
         assert!(!io.has_follow());
+    }
+
+    #[tokio::test]
+    async fn a_card_asked_after_the_panel_left_is_unanswered() {
+        let io = Io::new(tokio::io::sink());
+        io.read_answers(&b""[..]).await;
+        assert!(io.ask(json!({"ev": "confirm"})).await.is_err());
     }
 
     #[tokio::test]

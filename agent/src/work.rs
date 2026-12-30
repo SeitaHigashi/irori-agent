@@ -253,7 +253,7 @@ impl Work {
     pub async fn approve(&self, call: &str, name: &str, args: &Value) -> crate::judge::Answer {
         let mut ev = json!({"ev": "approve", "call": call, "name": name, "args": args});
         crate::shell::card_into(&mut ev, &self.io.allow, name, args);
-        crate::sites::card_into(&mut ev, name, args);
+        crate::sites::card_into(&mut ev, &self.io.sites, name, args);
         crate::judge::approve(&self.io, &self.judge, call, name, args, ev).await
     }
 

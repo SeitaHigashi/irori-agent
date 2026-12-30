@@ -39,6 +39,8 @@
             cp ${self}/Fences.js $out/Fences.js
             cp ${self}/Tags.js $out/Tags.js
             ln -s ${cli-bin}/bin/irori-agent $out/bin/irori-agent
+            # written here, not built in: a new revision must not rebuild the Rust program
+            echo ${self.rev or self.dirtyRev or "unknown"} > $out/bin/rev
           '';
         };
       });
