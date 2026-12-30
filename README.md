@@ -21,7 +21,7 @@ together, one per folder (home aside); the rest wait as Queued. `message_thread`
 The list (`irori-agent threads`) has each one's state and report. Text Main writes to a thread starts with `[from Main] `
 and is never taken as the user's words by the judge. Chats from earlier versions appear as finished threads.
 
-**From the launcher.** `ai <request>` + Enter, or Ctrl+Enter with anything typed, sends the request to Main without
+**From the launcher.** `ai <request>` + Enter, or Ctrl+Enter with anything typed (plain Enter when no app or window matches), sends the request to Main without
 opening the chat (irori with `launcher.ask`; older irori ignores it). The answer's first lines come as a toast; its
 Open button shows Main. No toast while the chat is open.
 
