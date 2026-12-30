@@ -47,6 +47,9 @@ impl RunCode {
 
 #[async_trait]
 impl Tool<Turn> for RunCode {
+    fn result_chars(&self) -> usize {
+        code::MAX_OUTPUT + 1000 // gotoku's cap has sized it already
+    }
     fn schema(&self) -> Value {
         function(
             "run_code",
@@ -449,7 +452,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn big_output_is_cut() {
         let e = env(None);
-        let v = run(&e, "return 'x'.repeat(10000)").await;
+        let v = run(&e, "return 'x'.repeat(100000)").await;
         assert_eq!(v["truncated"], true);
     }
 
