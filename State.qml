@@ -324,6 +324,38 @@ QtObject {
   property int stages: 0             // bottom islands among them
   readonly property bool panelOpen: views > 0
 
+  // ---- the launcher (irori "ask"): "ai text" sends text to Main; the answer comes back as a toast ----
+  readonly property var launcherItems: []
+  readonly property string launcherNote: main?.busy ? "joins the turn it is working on" : ""
+  property string asked: ""   // the last request from the launcher, until its turn is over
+  function launcherRun(item, done) {
+    const mine = main.attachments;   // what waits in the panel's input stays there
+    main.attachments = [];
+    const ok = main.send(item.text);
+    main.attachments = mine;
+    if (ok) asked = item.text;
+    done(ok ? "" : "Main can't take it right now");
+  }
+  function answerToast() {
+    const title = asked;
+    asked = "";
+    if (panelOpen || main.stopped) return;
+    const last = main.items.slice().reverse().find(it => it.kind === "assistant" || it.kind === "error");
+    const failed = main.failed || last?.kind === "error";
+    const body = String(last?.text ?? "").replace(/\s+/g, " ").trim();
+    toastComponent.createObject(s, { command: ["notify-send", "-a", "AI", "-A", "default=Open", "-A", "open=Open", "--",
+      failed ? "Main could not answer" : title.slice(0, 80), body.slice(0, 200)] });
+  }
+  // notify-send waits for the toast's click and prints the action
+  property Component toastComponent: Component {
+    Process {
+      id: toast
+      running: true
+      stdout: StdioCollector { onStreamFinished: if (text.trim()) { s.openMain(); s.api.openPanel("Chat", "panel"); } }
+      onExited: toast.destroy()
+    }
+  }
+
   // ---- conversations ----
   property Component chatComponent: Component { Chat {} }
   property var main: null            // the resident conversation
@@ -491,6 +523,7 @@ QtObject {
       // the records still say queued here
       wakes = wakes.concat([{ chat: boss, text: finishedNote(x.title(), x.conversation, x.failed, last?.text ?? "(none)", then) }]);
     }
+    if (x.isMain && asked) answerToast();
     wake();
     pump();
     loadThreads();
