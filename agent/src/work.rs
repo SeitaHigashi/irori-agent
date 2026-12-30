@@ -323,6 +323,9 @@ impl Tool<Turn> for Later {
     fn schema(&self) -> Value {
         self.tool.schema()
     }
+    fn result_chars(&self) -> usize {
+        self.tool.result_chars()
+    }
     async fn call(&self, _: &mut Turn, args: Value) -> Result<Output> {
         Ok(self.work.direct(Arc::clone(&self.tool), args).await.into())
     }

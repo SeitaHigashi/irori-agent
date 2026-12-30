@@ -57,6 +57,9 @@ impl Tool<Turn> for Quick {
     fn schema(&self) -> Value {
         self.tool.schema()
     }
+    fn result_chars(&self) -> usize {
+        self.tool.result_chars()
+    }
     fn needs_approval(&self, args: &Value) -> bool {
         // no card for a call that will be refused
         self.used.load(Relaxed) < LOOK_UPS && self.tool.needs_approval(args)

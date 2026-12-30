@@ -217,6 +217,9 @@ impl Tool<Turn> for Search {
     fn schema(&self) -> Value {
         self.tool.schema()
     }
+    fn result_chars(&self) -> usize {
+        self.tool.result_chars()
+    }
     fn needs_approval(&self, args: &Value) -> bool {
         self.tool.needs_approval(args)
     }
