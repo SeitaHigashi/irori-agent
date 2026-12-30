@@ -791,8 +791,8 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     let all_defs = defs.clone();
     // what the user typed, oldest first, for the judge and for web_fetch (see sites.rs)
     let mut said = Vec::new();
-    // a thread's task is Main's text: what the user asked is in Main's conversation
-    if req.text.starts_with(FROM_MAIN) {
+    // a thread's task is Main's text: what the user asked is in Main's conversation, also on the thread's later turns
+    if req.text.starts_with(FROM_MAIN) || store.has_main_words(&conv)? {
         said.extend(store.typed(threads::MAIN)?);
         if let Some(p) = owner.as_deref().filter(|p| *p != conv) {
             said.extend(store.typed(p)?);
@@ -929,6 +929,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             read: Arc::clone(&read),
         });
     }
+    let own_schemas: Vec<Value> = own.iter().chain(&look).map(|t| t.schema()).collect();
     if code_mode {
         own.extend(look);
         let mut catalog = sources::Catalog::default();
@@ -961,6 +962,10 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             tracing::warn!(error = %e, "could not compact");
         }
     }
+    // the judge reads descriptions of irori-agent's own tools too
+    if let Some(j) = &work.judge {
+        j.describe(tools.schemas().iter().chain(&own_schemas));
+    }
     let summary = store.summary(&conv)?;
     if !summary.is_empty() {
         sys.push_str(&format!("\n\n{SUMMARY_HEADER}\n{summary}"));
@@ -987,9 +992,11 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
     };
 
     let mut panel = Panel::new(io.clone(), work.clone());
-    let saver = || -> Result<Saver> { Ok(Saver { store: Store::open(&db)?, conv: conv.clone(), first: first_new, seq: store.next_seq(&conv)? }) };
+    let saver = Saver { store: Store::open(&db)?, conv: conv.clone(), first: first_new, seq: store.next_seq(&conv)? };
+    // saved before the turn runs: a thread it starts reads what the user just asked (for its judge)
+    saver.write(&msgs, &Default::default(), now)?;
     panel.alone = Arc::clone(&alone);
-    panel.save = Some(saver()?);
+    panel.save = Some(saver);
     panel.read = Arc::clone(&read);
     panel.defs = all_defs;
     panel.code_mode = code_mode;

@@ -334,6 +334,11 @@ impl Store {
         Ok(words.filter(|t| !t.starts_with(FROM_MAIN)).map(String::from).collect())
     }
 
+    /// Whether Main has written in the conversation: a thread it started, or added to.
+    pub fn has_main_words(&self, id: &str) -> Result<bool> {
+        Ok(self.numbered(id)?.iter().filter(|(_, m)| m.role == "user").filter_map(|(_, m)| user_words(m)).any(|t| t.starts_with(FROM_MAIN)))
+    }
+
     /// All messages with their place, oldest first; image parts are already placeholders.
     fn numbered(&self, id: &str) -> Result<Vec<(i64, Message)>> {
         let mut st = self.conn.prepare("SELECT seq, json, reasoning FROM messages WHERE conversation = ?1 ORDER BY seq")?;
@@ -850,6 +855,7 @@ mod tests {
         assert_eq!(rows[0]["text"], "one");
         assert_eq!(rows.last().unwrap()["kind"], "compacted");
         assert_eq!(s.typed("c").unwrap(), ["one", "two", "four"]);
+        assert!(s.has_main_words("c").unwrap() && !s.has_main_words("other").unwrap());
     }
 
     #[test]

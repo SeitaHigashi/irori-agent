@@ -14,6 +14,7 @@
 //! Both see only the user's own messages and rules, never tool results or web pages, so text the agent
 //! read along the way cannot talk them into allowing something.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -144,13 +145,21 @@ pub struct Judge {
     user: Arc<Mutex<Vec<String>>>,
     /// irori's tool definitions (descriptions, destructiveHint).
     pub defs: Vec<Value>,
+    /// Descriptions of irori-agent's own tools, by name (see [`Judge::describe`]).
+    own: Arc<Mutex<HashMap<String, String>>>,
     client: reqwest::Client,
     blocks: Arc<Mutex<Blocks>>,
 }
 
 impl Judge {
     pub fn new(cfg: JudgeConfig, user: Vec<String>, defs: Vec<Value>) -> Self {
-        Self { cfg, user: Arc::new(Mutex::new(user)), defs, client: reqwest::Client::new(), blocks: Arc::default() }
+        Self { cfg, user: Arc::new(Mutex::new(user)), defs, own: Arc::default(), client: reqwest::Client::new(), blocks: Arc::default() }
+    }
+
+    /// Takes the schemas of irori-agent's own tools, so the judge reads what they do too.
+    pub fn describe<'a>(&self, schemas: impl Iterator<Item = &'a Value>) {
+        let named = schemas.filter_map(|s| Some((s["function"]["name"].as_str()?.to_string(), s["function"]["description"].as_str()?.to_string())));
+        self.own.lock().unwrap().extend(named);
     }
 
     /// A message the user sent while the turn ran.
@@ -216,7 +225,9 @@ impl Judge {
     pub fn state(&self, name: &str, args: &Value) -> String {
         let (shown, a) = target(name, args);
         let a = crate::shell::shown_args(&a);
-        let desc = self.def(name, args).and_then(|d| d["description"].as_str()).unwrap_or_default();
+        let own = self.own.lock().unwrap();
+        let own = own.get(shown.strip_prefix("agent.").unwrap_or(&shown)).map(String::as_str);
+        let desc = self.def(name, args).and_then(|d| d["description"].as_str()).or(own).unwrap_or_default();
         let user = self.latest();
         let asked = if user.is_empty() { "(nothing)".to_string() } else { user.iter().map(|u| format!("- {u}")).collect::<Vec<_>>().join("\n") };
         let rules = self.cfg.rules.trim();
@@ -451,6 +462,15 @@ mod tests {
         let ev = json!({"folder": "~/src/x"});
         assert!(j.hard("edit_file", &json!({}), &ev));
         assert!(!Judge::new(review_cfg(String::new()), vec![], vec![]).hard("edit_file", &json!({}), &ev));
+    }
+
+    #[test]
+    fn the_judge_reads_what_an_own_tool_does() {
+        let j = Judge::new(JudgeConfig::default(), vec![], vec![]);
+        j.describe([json!({"function": {"name": "web_fetch", "description": "Fetch a page"}})].iter());
+        for n in ["web_fetch", "agent.web_fetch", "agent__web_fetch"] {
+            assert!(j.state(n, &json!({})).contains("What it does: Fetch a page\n"), "{n}");
+        }
     }
 
     #[test]
