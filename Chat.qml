@@ -539,6 +539,7 @@ QtObject {
 
   // Ctrl+1 / Ctrl+2 in the panel: attach to the next question
   function attach(what) {
+    if (s.blind) return;
     s.capture(what, path => { attachments = attachments.concat([{ path: path, label: what === "window" ? (s.lastWindow?.title ?? "window") : "screen" }]); },
               err => push({ kind: "error", text: "Screenshot failed: " + err }));
   }

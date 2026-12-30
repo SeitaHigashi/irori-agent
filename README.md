@@ -198,10 +198,12 @@ Then turn it on in irori's Settings › Plugins. Without Nix: `cargo build --rel
 binary on `PATH` (or at `bin/irori-agent` in the plugin folder) and copy the QML files and
 `plugin.json` to `~/.config/irori/plugins/ai/`.
 
-Providers and models: a provider is a named endpoint + key + vision model (settings `providers`), and holds the
+Providers and models: a provider is a named endpoint + key (settings `providers`), and holds the
 models switched on for chat, each with its reasoning effort. On the AI page of irori Settings (irori 0.20 or later), *Fetch list* reads the
 provider's `GET /models` (cached in `~/.cache/irori/ai-models.json`); every model starts off, and the list is
-searchable. The chip under the input lists the switched-on models of all providers, flat (`current` remembers the
+searchable. The chosen model answers every turn. Where the server says whether a model takes images (llama.cpp /
+llama-swap `props`, OpenRouter `architecture.input_modalities`), the model is told so; one that cannot gets no
+`look_screen` and no screenshot buttons, and the list marks the ones that can with an eye. The chip under the input lists the switched-on models of all providers, flat (`current` remembers the
 choice); Ctrl+P steps to the next. A model id may carry tags, `model:tag` (OpenRouter
 `:free` / `:nitro`, Hugging Face `:cheapest`, Ollama versions): the *Tag* button on a switched-on model picks one from
 the fetched list and any number of your own (typed once, kept in the provider's `tags`). irori only appends them to the

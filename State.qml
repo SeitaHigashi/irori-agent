@@ -11,8 +11,8 @@ QtObject {
   required property var api
 
   // Settings (Settings page in the panel; settings.json under pluginSettings.ai)
-  // Providers (endpoint + key + vision model) each hold the models switched on for chat
-  // (`providers`: [{name, baseUrl, visionModel, tags, models: [{id, effort}]}]; an id carries its tags,
+  // Providers (endpoint + key) each hold the models switched on for chat
+  // (`providers`: [{name, baseUrl, tags, models: [{id, effort}]}]; an id carries its tags,
   // "model:tag", and `tags` are the ones typed in Settings, offered on every model); the chat picks one of
   // them, flat, by `current` {provider, id}. Older settings (`profiles`, or the flat baseUrl/model
   // keys) read as one provider per profile with its model switched on.
@@ -20,23 +20,22 @@ QtObject {
     name: "Default",
     baseUrl: api.settings.baseUrl ?? "https://llm.tail5426c0.ts.net/v1",
     model: api.settings.model ?? "vision",
-    visionModel: api.settings.visionModel ?? "vision",
     effort: api.settings.effort ?? "low" }]
   readonly property var providers: (api.settings.providers?.length ? api.settings.providers : null)
-    ?? legacyProfiles.map(p => ({ name: p.name, baseUrl: p.baseUrl ?? "", visionModel: p.visionModel ?? "",
+    ?? legacyProfiles.map(p => ({ name: p.name, baseUrl: p.baseUrl ?? "",
                                   models: p.model ? [{ id: p.model, effort: p.effort ?? "low" }] : [] }))
-  // every switched-on model, flat: {provider, id, effort, baseUrl, visionModel}
+  // every switched-on model, flat: {provider, id, effort, baseUrl}
   readonly property var chatModels: providers.reduce((all, p) => all.concat((p.models ?? []).map(m =>
     ({ provider: p.name, id: m.id,
        effort: reasoningOf(m.id, p.name)?.efforts?.length === 0 ? "" : m.effort ?? "low",   // no reasoning: send none
-       baseUrl: p.baseUrl ?? "", visionModel: p.visionModel ?? "" }))), [])
+       baseUrl: p.baseUrl ?? "" }))), [])
   readonly property var currentRef: api.settings.current ?? (api.settings.profile ? { provider: api.settings.profile } : null)
   readonly property var active: chatModels.find(m => m.provider === currentRef?.provider && (!currentRef?.id || m.id === currentRef.id))
-    ?? chatModels[0] ?? { provider: providers[0]?.name ?? "", id: "", effort: "", baseUrl: providers[0]?.baseUrl ?? "", visionModel: "" }
+    ?? chatModels[0] ?? { provider: providers[0]?.name ?? "", id: "", effort: "", baseUrl: providers[0]?.baseUrl ?? "" }
   readonly property string providerName: active.provider
   readonly property string baseUrl: active.baseUrl
   readonly property string model: active.id
-  readonly property string visionModel: active.visionModel
+  readonly property bool blind: seesImages(model, providerName) === false   // no screenshots for this model
   readonly property string effort: active.effort
 
   // the chat's effort button: next of the active model's steps
@@ -76,7 +75,7 @@ QtObject {
     return n;
   }
   function addProvider() {
-    const p = { name: freeName("New provider"), baseUrl: "", visionModel: "", models: [] };
+    const p = { name: freeName("New provider"), baseUrl: "", models: [] };
     writeProviders(providers.concat([p])); editName = p.name; status = "";
   }
   function removeProvider() {
@@ -96,6 +95,8 @@ QtObject {
   // What the provider's /models said about a model's reasoning (OpenRouter only; see `models` in the CLI):
   // {efforts: [low..high] | null, default, mandatory}, or undefined when the server doesn't say.
   function reasoningOf(id, prov) { return Tags.lookup(catalogs["@reasoning"]?.[prov ?? editing.name], id); }
+  // Whether the provider's /models said the model takes images (Fetch list); undefined when it doesn't say.
+  function seesImages(id, prov) { return Tags.lookup(catalogs["@images"]?.[prov ?? editing.name], id); }
   // The efforts the settings row steps through; "" = off (send none). [] = the model doesn't reason.
   function effortSteps(id, prov) {
     const r = reasoningOf(id, prov);
@@ -304,7 +305,7 @@ QtObject {
   }
 
   function config(key, searchKey, judgeKey, reviewKey) {
-    return { base_url: baseUrl, model: model, vision_model: visionModel, api_key: key || null,
+    return { base_url: baseUrl, model: model, api_key: key || null,
       system: system, reasoning_effort: effort, look: look, search: search && searchKey ? { service: search.id, key: searchKey } : null, tool_budget: toolBudget, tool_mode: toolMode, report_every: reportEvery,
       shell: shell, files: files, log: logTurns, log_days: logDays, scratch_mb: scratchMb, shell_allow: shellAllow, web_allow: webAllow, judge: judgeConfig(judgeKey, reviewKey) };
   }
@@ -694,7 +695,8 @@ QtObject {
       if (j?.models) {
         const c = Object.assign({}, s.catalogs); c[checkProc.provider] = j.models.slice().sort();
         c["@reasoning"] = Object.assign({}, c["@reasoning"], { [checkProc.provider]: j.reasoning ?? {} });
-        c["@decision"] = Object.assign({}, c["@decision"], { [checkProc.provider]: j.decision ?? [] }); s.catalogs = c; s.saveCatalogs();
+        c["@decision"] = Object.assign({}, c["@decision"], { [checkProc.provider]: j.decision ?? [] });
+        c["@images"] = Object.assign({}, c["@images"], { [checkProc.provider]: j.images ?? {} }); s.catalogs = c; s.saveCatalogs();
       }
       s.status = j?.models ? "Connected · " + j.models.length + " models · " + key
                            : "Cannot connect · " + key + (err ? " · " + err : "");

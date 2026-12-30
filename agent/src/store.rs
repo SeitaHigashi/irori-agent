@@ -49,6 +49,10 @@ pub struct Store {
 
 /// The message with each image replaced by a text placeholder.
 pub fn strip_images(m: &Message) -> Message {
+    replace_images(m, IMAGE_PLACEHOLDER)
+}
+
+pub fn replace_images(m: &Message, with: &str) -> Message {
     // copy every field but the content, so an image's base64 is never copied just to be dropped
     let content = match &m.content {
         Some(Content::Parts(parts)) => Some(Content::Text(
@@ -56,7 +60,7 @@ pub fn strip_images(m: &Message) -> Message {
                 .iter()
                 .map(|p| match p {
                     Part::Text { text } => text.as_str(),
-                    Part::ImageUrl { .. } => IMAGE_PLACEHOLDER,
+                    Part::ImageUrl { .. } => with,
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
