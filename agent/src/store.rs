@@ -100,6 +100,10 @@ impl Store {
              CREATE TABLE IF NOT EXISTS read_pc (
                  conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE
              );
+             CREATE TABLE IF NOT EXISTS asked (
+                 conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                 text TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS summaries (
                  conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
                  upto INTEGER NOT NULL,
@@ -308,6 +312,12 @@ impl Store {
         Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM read_pc WHERE conversation = ?1)", params![id], |r| r.get(0))?)
     }
 
+    /// Keeps `text` as what the user had asked when the thread started; later calls return that first one.
+    pub fn asked(&self, id: &str, text: &str) -> Result<String> {
+        self.conn.execute("INSERT OR IGNORE INTO asked (conversation, text) VALUES (?1, ?2)", params![id, text])?;
+        Ok(self.conn.query_row("SELECT text FROM asked WHERE conversation = ?1", params![id], |r| r.get(0))?)
+    }
+
     /// What stands in for the messages before the latest compaction, or "".
     pub fn summary(&self, id: &str) -> Result<String> {
         let q = "SELECT summary FROM summaries WHERE conversation = ?1 ORDER BY rowid DESC LIMIT 1";
@@ -332,6 +342,11 @@ impl Store {
         let words = all.iter().filter(|(_, m)| m.role == "user").filter_map(|(_, m)| user_words(m));
         let words = words.map(|t| t.strip_prefix(FOLLOW_UP).unwrap_or(t));
         Ok(words.filter(|t| !t.starts_with(FROM_MAIN)).map(String::from).collect())
+    }
+
+    /// Whether Main has written in the conversation: a thread it started, or added to.
+    pub fn has_main_words(&self, id: &str) -> Result<bool> {
+        Ok(self.numbered(id)?.iter().filter(|(_, m)| m.role == "user").filter_map(|(_, m)| user_words(m)).any(|t| t.starts_with(FROM_MAIN)))
     }
 
     /// All messages with their place, oldest first; image parts are already placeholders.
@@ -850,6 +865,8 @@ mod tests {
         assert_eq!(rows[0]["text"], "one");
         assert_eq!(rows.last().unwrap()["kind"], "compacted");
         assert_eq!(s.typed("c").unwrap(), ["one", "two", "four"]);
+        assert!(s.has_main_words("c").unwrap() && !s.has_main_words("other").unwrap());
+        assert_eq!((s.asked("c", "first").unwrap(), s.asked("c", "later").unwrap()), ("first".into(), "first".into()));
     }
 
     #[test]
