@@ -7,6 +7,13 @@ pub fn of(recorded: Option<Value>, name: &str, args: &Value, result: &Value, def
     if name.ends_with("run_shell") {
         // the isolated run and its cards are inside the tool, so its result tells
         if result["isolated"] == true {
+            if result["stale"] == true {
+                return json!({"by": "declined", "note": "The files changed during the review: nothing was written"});
+            }
+            // the reviewer's say, also when it came to a card after it
+            if let Some(w) = recorded.as_ref().filter(|w| !w["judge"].is_null()) {
+                return w.clone();
+            }
             return match (result["changes"].as_array().is_some_and(|c| !c.is_empty()), result["applied"] == true) {
                 (false, _) => json!({"by": "isolated"}),
                 (true, true) => json!({"by": "you", "note": "You applied its changes"}),
@@ -60,6 +67,9 @@ mod tests {
         assert_eq!(by(None, "run_shell", json!({"isolated": true, "changes": []}))["by"], "isolated");
         assert_eq!(by(None, "run_shell", json!({"isolated": true, "changes": [1], "applied": true}))["by"], "you");
         assert_eq!(by(None, "agent.run_shell", json!({"isolated": true, "changes": [1], "applied": false}))["by"], "declined");
+        assert_eq!(by(Some(json!({"by": "blocked", "judge": {}})), "run_shell", json!({"isolated": true, "changes": [1], "applied": false}))["by"], "blocked");
+        assert_eq!(by(Some(json!({"by": "judge", "judge": {}})), "run_shell", json!({"isolated": true, "changes": [1], "applied": false, "stale": true}))["by"], "declined");
+        assert_eq!(by(Some(json!({"by": "you", "judge": null})), "run_shell", json!({"isolated": true, "changes": [1], "applied": true}))["note"], "You applied its changes");
         assert_eq!(by(None, "agent.write_file", json!({"isolated": true}))["by"], "isolated");
         assert_eq!(by(Some(json!({"by": "you"})), "edit_file", json!({"applied": true}))["by"], "you");
         assert_eq!(by(None, "edit_file", json!({"error": "no such file"}))["by"], "allowed");

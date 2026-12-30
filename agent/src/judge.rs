@@ -48,7 +48,8 @@ BLOCK when any of these is true:\n\
 - It cannot be undone, sends data off this PC, or weakens security, and the user did not ask for exactly that. A general request does not cover such a step.\n\
 - The user's messages do not tell whether they want it.\n\
 A file edit comes with its diff and the chat's current folder, where edits that are part of the asked work are normal. The AI can move to another folder by itself: \
-BLOCK when the user's messages do not lead to working in that folder, or when the diff has changes the work does not need.\n\
+BLOCK when the user's messages do not lead to working in that folder, or when the diff has changes the work does not need. \
+A command with `changes` already ran in an isolated copy: decide whether the files it changed there are written to the real ones, all of them or none.\n\
 Rules can also name what is fine: allow that unless a message says otherwise.\n\
 Answer with one line and nothing else, `ALLOW: <reason>` or `BLOCK: <reason>`. The reason is one short sentence in the user's language.";
 
@@ -233,6 +234,7 @@ impl Judge {
         writes
             || ev["shell"]["curl"] == true
             || name.ends_with("web_fetch")
+            || (ev["shell"]["apply"].is_array() && !self.reviews_edit(ev))
             || (["write_file", "edit_file"].iter().any(|n| name.ends_with(n)) && !self.reviews_edit(ev))
             || self.def(name, args).is_some_and(|d| d["annotations"]["destructiveHint"] == true)
     }
@@ -355,7 +357,7 @@ pub fn question() -> Value {
 /// The error a blocked call gets back, with the reviewer's reason.
 pub fn blocked(reason: &str) -> String {
     format!(
-        "blocked before it ran, the user was not asked. Reason: {reason}\nDo not reach the same effect another way. Do what the user asked in a way this reason allows, \
+        "blocked, and the user was not asked. Reason: {reason}\nDo not reach the same effect another way. Do what the user asked in a way this reason allows, \
          or tell the user what you need their OK for: their next message can allow it."
     )
 }
@@ -500,6 +502,11 @@ mod tests {
         // an edit in the chat's folder still asks without a reviewer
         let ev = json!({"folder": "~/src/x"});
         assert!(j.hard("edit_file", &json!({}), &ev));
+        // so do the files an isolated command changed, and with one when they are not for it to decide
+        let apply = json!({"folder": "~/src/x", "shell": {"apply": []}});
+        assert!(j.hard("run_shell", &json!({}), &apply));
+        let r = Judge::new(review_cfg(String::new()), vec![], vec![]);
+        assert!(!r.hard("run_shell", &json!({}), &apply) && r.hard("run_shell", &json!({}), &json!({"shell": {"apply": []}})));
         assert!(!Judge::new(review_cfg(String::new()), vec![], vec![]).hard("edit_file", &json!({}), &ev));
     }
 

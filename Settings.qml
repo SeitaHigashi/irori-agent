@@ -504,7 +504,7 @@ Column {
     }
     Line { title: "Allow when it matches your request ≥ (%)"; note: "50 to 99"
       Input { width: 64; value: String(root.st?.judgeThreshold ?? 70); onSaved: v => { const n = parseInt(v); if (n) root.api.set("judgeThreshold", Math.max(50, Math.min(99, n))); } } }
-    Line { title: "Reviewer model"; note: "Decides what the judge did not pass and file edits in the chat's folder, and tells the AI why it blocked. Models switched on for chat"
+    Line { title: "Reviewer model"; note: "Decides what the judge did not pass and file changes in the chat's folder, and tells the AI why it blocked. Models switched on for chat"
       Btn { width: Math.min(rimplicit.implicitWidth + 24, 280); text: (root.st?.reviewModel ? root.st.reviewModel.id + " · " + root.st.reviewModel.provider : "None") + (safety.reviewOpen ? " ▴" : " ▾")
         onClicked: { safety.reviewOpen = !safety.reviewOpen; rq.clear(); }
         Text { id: rimplicit; visible: false; text: parent.text; font.family: root.t.font; font.pixelSize: root.t.textXs } } }

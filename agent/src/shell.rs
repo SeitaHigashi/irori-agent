@@ -1133,6 +1133,8 @@ pub struct RunShell {
     pub folder: crate::folder::Folder,
     /// How plain curls are read as links ([`fetches`]); None: curl asks like any other command.
     pub links: Option<Links>,
+    /// Who may decide on applying what an isolated run wrote, before the card (see files.rs `review_changes`).
+    pub review: Option<crate::judge::Judge>,
 }
 
 /// What irori needs to read the pages of a line of plain curls itself.
@@ -1219,11 +1221,11 @@ pub fn card_into(ev: &mut Value, judge: &Judge, name: &str, args: &Value) {
     if (name != NAME && name != "agent.run_shell") || !link_urls(args).is_empty() {
         return;
     }
-    ev["shell"] = RunShell { judge: judge.clone(), io: None, scratch: None, folder: Default::default(), links: None }.card(args);
+    ev["shell"] = RunShell { judge: judge.clone(), io: None, scratch: None, folder: Default::default(), links: None, review: None }.card(args);
 }
 
 impl RunShell {
-    /// Runs in the isolation, then asks the panel to apply what it wrote.
+    /// Runs in the isolation, then asks the reviewer or the panel to apply what it wrote.
     async fn run_isolated(&self, script: &str, cwd: &str, args: &Value) -> Result<Value> {
         let io = self.io.as_ref().expect("isolated() checked io");
         crate::work::set_why(io, json!({"by": "isolated"}));
@@ -1253,18 +1255,37 @@ impl RunShell {
             res["changes"] = json!([]);
             return Ok(res);
         }
-        let ev = json!({"ev": "approve", "call": "", "name": NAME, "args": args, "shell": {"apply": list}});
-        let ok = crate::work::ask(io, ev).await.map(|a| a["ok"].as_bool().unwrap_or(false)).unwrap_or(false);
         res["changes"] = json!(list.iter().take(50).collect::<Vec<_>>());
-        if ok {
-            let skipped = ov.apply(&changes);
-            res["applied"] = json!(true);
-            if !skipped.is_empty() {
-                res["skipped"] = json!(skipped);
+        let (home, folder) = (PathBuf::from(home()), self.folder.get());
+        let look = || {
+            self.review.as_ref().filter(|j| j.cfg.enabled && j.cfg.review.is_some())?;
+            crate::files::review_changes(&home, &folder, changes.iter().map(|c| (c.path.as_path(), ov.upper(c.root).join(&c.rel), c.kind)))
+        };
+        let seen = look();
+        let call = crate::work::call_id();
+        let mut ev = json!({"ev": "approve", "call": call, "name": NAME, "args": args, "shell": {"apply": list}});
+        let mut shown = args.clone();
+        if let Some(v) = &seen {
+            ev["folder"] = json!(folder);
+            shown["current_folder"] = json!(folder);
+            shown["changes"] = json!(v);
+        }
+        res["applied"] = json!(false);
+        match crate::judge::approve(io, &self.review, &call, NAME, &shown, ev).await {
+            // looked at again: a file or a folder on the way may have changed since the reviewer read them
+            crate::judge::Answer::Yes if seen.is_some() && look() != seen => {
+                res["stale"] = json!(true);
+                res["note"] = json!("The files changed since they were checked: nothing was written to the real files. Run the command again.");
             }
-        } else {
-            res["applied"] = json!(false);
-            res["note"] = json!("The user discarded the changes: nothing was written to the real files.");
+            crate::judge::Answer::Yes => {
+                let skipped = ov.apply(&changes);
+                res["applied"] = json!(true);
+                if !skipped.is_empty() {
+                    res["skipped"] = json!(skipped);
+                }
+            }
+            crate::judge::Answer::Declined => res["note"] = json!("The user discarded the changes: nothing was written to the real files."),
+            crate::judge::Answer::Blocked(e) => res["note"] = json!(format!("Nothing was written to the real files: {e}")),
         }
         Ok(res)
     }
@@ -1278,7 +1299,7 @@ impl Tool<Turn> for RunShell {
             &format!(
                 "Run a command on the user's PC and get its output (exit, stdout, stderr). Commands may be joined with |, ||, \
                  &&, ; and newlines; & $( ) and backquotes are not supported, and there is no variable, glob or ~ expansion (use absolute paths). These run \
-                 without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them (result: changes, applied); commands that need the network or the system wait for the user's OK before running. `stdin` is text given to the \
+                 without asking: {}. Anything else runs in an isolated copy first: if it wrote files the user is asked to apply them, or a reviewer decides (result: changes, applied, note); commands that need the network or the system wait for the user's OK before running. `stdin` is text given to the \
                  first command (up to 1 MB), e.g. a page from web_fetch with raw in run_code. To read a public page use web_fetch: \
                  a curl that only reads (-s -S -f -L -m -A, piped into jq, head, grep and the like) is judged like web_fetch; any other curl asks the user and is for what web_fetch can't do. {} min limit, {} chars of output.",
                 self.judge.list().into_iter().filter(|e| e.split_whitespace().next() != Some("curl")).collect::<Vec<_>>().join(", "),
@@ -1524,7 +1545,7 @@ mod tests {
         j.add(["curl".to_string()]);
         let line = parse("curl -s https://a.example").unwrap();
         assert_eq!(j.judge(&line), Verdict::Ask { writes: vec![], remember: vec![] });
-        let card = RunShell { judge: j, io: None, scratch: None, folder: Default::default(), links: None }.card(&json!({"command": "curl a | jq ."}));
+        let card = RunShell { judge: j, io: None, scratch: None, folder: Default::default(), links: None, review: None }.card(&json!({"command": "curl a | jq ."}));
         assert_eq!(card["curl"], true);
         let long = json!({"command": "wc -c", "stdin": "x".repeat(5000)});
         assert!(shown_args(&long)["stdin"].as_str().unwrap().ends_with("(5 KB of input)"));

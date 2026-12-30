@@ -945,7 +945,7 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             now_ms: now,
         }));
         if with_shell {
-            v.push(Box::new(shell::RunShell { judge: io.allow.clone(), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)), folder: cwd.clone(), links: Some(shell::Links { web: Arc::clone(&web), read: Arc::clone(&read) }) }));
+            v.push(Box::new(shell::RunShell { judge: io.allow.clone(), io: Some(io.clone()), scratch: Some(shell::Scratch::new(&conv, cfg.scratch_mb)), folder: cwd.clone(), links: Some(shell::Links { web: Arc::clone(&web), read: Arc::clone(&read) }), review: work.judge.clone() }));
         }
         if with_files {
             let max = if code_mode { files::READ_IN_CODE } else { files::READ_DIRECT };
