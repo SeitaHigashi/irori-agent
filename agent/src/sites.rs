@@ -187,7 +187,7 @@ impl Tool<Turn> for Fetch {
         }
         let Some(entry) = self.allowed(&args).filter(|_| self.read.load(Relaxed)) else {
             if self.read.load(Relaxed) && self.as_given(&args) {
-                crate::work::note_why(&self.io, json!({"by": "allowed", "note": "the address is as you wrote it, or as a search returned it"}));
+                crate::work::note_why(&self.io, json!({"by": "allowed", "note": "the address is as you wrote it, or as a search or a page gave it"}));
             }
             let out: Output = match raw {
                 true => self.web.fetch_raw_within(req_str(&args, "url")?, |_| true).await?.into(),

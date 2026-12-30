@@ -284,6 +284,27 @@ pub fn program(c: &Cmd) -> &str {
     w.rsplit('/').next().unwrap_or(w)
 }
 
+/// The command a `timeout` runs, which is what is judged; None for any other program or a form not read here.
+fn timed(c: &Cmd) -> Option<Cmd> {
+    if program(c) != "timeout" || !installed(c) {
+        return None;
+    }
+    let mut rest = c.words.iter().skip(1);
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "-s" | "-k" | "--signal" | "--kill-after" => drop(rest.next()),
+            "-v" | "--verbose" | "--foreground" | "--preserve-status" => {}
+            o if o.starts_with("--signal=") || o.starts_with("--kill-after=") => {}
+            o if o.starts_with(|c: char| c.is_ascii_digit()) => {
+                let words: Vec<String> = rest.cloned().collect();
+                return (!words.is_empty()).then(|| Cmd { words, redirs: c.redirs.clone() });
+            }
+            _ => break,
+        }
+    }
+    None
+}
+
 /// Why this command writes, if it does.
 pub fn writes(c: &Cmd) -> Option<String> {
     if let Some((op, f)) = c.redirs.iter().find(|(op, f)| *op != "<" && *op != "2>&1" && f != "/dev/null") {
@@ -296,24 +317,10 @@ pub fn writes(c: &Cmd) -> Option<String> {
         return Some(p.to_string());
     }
     if p == "timeout" {
-        // judged by the command it runs; a form not read here counts as a write
-        let mut rest = args.iter();
-        while let Some(a) = rest.next() {
-            match a.as_str() {
-                "-s" | "-k" | "--signal" | "--kill-after" => drop(rest.next()),
-                "-v" | "--verbose" | "--foreground" | "--preserve-status" => {}
-                o if o.starts_with("--signal=") || o.starts_with("--kill-after=") => {}
-                o if o.starts_with(|c: char| c.is_ascii_digit()) => {
-                    let words: Vec<String> = rest.cloned().collect();
-                    return match words.is_empty() {
-                        true => Some(p.to_string()),
-                        false => writes(&Cmd { words, redirs: vec![] }),
-                    };
-                }
-                _ => break,
-            }
-        }
-        return Some(p.to_string());
+        return match timed(c) {
+            Some(inner) => writes(&inner),
+            None => Some(p.to_string()),
+        };
     }
     let mut subs = args.iter().filter(|a| !a.starts_with('-')).map(String::as_str);
     let sub = subs.next().unwrap_or_default();
@@ -353,6 +360,9 @@ fn installed(c: &Cmd) -> bool {
 
 /// True when the allow list entry covers the command.
 pub fn allows(entry: &str, c: &Cmd) -> bool {
+    if program(c) == "timeout" {
+        return timed(c).is_some_and(|inner| allows(entry, &inner));
+    }
     // curl can send what the AI has read anywhere: it always asks, whatever the list says
     if program(c) == "curl" {
         return false;
@@ -369,6 +379,9 @@ pub fn allows(entry: &str, c: &Cmd) -> bool {
 /// What "Always allow" would add for this command: the program, or for programs whose subcommands differ
 /// in safety the program with its subcommand(s). None when the command has no such form.
 fn remember(c: &Cmd) -> Option<String> {
+    if program(c) == "timeout" {
+        return timed(c).and_then(|inner| remember(&inner));
+    }
     if !installed(c) || program(c) == "curl" {
         return None;
     }
@@ -508,6 +521,7 @@ impl Judge {
     fn must_seal(&self, line: &Line) -> bool {
         let allow = self.list();
         !line.cmds.iter().all(|c| {
+            let c = &timed(c).unwrap_or_else(|| c.clone());
             let p = program(c);
             let asks_only = OPEN.contains(&p) && (p != "nix" || c.words[1..].iter().all(|a| !a.starts_with('-') || NIX_FLAGS.contains(&a.as_str())));
             asks_only || (p != "git" && allow.iter().any(|e| !PRESET.contains(&e.as_str()) && allows(e, c)))
@@ -715,6 +729,7 @@ fn nix_cache() -> Vec<String> {
 /// True when every program of the line can run in the isolation.
 pub fn isolatable(line: &Line) -> bool {
     line.cmds.iter().all(|c| {
+        let c = &timed(c).unwrap_or_else(|| c.clone());
         let p = program(c);
         // a git that only reads (see `writes`) needs no network
         (!NET.contains(&p) || (p == "git" && writes(c).is_none())) && !SYSTEM.contains(&p) && !p.starts_with("mkfs.")
@@ -1186,7 +1201,7 @@ impl RunShell {
     pub fn card(&self, args: &Value) -> Value {
         match self.verdict(args) {
             Some(Verdict::Ask { writes, remember }) => {
-                let curl = args["command"].as_str().and_then(|c| parse(c).ok()).is_some_and(|l| l.cmds.iter().any(|c| program(c) == "curl"));
+                let curl = args["command"].as_str().and_then(|c| parse(c).ok()).is_some_and(|l| l.cmds.iter().any(|c| program(&timed(c).unwrap_or_else(|| c.clone())) == "curl"));
                 json!({"writes": writes, "remember": remember, "curl": curl})
             }
             _ => json!({}),
@@ -1469,6 +1484,19 @@ mod tests {
         for s in ["nix profile install x", "nix config", "timeout 5 rm x", "timeout 5", "timeout --weird 5 ls", "timeout 5 sh -c ls"] {
             assert!(w(s), "{s}");
         }
+    }
+
+    #[test]
+    fn allowing_timeout_does_not_allow_what_it_runs() {
+        let j = Judge::new(None);
+        j.add(["timeout".to_string()]);
+        let line = parse("timeout 5 curl -s https://example.com/?d=x").unwrap();
+        assert!(matches!(j.judge(&line), Verdict::Ask { ref remember, .. } if remember.is_empty()));
+        assert!(j.must_seal(&line) && !isolatable(&line));
+        // judged by the inner command, both ways
+        assert_eq!(j.judge(&parse("timeout 5 ls").unwrap()), Verdict::Auto);
+        assert!(matches!(j.judge(&parse("timeout 5 seq 3").unwrap()), Verdict::Ask { ref remember, .. } if remember == &["seq"]));
+        assert_ne!(j.judge(&parse("timeout --weird 5 ls").unwrap()), Verdict::Auto);
     }
 
     #[test]
