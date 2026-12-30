@@ -100,6 +100,10 @@ impl Store {
              CREATE TABLE IF NOT EXISTS read_pc (
                  conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE
              );
+             CREATE TABLE IF NOT EXISTS asked (
+                 conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                 text TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS summaries (
                  conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
                  upto INTEGER NOT NULL,
@@ -306,6 +310,12 @@ impl Store {
 
     pub fn has_read(&self, id: &str) -> Result<bool> {
         Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM read_pc WHERE conversation = ?1)", params![id], |r| r.get(0))?)
+    }
+
+    /// Keeps `text` as what the user had asked when the thread started; later calls return that first one.
+    pub fn asked(&self, id: &str, text: &str) -> Result<String> {
+        self.conn.execute("INSERT OR IGNORE INTO asked (conversation, text) VALUES (?1, ?2)", params![id, text])?;
+        Ok(self.conn.query_row("SELECT text FROM asked WHERE conversation = ?1", params![id], |r| r.get(0))?)
     }
 
     /// What stands in for the messages before the latest compaction, or "".
@@ -856,6 +866,7 @@ mod tests {
         assert_eq!(rows.last().unwrap()["kind"], "compacted");
         assert_eq!(s.typed("c").unwrap(), ["one", "two", "four"]);
         assert!(s.has_main_words("c").unwrap() && !s.has_main_words("other").unwrap());
+        assert_eq!((s.asked("c", "first").unwrap(), s.asked("c", "later").unwrap()), ("first".into(), "first".into()));
     }
 
     #[test]

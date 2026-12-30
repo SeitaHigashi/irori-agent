@@ -798,12 +798,16 @@ async fn run_turn(io: &Io, req: Request) -> Result<()> {
             said.extend(store.typed(p)?);
         }
     }
-    let from_main = said.len();
+    // the request the thread was started for, however much is said in Main afterwards
+    let asked = match said.last() {
+        Some(t) => Some(store.asked(&conv, t)?),
+        None => None,
+    };
     said.extend(store.typed(&conv)?);
     if !req.text.starts_with(FROM_MAIN) && !req.text.starts_with("(system)") {
         said.push(req.text.clone());
     }
-    let judge = cfg.judge.enabled.then(|| judge::Judge::new(cfg.judge.clone(), said.clone(), defs.clone()).keeping(from_main));
+    let judge = cfg.judge.enabled.then(|| judge::Judge::new(cfg.judge.clone(), said.clone(), defs.clone()).keeping(asked));
     let read = sources::ReadPc::default();
     read.store(store.has_read(&conv)? || !req.attachments.is_empty(), Relaxed);
     let make = |model: &str, forced: bool| client(cfg, model, forced);

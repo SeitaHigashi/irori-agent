@@ -147,8 +147,8 @@ pub struct Judge {
     pub defs: Vec<Value>,
     /// Descriptions of irori-agent's own tools, by name (see [`Judge::describe`]).
     own: Arc<Mutex<HashMap<String, String>>>,
-    /// Main's latest words in `user`, which the judge reads however many messages came after (see [`Judge::keeping`]).
-    keep: Option<usize>,
+    /// The request the thread was started for, which the judge reads however many messages came after.
+    keep: Option<String>,
     client: reqwest::Client,
     blocks: Arc<Mutex<Blocks>>,
 }
@@ -158,9 +158,9 @@ impl Judge {
         Self { cfg, user: Arc::new(Mutex::new(user)), defs, own: Arc::default(), keep: None, client: reqwest::Client::new(), blocks: Arc::default() }
     }
 
-    /// The first `n` messages are what the user asked in Main: the latest of them stays in the judge's view.
-    pub fn keeping(mut self, n: usize) -> Self {
-        self.keep = n.checked_sub(1);
+    /// `request` stays in the judge's view.
+    pub fn keeping(mut self, request: Option<String>) -> Self {
+        self.keep = request;
         self
     }
 
@@ -179,7 +179,7 @@ impl Judge {
         let u = self.user.lock().unwrap();
         if self.cfg.review.is_none() {
             let from = u.len().saturating_sub(USER_MESSAGES);
-            let kept = self.keep.filter(|&i| i < from).map(|i| u[i].clone());
+            let kept = self.keep.clone().filter(|k| !u[from..].contains(k));
             return kept.into_iter().chain(u[from..].iter().cloned()).collect();
         }
         let mut left = USER_CHARS;
@@ -486,9 +486,9 @@ mod tests {
     #[test]
     fn mains_request_is_not_pushed_out_by_the_threads_own_messages() {
         let said = ["old", "find the bug", "resume", "resume", "go on"].map(String::from).to_vec();
-        let j = Judge::new(JudgeConfig::default(), said.clone(), vec![]).keeping(2);
+        let j = Judge::new(JudgeConfig::default(), said.clone(), vec![]).keeping(Some("find the bug".into()));
         assert_eq!(j.latest(), ["find the bug", "resume", "resume", "go on"]);
-        assert_eq!(Judge::new(JudgeConfig::default(), said, vec![]).keeping(0).latest(), ["resume", "resume", "go on"]);
+        assert_eq!(Judge::new(JudgeConfig::default(), said, vec![]).keeping(None).latest(), ["resume", "resume", "go on"]);
     }
 
     #[test]
