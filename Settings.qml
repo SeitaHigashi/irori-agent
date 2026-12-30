@@ -19,7 +19,10 @@ Column {
   property string help: ""          // the hovered row's explanation, shown in the footer
   property bool allowPage: false    // Safety's "Run without asking" page
   property bool sitePage: false     // Safety's "Sites opened without asking" page
-  onTabChanged: { help = ""; allowPage = false; sitePage = false; }
+  property bool promptPage: false   // Chat's "Built-in prompts" page
+  property string promptTitle: ""   // the prompt opened there (empty: the list)
+  property int promptVariant: 0     // Each / Code
+  onTabChanged: { help = ""; allowPage = false; sitePage = false; promptPage = false; promptTitle = ""; }
 
   // irori's hover / press layer (and tooltip) on the MouseArea this sits in, where this irori has it.
   component Fb: Item {
@@ -697,9 +700,87 @@ Column {
     }
   }
 
+  // ---- Built-in prompts: every text the agent sends on its own, read only ----
+  readonly property var prompt: (st?.prompts ?? []).find(x => x.title === promptTitle) ?? null
+  readonly property string promptText: prompt ? (prompt.variants[promptVariant] ?? prompt.variants[0]).text : ""
+  // ⟦name⟧ marks what is filled in when a message is sent
+  function marked(text) {
+    const esc = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const bg = root.t ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.2) : "transparent";
+    // <br>, not newlines: a placeholder that fills a line would tint the lines after it
+    return "<span style='white-space:pre-wrap'>" + esc.replace(/⟦([^⟧]*)⟧/g, "<span style='background-color:" + bg + "'>$1</span>").replace(/\n/g, "<br>") + "</span>";
+  }
+  Column {
+    visible: root.tab === "chat" && root.promptPage
+    width: root.width; spacing: 6
+    Item {
+      width: parent.width; height: 36
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        text: "‹ " + (root.prompt?.title ?? "Built-in prompts")
+        font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: Font.DemiBold; color: root.t.fg
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+          onClicked: if (root.prompt) { root.promptTitle = ""; root.help = ""; } else root.promptPage = false
+          Fb {} }
+      }
+      Btn { visible: !!root.prompt; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: "Copy"
+        onClicked: root.st.copyText(root.promptText.replace(/⟦/g, "[").replace(/⟧/g, "]")) }
+    }
+    Text {
+      visible: !root.st?.prompts.length
+      width: parent.width; wrapMode: Text.Wrap
+      text: root.st?.promptsError || "Loading…"
+      font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim
+    }
+    Scroll {
+      visible: !root.prompt
+      width: parent.width; height: Math.min(plist.implicitHeight, 430)
+      contentHeight: plist.implicitHeight
+      Column {
+        id: plist
+        width: parent.width; spacing: 2
+        Repeater {
+          model: root.st?.prompts ?? []
+          Column {
+            id: pr
+            required property var modelData
+            required property int index
+            width: plist.width
+            Section { visible: pr.index === 0 || root.st.prompts[pr.index - 1].group !== pr.modelData.group; text: pr.modelData.group }
+            JItem { label: pr.modelData.title; sub: pr.modelData.note
+              onPicked: { root.promptVariant = 0; root.help = ""; root.promptTitle = pr.modelData.title; } }
+          }
+        }
+      }
+    }
+    Row {
+      visible: (root.prompt?.variants.length ?? 0) > 1
+      spacing: 8
+      Text { anchors.verticalCenter: parent.verticalCenter; text: "Tool calling is Auto: shown for"; font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim }
+      Seg { value: root.promptVariant; options: (root.prompt?.variants ?? []).map((v, i) => ({ l: v.name, v: i })); onPicked: v => root.promptVariant = v }
+    }
+    Scroll {
+      id: pbody
+      visible: !!root.prompt
+      width: parent.width; height: Math.min(ptext.implicitHeight, 430)
+      contentHeight: ptext.implicitHeight
+      onVisibleChanged: contentY = 0
+      TextEdit {   // allow-raw: read-only selectable text (plugins can't use irori's Field)
+        id: ptext
+        width: parent.width
+        readOnly: true; selectByMouse: true
+        wrapMode: TextEdit.Wrap
+        textFormat: TextEdit.RichText
+        text: root.marked(root.promptText)
+        font.family: root.t.mono; font.pixelSize: root.t.textXs; color: root.t.fg
+        onTextChanged: pbody.contentY = 0
+      }
+    }
+  }
+
   // ---- Chat ----
   Column {
-    visible: root.tab === "chat"
+    visible: root.tab === "chat" && !root.promptPage
     onVisibleChanged: if (visible) root.st?.refreshLogs()
     Component.onCompleted: if (visible) root.st?.refreshLogs()
     width: root.width
@@ -713,8 +794,11 @@ Column {
       Seg { value: root.st?.threadLimit ?? 2; options: [{ l: "1", v: 1 }, { l: "2", v: 2 }, { l: "3", v: 3 }, { l: "4", v: 4 }]; onPicked: v => root.api.set("threadLimit", v) } }
     Line { title: "Keep history"; note: "Older threads are deleted when the list opens"
       Seg { value: root.st?.historyDays ?? 30; options: [{ l: "7 days", v: 7 }, { l: "30 days", v: 30 }, { l: "Forever", v: 0 }]; onPicked: v => root.api.set("historyDays", v) } }
+    Section { text: "PROMPTS" }
     Line { title: "Extra instructions"; note: "Added to the system prompt"
       Input { width: 260; mono: false; placeholder: "Added to the system prompt"; value: root.st?.system ?? ""; onSaved: v => root.api.set("system", v) } }
+    Line { title: "Built-in prompts"; note: "Every text irori-agent sends to a model on its own. Read only"
+      Btn { text: "View"; onClicked: { root.help = ""; root.promptPage = true; root.st.loadPrompts(); } } }
     Section { text: "LOG" }
     Line { title: "Log turns for tuning"; note: "Saves prompts, tool results and judge decisions on this PC. They can hold private text"
       Switch2 { on: root.st?.logTurns ?? false; onToggled: root.api.set("logTurns", !on) } }
@@ -731,6 +815,7 @@ Column {
   Text {
     width: root.width; height: 30; wrapMode: Text.Wrap; elide: Text.ElideRight; maximumLineCount: 2
     text: root.help || (root.tab === "models" ? root.st?.status || "Switch models on here; the chat lists them all (Ctrl+P)"
+        : root.promptPage ? (root.prompt ? "Colored parts are filled in when a message is sent" : "Read only: what irori-agent sends with today's settings")
         : root.allowPage ? "Commands that write always ask, even for these" : root.sitePage ? "Pages here open without a card, even after the AI has read from this PC" : "Hover a row for details")
     font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fgDim
   }
