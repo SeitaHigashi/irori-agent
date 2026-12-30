@@ -342,7 +342,9 @@ QtObject {
     if (panelOpen || main.stopped) return;
     const last = main.items.slice().reverse().find(it => it.kind === "assistant" || it.kind === "error");
     const failed = main.failed || last?.kind === "error";
-    const body = String(last?.text ?? "").replace(/\s+/g, " ").trim();
+    // the toast is plain text: the usual Markdown marks come off
+    const body = String(last?.text ?? "").replace(/\*\*|__|`/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/^#+ /gm, "").replace(/\s+/g, " ").trim();
     toastComponent.createObject(s, { command: ["notify-send", "-a", "AI", "-A", "default=Open", "-A", "open=Open", "--",
       failed ? "Main could not answer" : title.slice(0, 80), body.slice(0, 200)] });
   }
