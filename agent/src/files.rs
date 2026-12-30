@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -136,6 +137,47 @@ fn reviewable(home: &Path, folder: &Path, file: &Path) -> bool {
     let instructions = ["AGENTS.md", "CLAUDE.md"];
     let linked = file.ancestors().skip(1).any(|d| instructions.iter().any(|n| d.join(n).canonicalize().is_ok_and(|p| p == file)));
     !(git || hidden || secret || linked || instructions.iter().any(|n| name == n.to_lowercase()))
+}
+
+/// What the reviewer reads of the changes an isolated command made: (real path, its copy in the isolation, kind).
+/// None when one of them is not for the reviewer to decide, or they are too long for it to see whole.
+pub fn review_changes<'a>(home: &Path, folder: &Path, changes: impl Iterator<Item = (&'a Path, PathBuf, &'a str)>) -> Option<Vec<Value>> {
+    let text = |p: &Path| {
+        let m = std::fs::metadata(p).ok().filter(|m| m.is_file() && m.len() <= MAX_WRITE as u64)?;
+        let t = String::from_utf8(std::fs::read(p).ok()?).ok().filter(|t| !t.contains('\0'))?;
+        Some((t, m.mode() & 0o7777))
+    };
+    let (mut out, mut left) = (Vec::new(), REVIEW_DIFF);
+    for (path, copy, kind) in changes {
+        let Ok(Place::Real { path: real, exists }) = real(path) else { return None };
+        let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+        if kind == "deleted" || link(path) || link(&copy) || in_settings(&home.join(".config/irori"), path, &real) || !reviewable(home, folder, &real) {
+            return None;
+        }
+        let mut c = json!({"path": real});
+        let mut shown = String::new();
+        if copy.is_dir() {
+            if exists {
+                return None; // only its permissions changed
+            }
+            c["new_folder"] = json!(true);
+        } else {
+            let (new, mode) = text(&copy)?;
+            let (old, was) = if exists { text(&real)? } else { Default::default() };
+            shown = diff(&old, &new).0.join("\n");
+            c["new_file"] = json!(!exists);
+            // Apply copies the permissions too
+            if exists && was != mode {
+                c["mode"] = json!(format!("{was:04o} -> {mode:04o}"));
+            } else if !exists && mode & 0o7111 != 0 {
+                c["mode"] = json!(format!("{mode:04o}"));
+            }
+        }
+        left = left.checked_sub(shown.chars().count() + real.as_os_str().len())?;
+        c["diff"] = json!(shown);
+        out.push(c);
+    }
+    Some(out)
 }
 
 fn read_all(p: &Path) -> Result<Vec<u8>> {
@@ -670,6 +712,35 @@ mod tests {
         assert!(!reviewable(&home, &repo, &home.join("src/xy")), "a longer name is not inside");
         assert!(!ok(&home, "a.rs") && !ok(home.parent().unwrap(), "a.rs"), "home and above");
         assert!(!ok(&home.join(".config/app"), "a.conf"));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_reviewer_sees_all_an_isolated_command_changed_or_nothing() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let home = dir("changes");
+        let (repo, up) = (home.join("src/x"), home.join("up"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(up.join("d")).unwrap();
+        for (p, t) in [(repo.join("a"), "1\n"), (up.join("a"), "2\n"), (up.join("n"), "new\n"), (up.join("bin"), "\0"), (up.join(".env"), "x")] {
+            std::fs::write(p, t).unwrap();
+        }
+        std::fs::write(up.join("big"), "x".repeat(REVIEW_DIFF)).unwrap();
+        std::fs::set_permissions(up.join("a"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(repo.join("a"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink("a", up.join("l")).unwrap();
+        symlink("a", repo.join("was_link")).unwrap();
+        std::fs::write(up.join("was_link"), "x").unwrap();
+        let see = |l: &[(&str, &str)]| {
+            let l: Vec<_> = l.iter().map(|(f, k)| (repo.join(f), up.join(f), *k)).collect();
+            review_changes(&home, &repo, l.iter().map(|(p, c, k)| (p.as_path(), c.clone(), *k)))
+        };
+        let v = see(&[("a", "changed"), ("d", "created"), ("n", "created")]).unwrap();
+        assert_eq!((v[0]["diff"].as_str(), v[0]["mode"].as_str()), (Some("-1\n+2"), Some("0644 -> 0755")));
+        assert_eq!((v[1]["new_folder"].as_bool(), v[2]["new_file"].as_bool(), v[2]["diff"].as_str()), (Some(true), Some(true), Some("+new")));
+        for (f, k) in [("a", "deleted"), ("bin", "created"), (".env", "created"), ("big", "created"), ("l", "created"), ("was_link", "changed"), ("../up/n", "created")] {
+            assert!(see(&[("n", "created"), (f, k)]).is_none(), "{f}");
+        }
         std::fs::remove_dir_all(home).unwrap();
     }
 

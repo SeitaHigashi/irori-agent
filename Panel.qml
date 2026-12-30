@@ -718,8 +718,8 @@ Column {
         height: Math.max(24, root.body * 2)
         Text {
           anchors.verticalCenter: parent.verticalCenter
-          // a discarded run ended fine, but the user refused it
-          readonly property bool no: tc.it.ok === false || tc.it.why?.by === "declined"
+          // a discarded run ended fine, but the user or the reviewer refused it
+          readonly property bool no: tc.it.ok === false || ["declined", "blocked"].includes(tc.it.why?.by)
           text: tc.it.ok === undefined ? "…" : no ? "✕" : "✓"
           color: no ? root.warn : root.t.accent
           font.pixelSize: root.body

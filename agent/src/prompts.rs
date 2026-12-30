@@ -101,7 +101,7 @@ fn own_tools(cfg: &Config) -> Result<String> {
     let mut v: Vec<Box<dyn Tool<Turn>>> = gotoku::web::tools(Arc::new(Web::with_search(cfg.search(), crate::USER_AGENT)?));
     v.extend(gotoku::memory::tools(MemoryScope { store: Arc::clone(&mem), visible: vec!["desktop".into()], save_to: "desktop".into(), by: "user".into(), tz_offset_h: cfg.tz_offset_h, now_ms: 0 }));
     if cfg.shell {
-        v.push(Box::new(shell::RunShell { judge: io.allow.clone(), io: None, scratch: None, folder: cwd.clone(), links: None }));
+        v.push(Box::new(shell::RunShell { judge: io.allow.clone(), io: None, scratch: None, folder: cwd.clone(), links: None, review: None }));
     }
     if cfg.files.unwrap_or(cfg.shell) {
         v.extend(files::Files::new(io.clone(), io.allow.clone(), None, None, cwd.clone(), files::READ_DIRECT).tools());

@@ -152,7 +152,7 @@ Settings > Safety > Run without asking.
 
 Anything else runs first in an isolated copy (bubblewrap 0.11+: `/` read-only, the home folder and the cwd as overlayfs, no
 network, its own process list, and no daemon sockets in `/run` or nix). If it wrote files, the panel lists them on an Apply / Discard card and only Apply copies them to the real
-files. A folder to be deleted shows its file count and is kept if anything inside changed after the card
+files (with a *Reviewer* set, it may decide instead of the card). A folder to be deleted shows its file count and is kept if anything inside changed after the card
 appeared. If it wrote nothing the result comes back without a card. A command that writes elsewhere
 ("Read-only file system") asks to run for real instead. `rg --pre`, `rg --hostname-bin` and `sort --compress-program` run other programs and
 count as writes. Programs that need the network (`curl`, `git`, `nix`,
@@ -228,9 +228,9 @@ let through (`reviewModel`; with *Judge model* set to None it is the only check)
 them too) and the call, never the AI's text or tool results, and answers ALLOW or BLOCK with a reason. A blocked call
 does not run and shows no card: the AI gets the reason and can try another way. "Don't push" holds until you lift it.
 After 3 blocks in a row, or 20 in one turn, the card is back. An error, an unreadable answer or 30 s without one shows
-the card. What always asks (above) still always asks, except creating or changing a file in the chat's current folder: the reviewer
-reads the diff and decides alone, without the judge. The card stays for files outside the folder (links followed), `.git`,
-`.env` and key files, `AGENTS.md` / `CLAUDE.md`, diffs over 20,000 characters, what a shell command wrote, and when the
+the card. What always asks (above) still always asks, except creating or changing a file in the chat's current folder, by the file tools or by an isolated shell command: the reviewer
+reads the diff and decides alone, without the judge; all files of one command go together. The card stays for files outside the folder (links followed), `.git`,
+`.env` and key files, `AGENTS.md` / `CLAUDE.md`, diffs over 20,000 characters, a command that also deleted something or wrote files that are not text or links, and when the
 folder is your whole home or in `~/.config`, `~/.local`, `~/.cache`, `~/.ssh` or `~/.gnupg`. Its effort (`low` unless you pick another) and `model:tag`
 tags are set under it, apart from the chat's.
 
