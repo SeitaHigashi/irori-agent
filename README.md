@@ -249,7 +249,7 @@ model opens fewer pages with `web_fetch`. To add a service: implement `SearchSer
 `search_service`, and add a row to `searchServices` in `State.qml`.
 
 Bottom island: the expand button above the panel moves the chat to irori's bottom island (half the screen, or all of it),
-with past chats in a column on the left. The conversation and an unsent question move along; Esc closes it (a running turn goes on), and a screenshot hides it for the shot. It needs irori 0.18 or later: older versions reject the plugin.
+with past chats in a column on the left. The conversation and an unsent question move along; Esc closes it (a running turn goes on), and a screenshot hides it for the shot. It needs irori 0.41 or later (panel sizes on the widget grid, and the bottom island; older versions reject the plugin).
 
 Bind a key in Hyprland: `qs ipc call plugins toggle ai/Chat`, or `qs ipc call sheet toggle ai/Stage` for the bottom island.
 

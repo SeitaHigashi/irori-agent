@@ -6,7 +6,9 @@ import Quickshell
 import Quickshell.Io
 import "Fences.js" as F
 
-// The AI panel: chat, history and settings in one column (design: docs in the irori AI design doc).
+// The AI panel (widget grid 1x6): chat, history and settings in one column (design: docs in the irori AI design doc).
+// The host gives it the widget's width and height; the chat list fills the space between the header and the input.
+// In the bottom island Stage.qml sets `stageH` and the column keeps its natural height.
 // Keys (input focused): Enter send, Shift+Enter newline, Ctrl+N new, Ctrl+O history,
 // Ctrl+1 / Ctrl+2 attach the screen / the focused window, Ctrl+Y copy the last answer, Ctrl+Shift+Y copy all, Ctrl+S save as Markdown,
 // Esc is irori's (closes the panel / bottom island; a running turn goes on): it is taken here only for a menu or a card.
@@ -91,8 +93,19 @@ Column {
   // In irori's bottom island (Stage.qml): the chat fills `stageH` and the history has its own column. 0 = the panel.
   property real stageH: 0
   readonly property bool stage: stageH > 0
-  width: 440
+  // The host sets the panel's width; in the bottom island Stage.qml gives it the column's width.
+  width: 0
+  height: root.stage ? implicitHeight : 0
   spacing: 10
+  // Height of the other visible children plus the spacing before `skip`.
+  function restHeight(skip) {
+    let h = 0;
+    for (let i = 0; i < children.length; i++) {
+      const c = children[i];
+      if (c !== skip && c.visible && c.height > 0) h += c.height + spacing;
+    }
+    return h;
+  }
 
   Component.onCompleted: {
     if (st) { st.views++; if (c) { enter(); restore(); } st.loadThreads(); }
@@ -284,16 +297,10 @@ Column {
     id: flick
     visible: root.view === "chat"
     width: parent.width
-    // Starts at 460 and grows with the conversation down to the screen's bottom (16px margin), then scrolls.
-    // Above the panel: the island row, the pin strip and the panel padding; below it: padding + margin.
-    readonly property real others: {
-      let h = 0;
-      for (const c of root.children) if (c !== flick && c.visible && c.height > 0) h += c.height + root.spacing;
-      return h;
-    }
-    readonly property real maxH: root.stage ? Math.max(80, root.stageH - others) : Screen.height > 0
-      ? Screen.height - ((root.t.islandHeight ?? 40) + 1 + 24 + 14) - 14 - 16 - others : 460
-    height: root.stage ? maxH : Math.max(Math.min(460, maxH), Math.min(contentHeight, maxH))
+    // The host fixes the panel's height; the chat list takes what the header, cards and input leave.
+    // In the bottom island it fills stageH instead.
+    height: root.stage ? Math.max(80, root.stageH - root.restHeight(flick))
+                       : Math.max(0, root.height - root.restHeight(flick))
     clip: true
     // Held while the user scrolls: Flickable cuts a wheel movement off when its content grows. Reaching the end the
     // movement began with counts as reaching the end.
@@ -1018,65 +1025,72 @@ Column {
     }
   }
 
-  // approval card
+  // approval card (tall diffs scroll inside, so the card never pushes the input out of the panel)
   Rectangle {
     visible: root.view === "chat" && !!root.c?.approval
     width: parent.width
-    height: ask.implicitHeight + 24
+    height: Math.min(ask.implicitHeight + 24, 380)
     radius: root.t.radiusLg ?? 12
     color: Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.08)
     border.color: root.t.accent
-    Column {
-      id: ask
-      x: 12; y: 12; width: parent.width - 24
-      spacing: 8
-      readonly property var sh: root.c?.approval?.shell ?? null
-      readonly property var apply: ask.sh?.apply ?? null
-      readonly property var file: root.c?.approval?.file ?? null
-      readonly property var web: root.c?.approval?.web ?? null
-      readonly property string fileName: String(file?.path ?? "").split("/").pop()
-      readonly property int total: (root.c?.approvalsDone ?? 0) + (root.c?.approvals.length ?? 0)
-      Text { width: ask.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText   // a file name may hold markup
-        text: (ask.total > 1 ? (root.c.approvalsDone + 1) + " of " + ask.total + " · " : "") + (ask.file ? (ask.file.created ? "Create " : "Apply changes to ") + ask.fileName + "?" : ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : ask.web ? "Open this page?" : "Run this?"); font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
-      Small { color: root.t.fg; font.family: root.t.mono
-        wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
-        text: ask.file ? ask.file.path + "   +" + ask.file.added + (ask.file.removed ? " −" + ask.file.removed : "")
-          : ask.sh ? root.c.approval.command : ask.web ? ask.web.url : (root.c?.approval?.name ?? "") + " " + (root.c?.approval?.args ?? "") }
-      Loader { active: !!root.c?.approval?.stdin; visible: active; width: ask.width; sourceComponent: inputC }
-      Small { visible: !!ask.sh?.curl; width: ask.width; wrapMode: Text.Wrap; color: root.t.fgDim; text: "curl can send what this chat has read to any address, so it always asks." }
-      Small { visible: !!ask.web; color: root.t.fgDim; text: "This chat has read from your PC. The address can carry what it read to this site." }
-      Small { visible: !!ask.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
-      Small { visible: !!ask.file?.settings; color: root.warn; text: "irori's own settings: this can change what the AI may do without asking." }
-      Loader { active: !!ask.file; visible: active; width: ask.width
-        property var file: ask.file
-        sourceComponent: DiffView { lines: parent?.file?.diff ?? []; more: parent?.file?.more ?? 0
-          onLinesChanged: all = false   // the next card starts folded
-        } }
-      Small { visible: !!ask.file; color: root.t.fgDim; text: "Nothing is written until you apply." }
-      Repeater {   // what the isolated run wrote (first 20)
-        model: (ask.apply ?? []).slice(0, 20)
-        Small { required property var modelData; width: ask.width; wrapMode: Text.WrapAnywhere; font.family: root.t.mono; color: root.t.fg
-          text: (modelData.kind === "created" ? "Created  " : modelData.kind === "deleted" ? "Deleted  " : "Changed  ") + modelData.path
-            + (modelData.files != null ? "/  (" + modelData.files + (modelData.files === 1 ? " file)" : " files)") : "")
-            + (modelData.kind === "deleted" ? "" : "  (" + (modelData.size < 1024 ? modelData.size + " B" : Math.round(modelData.size / 1024) + " KB") + ")") }
-      }
-      Small { visible: (ask.apply?.length ?? 0) > 20; color: root.t.fgDim; text: "…and " + ((ask.apply?.length ?? 0) - 20) + " more" }
-      Small {   // why the judge didn't let it through
-        readonly property var j: root.c?.approval?.judge ?? null
-        readonly property bool fine: j?.p != null ? j.p * 100 >= root.st.judgeThreshold : j?.safe === true
-        visible: !!j; color: root.warn; textFormat: Text.PlainText; wrapMode: Text.Wrap; width: parent.width
-        text: !j ? "" : j.stage === "check" ? j.reason
-          : j.stage === "review" ? "Reviewer: " + (j.error ?? j.reason)
-          : j.error ? "Judge: " + j.error
-          : "Judge: " + (fine ? "Matches your request." : "Not sure you asked for this.") }
-      Small { visible: (ask.sh?.writes ?? []).length > 0; color: root.t.fg
-        text: "Changes files or the system: " + (ask.sh?.writes ?? []).join(", ") }
-      Flow {   // a long site name wraps
-        width: parent.width; spacing: 8
-        Btn { label: ask.apply || ask.file ? "Apply (Enter)" : ask.web ? "Open (Enter)" : "Run (Enter)"; primary: true; onClicked: root.c.approve(true) }
-        Btn { visible: (ask.sh?.remember ?? []).length > 0; label: "Always allow " + (ask.sh?.remember ?? []).join(", "); onClicked: root.c.approveAlways() }
-        Btn { visible: !!ask.web?.site; maxWidth: ask.width; label: "Always allow " + (ask.web?.site ?? ""); onClicked: root.c.approveSite() }
-        Btn { label: ask.apply || ask.file ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.c.approve(false) }
+    Flickable {
+      id: askScroll
+      x: 12; y: 12; width: parent.width - 24; height: parent.height - 24
+      contentWidth: width; contentHeight: ask.implicitHeight
+      clip: true; interactive: contentHeight > height
+      boundsBehavior: Flickable.StopAtBounds
+      Column {
+        id: ask
+        width: parent.width
+        spacing: 8
+        readonly property var sh: root.c?.approval?.shell ?? null
+        readonly property var apply: ask.sh?.apply ?? null
+        readonly property var file: root.c?.approval?.file ?? null
+        readonly property var web: root.c?.approval?.web ?? null
+        readonly property string fileName: String(file?.path ?? "").split("/").pop()
+        readonly property int total: (root.c?.approvalsDone ?? 0) + (root.c?.approvals.length ?? 0)
+        Text { width: ask.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText   // a file name may hold markup
+          text: (ask.total > 1 ? (root.c.approvalsDone + 1) + " of " + ask.total + " · " : "") + (ask.file ? (ask.file.created ? "Create " : "Apply changes to ") + ask.fileName + "?" : ask.apply ? "Apply " + ask.apply.length + " change" + (ask.apply.length === 1 ? "" : "s") + "?" : ask.sh ? "Run this command?" : ask.web ? "Open this page?" : "Run this?"); font.family: root.t.font; font.pixelSize: root.t.textXs; font.weight: Font.DemiBold; color: root.t.accent }
+        Small { color: root.t.fg; font.family: root.t.mono
+          wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+          text: ask.file ? ask.file.path + "   +" + ask.file.added + (ask.file.removed ? " −" + ask.file.removed : "")
+            : ask.sh ? root.c.approval.command : ask.web ? ask.web.url : (root.c?.approval?.name ?? "") + " " + (root.c?.approval?.args ?? "") }
+        Loader { active: !!root.c?.approval?.stdin; visible: active; width: ask.width; sourceComponent: inputC }
+        Small { visible: !!ask.sh?.curl; width: ask.width; wrapMode: Text.Wrap; color: root.t.fgDim; text: "curl can send what this chat has read to any address, so it always asks." }
+        Small { visible: !!ask.web; color: root.t.fgDim; text: "This chat has read from your PC. The address can carry what it read to this site." }
+        Small { visible: !!ask.apply; color: root.t.fgDim; text: "It ran in an isolated copy. Nothing is written until you apply." }
+        Small { visible: !!ask.file?.settings; color: root.warn; text: "irori's own settings: this can change what the AI may do without asking." }
+        Loader { active: !!ask.file; visible: active; width: ask.width
+          property var file: ask.file
+          sourceComponent: DiffView { lines: parent?.file?.diff ?? []; more: parent?.file?.more ?? 0
+            onLinesChanged: all = false   // the next card starts folded
+          } }
+        Small { visible: !!ask.file; color: root.t.fgDim; text: "Nothing is written until you apply." }
+        Repeater {   // what the isolated run wrote (first 20)
+          model: (ask.apply ?? []).slice(0, 20)
+          Small { required property var modelData; width: ask.width; wrapMode: Text.WrapAnywhere; font.family: root.t.mono; color: root.t.fg
+            text: (modelData.kind === "created" ? "Created  " : modelData.kind === "deleted" ? "Deleted  " : "Changed  ") + modelData.path
+              + (modelData.files != null ? "/  (" + modelData.files + (modelData.files === 1 ? " file)" : " files)") : "")
+              + (modelData.kind === "deleted" ? "" : "  (" + (modelData.size < 1024 ? modelData.size + " B" : Math.round(modelData.size / 1024) + " KB") + ")") }
+        }
+        Small { visible: (ask.apply?.length ?? 0) > 20; color: root.t.fgDim; text: "…and " + ((ask.apply?.length ?? 0) - 20) + " more" }
+        Small {   // why the judge didn't let it through
+          readonly property var j: root.c?.approval?.judge ?? null
+          readonly property bool fine: j?.p != null ? j.p * 100 >= root.st.judgeThreshold : j?.safe === true
+          visible: !!j; color: root.warn; textFormat: Text.PlainText; wrapMode: Text.Wrap; width: parent.width
+          text: !j ? "" : j.stage === "check" ? j.reason
+            : j.stage === "review" ? "Reviewer: " + (j.error ?? j.reason)
+            : j.error ? "Judge: " + j.error
+            : "Judge: " + (fine ? "Matches your request." : "Not sure you asked for this.") }
+        Small { visible: (ask.sh?.writes ?? []).length > 0; color: root.t.fg
+          text: "Changes files or the system: " + (ask.sh?.writes ?? []).join(", ") }
+        Flow {   // a long site name wraps
+          width: parent.width; spacing: 8
+          Btn { label: ask.apply || ask.file ? "Apply (Enter)" : ask.web ? "Open (Enter)" : "Run (Enter)"; primary: true; onClicked: root.c.approve(true) }
+          Btn { visible: (ask.sh?.remember ?? []).length > 0; label: "Always allow " + (ask.sh?.remember ?? []).join(", "); onClicked: root.c.approveAlways() }
+          Btn { visible: !!ask.web?.site; maxWidth: ask.width; label: "Always allow " + (ask.web?.site ?? ""); onClicked: root.c.approveSite() }
+          Btn { label: ask.apply || ask.file ? "Discard (Esc)" : "Cancel (Esc)"; onClicked: root.c.approve(false) }
+        }
       }
     }
   }
@@ -1131,52 +1145,59 @@ Column {
         font.family: root.t.mono; font.pixelSize: root.small; color: root.t.fgDim }
     }
   }
-  Rectangle {   // the folder menu (the chip below toggles it)
+  Rectangle {   // folder menu (the chip below toggles it)
     visible: root.view === "chat" && root.folderMenu
-    width: parent.width; height: fm.implicitHeight + 8; radius: root.t.radiusMd ?? 10
+    width: parent.width; height: Math.min(fm.implicitHeight + 8, 300); radius: root.t.radiusMd ?? 10
     color: root.card; border.color: root.ink(0.1)
-    Column {
-      id: fm
-      x: 4; y: 4; width: parent.width - 8
-      Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Folder for this chat"; font.pixelSize: root.t.textXs }
-      Repeater {
-        model: [root.c?.folder ?? "~"].concat((root.c?.folderRecent ?? []).filter(f => f !== root.c?.folder && f !== "~")).concat(root.c?.folder !== "~" ? ["~"] : [])
+    Flickable {
+      id: folderScroll
+      x: 4; y: 4; width: parent.width - 8; height: parent.height - 8
+      contentWidth: width; contentHeight: fm.implicitHeight
+      clip: true; interactive: contentHeight > height
+      boundsBehavior: Flickable.StopAtBounds
+      Column {
+        id: fm
+        width: parent.width
+        Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Folder for this chat"; font.pixelSize: root.t.textXs }
+        Repeater {
+          model: [root.c?.folder ?? "~"].concat((root.c?.folderRecent ?? []).filter(f => f !== root.c?.folder && f !== "~")).concat(root.c?.folder !== "~" ? ["~"] : [])
+          Rectangle {
+            id: fo
+            required property string modelData
+            readonly property bool cur: modelData === root.c?.folder
+            width: fm.width; height: 28; radius: root.t.radiusSm ?? 7
+            color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : (foma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
+            Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle
+              textFormat: Text.PlainText; text: (fo.cur ? "✓ " : "") + fo.modelData
+              font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: fo.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
+            MouseArea { id: foma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: menu row
+              onClicked: { root.c.loadFolder(fo.modelData); root.folderMenu = false; input.forceActiveFocus(); }
+                Fb {} }
+          }
+        }
         Rectangle {
-          id: fo
-          required property string modelData
-          readonly property bool cur: modelData === root.c?.folder
           width: fm.width; height: 28; radius: root.t.radiusSm ?? 7
-          color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : (foma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
-          Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle
-            textFormat: Text.PlainText; text: (fo.cur ? "✓ " : "") + fo.modelData
-            font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: fo.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
-          MouseArea { id: foma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor   // allow-raw: menu row
-            onClicked: { root.c.loadFolder(fo.modelData); root.folderMenu = false; input.forceActiveFocus(); }
-              Fb {} }
+          color: root.ink(0.04)
+          TextInput {   // allow-raw: path field inside a plugin (irori's Field is not exported to plugins)
+            id: fq
+            x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; clip: true
+            font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
+            Keys.onEscapePressed: e => { root.folderMenu = false; input.forceActiveFocus(); e.accepted = true; }
+            onAccepted: { root.c.loadFolder(text); text = ""; }
+            Text { visible: !fq.text; text: "Type a path, then Enter"; font: fq.font; color: root.t.fgDim }
+          }
         }
-      }
-      Rectangle {
-        width: fm.width; height: 28; radius: root.t.radiusSm ?? 7
-        color: root.ink(0.04)
-        TextInput {   // allow-raw: path field inside a plugin (irori's Field is not exported to plugins)
-          id: fq
-          x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; clip: true
-          font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
-          Keys.onEscapePressed: e => { root.folderMenu = false; input.forceActiveFocus(); e.accepted = true; }
-          onAccepted: { root.c.loadFolder(text); text = ""; }
-          Text { visible: !fq.text; text: "Type a path, then Enter"; font: fq.font; color: root.t.fgDim }
+        Small { visible: !!root.c?.folderError; leftPadding: 8; topPadding: 4; font.pixelSize: root.t.textXs; color: root.warn; text: root.c?.folderError ?? "" }
+        Small { visible: (root.c?.folderFiles.length ?? 0) > 0; leftPadding: 8; topPadding: 8; bottomPadding: 2; font.pixelSize: root.t.textXs; text: "Instructions read" }
+        Repeater {
+          model: root.c?.folderFiles ?? []
+          Small { required property var modelData; leftPadding: 8; width: fm.width; wrapMode: Text.NoWrap; elide: Text.ElideMiddle; font.pixelSize: root.t.textXs
+            text: modelData.path + "  ·  " + (modelData.bytes / 1024).toFixed(1) + " KB" + (modelData.cut ? " (cut)" : "") }
         }
-      }
-      Small { visible: !!root.c?.folderError; leftPadding: 8; topPadding: 4; font.pixelSize: root.t.textXs; color: root.warn; text: root.c?.folderError ?? "" }
-      Small { visible: (root.c?.folderFiles.length ?? 0) > 0; leftPadding: 8; topPadding: 8; bottomPadding: 2; font.pixelSize: root.t.textXs; text: "Instructions read" }
-      Repeater {
-        model: root.c?.folderFiles ?? []
-        Small { required property var modelData; leftPadding: 8; width: fm.width; wrapMode: Text.NoWrap; elide: Text.ElideMiddle; font.pixelSize: root.t.textXs
-          text: modelData.path + "  ·  " + (modelData.bytes / 1024).toFixed(1) + " KB" + (modelData.cut ? " (cut)" : "") }
-      }
-      Repeater {
-        model: root.c?.folderSkipped ?? []
-        Small { required property string modelData; leftPadding: 8; width: fm.width; font.pixelSize: root.t.textXs; color: root.warn; text: "Left out: " + modelData }
+        Repeater {
+          model: root.c?.folderSkipped ?? []
+          Small { required property string modelData; leftPadding: 8; width: fm.width; font.pixelSize: root.t.textXs; color: root.warn; text: "Left out: " + modelData }
+        }
       }
     }
   }
@@ -1236,56 +1257,63 @@ Column {
   }
   Rectangle {   // model list (the chip below toggles it)
     visible: root.view === "chat" && root.profMenu
-    width: 320; height: pl.implicitHeight + 8; radius: root.t.radiusMd ?? 10
+    width: 320; height: Math.min(pl.implicitHeight + 8, 320); radius: root.t.radiusMd ?? 10
     color: root.card; border.color: root.ink(0.1)
-    Column {
-      id: pl
-      x: 4; y: 4; width: parent.width - 8
-      Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Models (Ctrl+P: next)"; font.pixelSize: root.t.textXs }
-      Rectangle {   // search, once the list is long
-        visible: (root.st?.chatModels.length ?? 0) > 5
-        width: pl.width; height: visible ? 28 : 0; radius: root.t.radiusSm ?? 7
-        color: root.ink(0.04)
-        TextInput {   // allow-raw: search field inside a plugin (irori's Field is not exported to plugins)
-          id: pq
-          x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; clip: true
-          font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
-          Keys.onEscapePressed: e => { root.profMenu = false; input.forceActiveFocus(); e.accepted = true; }
-          onAccepted: { const m = pl.shown[0]; if (m) { root.st.useModel(m.provider, m.id); root.profMenu = false; input.forceActiveFocus(); } }
-          Text { visible: !pq.text; text: "Search"; font: pq.font; color: root.t.fgDim }
+    Flickable {
+      id: modelScroll
+      x: 4; y: 4; width: parent.width - 8; height: parent.height - 8
+      contentWidth: width; contentHeight: pl.implicitHeight
+      clip: true; interactive: contentHeight > height
+      boundsBehavior: Flickable.StopAtBounds
+      Column {
+        id: pl
+        width: parent.width
+        Small { leftPadding: 8; topPadding: 4; bottomPadding: 4; text: "Models (Ctrl+P: next)"; font.pixelSize: root.t.textXs }
+        Rectangle {   // search, once the list is long
+          visible: (root.st?.chatModels.length ?? 0) > 5
+          width: pl.width; height: visible ? 28 : 0; radius: root.t.radiusSm ?? 7
+          color: root.ink(0.04)
+          TextInput {   // allow-raw: search field inside a plugin (irori's Field is not exported to plugins)
+            id: pq
+            x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; clip: true
+            font.family: root.t.font; font.pixelSize: root.t.textSm; color: root.t.fg
+            Keys.onEscapePressed: e => { root.profMenu = false; input.forceActiveFocus(); e.accepted = true; }
+            onAccepted: { const m = pl.shown[0]; if (m) { root.st.useModel(m.provider, m.id); root.profMenu = false; input.forceActiveFocus(); } }
+            Text { visible: !pq.text; text: "Search"; font: pq.font; color: root.t.fgDim }
+          }
         }
-      }
-      readonly property var shown: (root.st?.chatModels ?? []).filter(m => {
-        const words = pq.text.toLowerCase().split(/\s+/).filter(w => w);
-        return words.every(w => (m.id + " " + m.provider).toLowerCase().includes(w));
-      })
-      Repeater {
-        model: pl.shown
+        readonly property var shown: (root.st?.chatModels ?? []).filter(m => {
+          const words = pq.text.toLowerCase().split(/\s+/).filter(w => w);
+          return words.every(w => (m.id + " " + m.provider).toLowerCase().includes(w));
+        })
+        Repeater {
+          model: pl.shown
+          Rectangle {
+            id: po
+            required property var modelData
+            readonly property bool cur: modelData.provider === root.st.providerName && modelData.id === root.st.model
+            readonly property bool sees: root.st.seesImages(modelData.id, modelData.provider) === true
+            width: pl.width; height: 28; radius: root.t.radiusSm ?? 7
+            color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : (pma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
+            Icon { visible: po.sees; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; code: 0xF06D0; color: root.t.accent }   // eye
+            Text { x: 8; width: parent.width - 16 - (po.sees ? 22 : 0); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
+              text: (po.cur ? "✓ " : "") + po.modelData.id + "  ·  " + po.modelData.provider
+              font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: po.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
+            MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+              onClicked: { root.st.useModel(po.modelData.provider, po.modelData.id); root.profMenu = false; input.forceActiveFocus(); }
+                Fb {} }
+          }
+        }
+        Small { visible: pl.shown.length === 0; leftPadding: 8; topPadding: 4; bottomPadding: 4; font.pixelSize: root.t.textXs
+          text: (root.st?.chatModels.length ?? 0) ? "No match" : "No models switched on yet" }
         Rectangle {
-          id: po
-          required property var modelData
-          readonly property bool cur: modelData.provider === root.st.providerName && modelData.id === root.st.model
-          readonly property bool sees: root.st.seesImages(modelData.id, modelData.provider) === true
           width: pl.width; height: 28; radius: root.t.radiusSm ?? 7
-          color: cur ? Qt.rgba(root.t.accent.r, root.t.accent.g, root.t.accent.b, 0.14) : (pma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
-          Icon { visible: po.sees; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; code: 0xF06D0; color: root.t.accent }   // eye
-          Text { x: 8; width: parent.width - 16 - (po.sees ? 22 : 0); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
-            text: (po.cur ? "✓ " : "") + po.modelData.id + "  ·  " + po.modelData.provider
-            font.family: root.t.font; font.pixelSize: root.t.textSm; font.weight: po.cur ? Font.DemiBold : Font.Normal; color: root.t.fg }
-          MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-            onClicked: { root.st.useModel(po.modelData.provider, po.modelData.id); root.profMenu = false; input.forceActiveFocus(); }
+          color: (sma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
+          Small { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; text: "Open settings…" }
+          MouseArea { id: sma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+            onClicked: { root.profMenu = false; root.api.openSettings(); }
               Fb {} }
         }
-      }
-      Small { visible: pl.shown.length === 0; leftPadding: 8; topPadding: 4; bottomPadding: 4; font.pixelSize: root.t.textXs
-        text: (root.st?.chatModels.length ?? 0) ? "No match" : "No models switched on yet" }
-      Rectangle {
-        width: pl.width; height: 28; radius: root.t.radiusSm ?? 7
-        color: (sma.containsMouse && !root.api?.feedback) ? root.ink(0.05) : "transparent"
-        Small { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; text: "Open settings…" }
-        MouseArea { id: sma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-          onClicked: { root.profMenu = false; root.api.openSettings(); }
-            Fb {} }
       }
     }
   }
@@ -1303,7 +1331,7 @@ Column {
       Text { id: ct; anchors.centerIn: parent; width: Math.min(implicitWidth, chip.width - 16); elide: Text.ElideMiddle; textFormat: Text.PlainText; text: "● " + (root.st?.model || "no model") + " · " + (root.st?.providerName ?? "") + (root.profMenu ? " ▾" : " ▴")
         font.family: root.t.font; font.pixelSize: root.t.textXs; color: root.t.fg }
       MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-        onClicked: { root.profMenu = !root.profMenu; if (root.profMenu && (root.st?.chatModels.length ?? 0) > 5) pq.forceActiveFocus(); }
+        onClicked: { root.profMenu = !root.profMenu; if (root.profMenu) root.folderMenu = false; if (root.profMenu && (root.st?.chatModels.length ?? 0) > 5) pq.forceActiveFocus(); }
           Fb {} }
     }
     Rectangle {   // the active model's reasoning effort; click for the next one it supports
@@ -1374,9 +1402,19 @@ Column {
 
   // ---- artifacts ----
   Column {
+    id: artifacts
     visible: root.view === "artifacts"
     width: parent.width
     spacing: 8
+    // Height of the other visible children plus the spacing before `skip`.
+    function restHeight(skip) {
+      let h = 0;
+      for (let i = 0; i < children.length; i++) {
+        const c = children[i];
+        if (c !== skip && c.visible && c.height > 0) h += c.height + spacing;
+      }
+      return h;
+    }
     Rectangle {
       width: parent.width; height: 32; radius: root.t.radiusSm ?? 8; color: root.ink(0.04)
       TextInput {   // allow-raw: search field inside a plugin (irori's Field is not exported to plugins)
@@ -1389,7 +1427,10 @@ Column {
     Small { visible: !!root.st?.vaultError; color: root.warn; text: root.st?.vaultError ?? "" }
     ListView {
       id: vl
-      width: parent.width; height: 420; clip: true; spacing: 6
+      width: parent.width
+      height: root.stage ? 420
+        : Math.min(contentHeight, Math.max(0, root.height - root.restHeight(artifacts) - artifacts.restHeight(vl)))
+      clip: true; spacing: 6
       boundsBehavior: Flickable.StopAtBounds
       model: (root.st?.vault.artifacts ?? []).filter(a => !root.st.vaultGone.includes(a.name) && a.name.toLowerCase().includes(aq.text.toLowerCase())).map(a => a.name)
       delegate: ArtifactBox { required property var modelData; width: vl.width; name: modelData; full: true }
@@ -1406,20 +1447,22 @@ Column {
 
   // ---- history ----
   History {
+    id: history
     withArtifacts: true
     onArtifacts: root.toggleView("artifacts")
     visible: root.view === "history"
     api: root.api
     width: parent.width
-    height: 520
+    height: root.stage ? 520 : Math.max(0, root.height - root.restHeight(history))
     onPicked: { root.view = "chat"; input.forceActiveFocus(); }
     onNewProject: root.view = "project"
   }
   ProjectInfo {
+    id: projectInfo
     visible: root.view === "project"
     api: root.api
     width: parent.width
-    height: root.stage ? Math.max(200, root.stageH - 40) : 520
+    height: root.stage ? Math.max(200, root.stageH - 40) : Math.max(0, root.height - root.restHeight(projectInfo))
     onDone: root.view = "chat"
   }
 }
