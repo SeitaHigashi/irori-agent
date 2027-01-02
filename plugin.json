@@ -7,7 +7,7 @@
   "launcher": { "keyword": "ai", "ask": "Main", "icon": 984692 },
   "items": [
     { "kind": "island", "island": "right", "name": "Ai", "source": "Widget.qml", "panel": "Chat" },
-    { "kind": "panel", "island": "right", "name": "Chat", "source": "Panel.qml", "size": "1x6", "keys": true, "sheet": "Stage" },
+    { "kind": "panel", "island": "right", "name": "Chat", "source": "Panel.qml", "size": "1x6", "minSize": "1x4", "maxSize": "2x8", "keys": true, "sheet": "Stage" },
     { "kind": "sheet", "name": "Stage", "source": "Stage.qml", "size": "half" }
   ]
 }
