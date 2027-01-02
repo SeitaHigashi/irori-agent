@@ -256,7 +256,15 @@ Bind a key in Hyprland: `qs ipc call plugins toggle ai/Chat`, or `qs ipc call sh
 ## Develop
 
 ```sh
-cd agent && cargo test && cargo clippy --all-targets   # keep both clean ([lints.clippy] in Cargo.toml)
+nix develop                  # QML tools, Rust + node, qsdev, plugin-lint
+nix run .#qsdev -- up        # VM with this checkout at ~/.config/irori/plugins/ai
+qsdev enable ai              # first boot / fresh guest disk
+qsdev reload                 # after editing QML (9p does not forward inotify)
+plugin-lint                  # irori's plugin components check + qmllint syntax check
 ```
+
+`dev-vm.nix` adds the `irori-agent` CLI to the guest's PATH (rebuilt by `qsdev up`).
+Rust tests: `cd agent && cargo test && cargo clippy --all-targets` (keep both clean; [lints.clippy] in Cargo.toml).
+The plugin's JS tests: `node ci/tags.test.js && node ci/fences.test.js`.
 
 License: MIT.

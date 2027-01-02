@@ -8,6 +8,11 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      id = "ai";
+      dev = pkgs: import ./dev.nix {
+        inherit pkgs irori id;
+        extraPackages = with pkgs; [ cargo rustc clippy rustfmt nodejs pkg-config sqlite bubblewrap ];
+      };
       cli = pkgs: pkgs.rustPlatform.buildRustPackage {
         pname = "irori-agent";
         version = (builtins.fromTOML (builtins.readFile ./agent/Cargo.toml)).package.version;
@@ -31,7 +36,7 @@
         cli-bin = cli pkgs;
         default = irori.lib.mkPlugin {
           inherit pkgs;
-          id = "ai";
+          inherit id;
           src = pkgs.runCommandLocal "irori-ai-src" { } ''
             mkdir -p $out/bin
             cp ${./plugin.json} $out/plugin.json
@@ -43,7 +48,13 @@
             echo ${self.rev or self.dirtyRev or "unknown"} > $out/bin/rev
           '';
         };
+        qsdev = (dev pkgs).qsdev;
       });
+      apps = forAll (pkgs: {
+        qsdev = { type = "app"; program = "${(dev pkgs).qsdev}/bin/qsdev"; };
+      });
+      # `nix develop`: QML tools, Rust + node test tools, `qsdev` (dev VM with this plugin mounted), plugin-lint.
+      devShells = forAll (pkgs: { default = (dev pkgs).shell; });
       checks = forAll (pkgs: { cli = self.packages.${pkgs.system}.cli-bin; });
     };
 }
